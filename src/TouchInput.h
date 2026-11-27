@@ -47,5 +47,6 @@ namespace TouchInput
 	// Latest finger position (client pixels), straight from the window messages. False if none yet.
 	bool          LastFinger(float& a_x, float& a_y);
 	ClientSize    GetClientSize();
+	void          TapKey(std::uint16_t a_scanCode);  // press and release a key (DirectInput scan code)
 	std::uint32_t NowMs();
 }

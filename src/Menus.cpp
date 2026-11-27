@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <map>
 #include <mutex>
 #include <set>
 
@@ -51,10 +52,26 @@ namespace Menus
 		// lockpicking
 		using Advance_t = void (*)(RE::IMenu*, float, std::uint64_t);
 		Advance_t g_lockAdvance = nullptr;
-		bool      g_turning = false;       // the plugin is holding the lock turned
-		bool      g_turnHold = false;      // ... because one finger is held still (single-touch fallback)
-		bool      g_turnSecond = false;    // ... because a second finger is on the screen
+		bool      g_turning = false;  // a finger is turning the lock
 		int       g_lockLogs = 0;
+
+		enum class LockRole
+		{
+			kNone,  // touched neither the pin nor the lock
+			kPin,   // dragging the bobby pin
+			kLock   // rotating the lock
+		};
+
+		struct LockFinger
+		{
+			LockRole role{ LockRole::kNone };
+			float    startAngle{ 0 };  // finger angle around the lock when it landed (deg)
+			float    startPick{ 0 };   // pick angle when the pin was grabbed
+			float    lastAngle{ 0 };
+			float    turned{ 0 };      // accumulated clockwise rotation of a lock finger (deg)
+			bool     turning{ false };
+		};
+		std::map<std::uint32_t, LockFinger> g_lockFingers;
 
 		bool CursorTakesFinger(const std::string& a_menu)
 		{
@@ -104,80 +121,126 @@ namespace Menus
 			a_cursor->cursorPosY = y;
 		}
 
-		// ---- lockpicking: the finger aims the pick (angle around the lock), holding still turns the lock ----
-		void LockpickAim(RE::LockpickingMenu* a_menu, float a_x, float a_y)
+		// ---- lockpicking --------------------------------------------------------------------------------------
+		// Each finger gets a role from where it lands, so both work on their own and at the same time:
+		//   on the bobby pin  -> drag it: the pin turns with the finger around the lock (relative to the grab);
+		//   on the lock       -> rotate clockwise to turn the lock; it keeps turning while that finger stays
+		//                        rotated, and stops when the finger rotates back or lifts.
+		// Angles are measured around the lock's centre: 0 = straight up, positive = clockwise (to the right).
+
+		float Wrap(float a_deg)
+		{
+			while (a_deg > 180.0f) {
+				a_deg -= 360.0f;
+			}
+			while (a_deg < -180.0f) {
+				a_deg += 360.0f;
+			}
+			return a_deg;
+		}
+
+		// the lock's centre on screen (client pixels): its model projected, else the middle of the screen
+		void LockCentre(RE::LockpickingMenu* a_lock, float& a_x, float& a_y)
 		{
 			const auto size = TouchInput::GetClientSize();
-			const float dx = a_x - size.w * 0.5f;
-			const float dy = a_y - size.h * 0.5f;
-			if (std::hypot(dx, dy) < 30.0f) {
-				return;  // too close to the lock's centre for a stable angle
+			a_x = size.w * 0.5f;
+			a_y = size.h * 0.5f;
+			float px, py;
+			if (a_lock->lockRoot && ScreenMap::ProjectObject(a_lock->lockRoot.get(), px, py) && px > 0.05f && px < 0.95f &&
+				py > 0.05f && py < 0.95f) {
+				a_x = px * size.w;
+				a_y = py * size.h;
 			}
-			// 0 = straight up, positive = to the right, like the pick's own angle
-			float deg = std::atan2(dx, -dy) * 180.0f / std::numbers::pi_v<float>;
-			deg = std::clamp(deg, -90.0f, 90.0f);
-			if (Config::Get().logInput && g_lockLogs < 40) {
-				++g_lockLogs;
-				REX::INFO("lockpick: aim finger ({}, {}) -> {:.1f} deg (pickAngle was {:.2f}, lockAngle {:.2f}, sweet spot {:.2f}+-{:.2f}, turning {})",
-					a_x, a_y, deg, a_menu->pickAngle, a_menu->lockAngle, a_menu->sweetSpotCenter, a_menu->sweetSpotLength,
-					a_menu->turningLock);
-			}
-			if (!a_menu->turningLock && !a_menu->animating) {
-				a_menu->pickAngle = deg;
-			}
+		}
+
+		void FingerPolar(RE::LockpickingMenu* a_lock, float a_x, float a_y, float& a_angle, float& a_dist)
+		{
+			float cx, cy;
+			LockCentre(a_lock, cx, cy);
+			const float dx = a_x - cx, dy = a_y - cy;
+			a_dist = std::hypot(dx, dy);
+			a_angle = std::atan2(dx, -dy) * 180.0f / std::numbers::pi_v<float>;
 		}
 
 		void UpdateTurning(RE::LockpickingMenu* a_lock, const char* a_why)
 		{
-			const bool turning = g_turnHold || g_turnSecond;
+			bool turning = false;
+			for (const auto& [id, f] : g_lockFingers) {
+				turning = turning || (f.role == LockRole::kLock && f.turning);
+			}
 			if (turning == g_turning) {
 				return;
 			}
 			g_turning = turning;
-			if (!turning && a_lock) {
+			if (!turning) {
 				a_lock->turningLock = false;
 			}
-			REX::INFO("lockpick: {} -> {} the lock (lockAngle {:.2f}, pickAngle {:.2f})", a_why,
-				turning ? "turning" : "released", a_lock ? a_lock->lockAngle : 0.0f, a_lock ? a_lock->pickAngle : 0.0f);
+			REX::INFO("lockpick: {} -> {} (lockAngle {:.2f}, pickAngle {:.2f})", a_why,
+				turning ? "turning the lock" : "lock released", a_lock->lockAngle, a_lock->pickAngle);
 		}
 
-		// First finger: drag the bobby pin (it points from the lock toward the finger).
-		// Second finger anywhere: hold to turn the lock, lift to stop. Holding the first finger still also
-		// turns it, for when only one finger reaches the game.
-		void Lockpick(RE::IMenu* a_menu, const Gestures::Action& a_action)
+		void LockpickFinger(RE::IMenu* a_menu, const TouchInput::Event& a_event)
 		{
 			auto* lock = static_cast<RE::LockpickingMenu*>(a_menu);
-			switch (a_action.kind) {
-			case Gestures::Kind::Begin:
-			case Gestures::Kind::Drag:
-				if (!g_turning) {
-					LockpickAim(lock, a_action.x, a_action.y);
-				}
-				break;
-			case Gestures::Kind::LongPress:
-				if (Config::Get().lockpickHoldToTurn && !g_turnSecond) {
-					g_turnHold = true;
-					UpdateTurning(lock, "pin finger held still");
-				}
-				break;
-			case Gestures::Kind::End:
-				g_turnHold = false;
-				UpdateTurning(lock, "pin finger lifted");
-				break;
-			default:
-				break;
-			}
-		}
+			const auto& cfg = Config::Get();
+			const auto size = TouchInput::GetClientSize();
+			float angle, dist;
+			FingerPolar(lock, a_event.x, a_event.y, angle, dist);
 
-		void LockpickSecondFinger(RE::IMenu* a_menu, const TouchInput::Event& a_event)
-		{
-			auto* lock = static_cast<RE::LockpickingMenu*>(a_menu);
-			if (a_event.type == TouchInput::Type::kDown) {
-				g_turnSecond = true;
-				UpdateTurning(lock, "second finger down");
-			} else if (a_event.type == TouchInput::Type::kUp) {
-				g_turnSecond = false;
-				UpdateTurning(lock, "second finger lifted");
+			switch (a_event.type) {
+			case TouchInput::Type::kDown:
+				{
+					LockFinger f;
+					const float lockRadius = cfg.lockRadius * size.h;
+					const float fromPin = std::abs(Wrap(angle - lock->pickAngle));
+					if (dist > 0.04f * size.h && fromPin <= cfg.pinHitDeg) {
+						f.role = LockRole::kPin;
+						f.startAngle = angle;
+						f.startPick = lock->pickAngle;
+					} else if (dist <= lockRadius) {
+						f.role = LockRole::kLock;
+						f.lastAngle = angle;
+					}
+					g_lockFingers[a_event.id] = f;
+					if (cfg.logInput && g_lockLogs < 200) {
+						++g_lockLogs;
+						float cx, cy;
+						LockCentre(lock, cx, cy);
+						REX::INFO("lockpick: finger {} down at ({}, {}): {:.1f} deg, {:.0f} px from lock centre ({:.0f}, {:.0f}); "
+								  "pin at {:.2f} deg ({:.1f} away), lock radius {:.0f} px -> {}",
+							a_event.id, a_event.x, a_event.y, angle, dist, cx, cy, lock->pickAngle, fromPin, lockRadius,
+							f.role == LockRole::kPin ? "PIN" : f.role == LockRole::kLock ? "LOCK" : "nothing");
+					}
+				}
+				break;
+			case TouchInput::Type::kMove:
+				{
+					auto it = g_lockFingers.find(a_event.id);
+					if (it == g_lockFingers.end()) {
+						break;
+					}
+					auto& f = it->second;
+					if (f.role == LockRole::kPin) {
+						if (!g_turning && !lock->animating) {
+							lock->pickAngle = std::clamp(f.startPick + Wrap(angle - f.startAngle), -90.0f, 90.0f);
+						}
+					} else if (f.role == LockRole::kLock && dist > 0.02f * size.h) {
+						f.turned += Wrap(angle - f.lastAngle);
+						f.lastAngle = angle;
+						if (!f.turning && f.turned >= cfg.lockTurnDeg) {
+							f.turning = true;  // rotated clockwise far enough: turn
+							UpdateTurning(lock, "lock finger rotated");
+						} else if (f.turning && f.turned < cfg.lockTurnDeg * 0.5f) {
+							f.turning = false;  // rotated back: stop
+							UpdateTurning(lock, "lock finger rotated back");
+						}
+					}
+				}
+				break;
+			case TouchInput::Type::kUp:
+				g_lockFingers.erase(a_event.id);
+				UpdateTurning(lock, "finger lifted");
+				break;
 			}
 		}
 
@@ -240,9 +303,6 @@ namespace Menus
 				if (a.kind == Gestures::Kind::Begin && a_top.name == "PipboyMenu") {
 					Probe::OnPipboyTap(a.x, a.y, size.w, size.h);
 				}
-				if (a_top.name == "LockpickingMenu" && Config::Get().lockpickTouch) {
-					Lockpick(a_top.menu, a);
-				}
 				bool ok = false;
 				float mx, my, px, py;
 				const auto& cfg = Config::Get();
@@ -284,10 +344,16 @@ namespace Menus
 				if (!e.touch) {
 					continue;  // real mouse / trackpad: the game handles it as always
 				}
+				if (top.menu && top.name == "LockpickingMenu" && Config::Get().lockpickTouch && Config::Get().enabled) {
+					LockpickFinger(top.menu, e);  // every finger, each on its own
+					continue;
+				}
 				if (!e.primary) {
-					// extra fingers: only lockpicking uses them (second finger turns the lock)
-					if (top.menu && top.name == "LockpickingMenu" && Config::Get().lockpickTouch) {
-						LockpickSecondFinger(top.menu, e);
+					// a second finger in a terminal: back (Tab), like leaving a sub-menu or file
+					if (top.menu && top.name == "TerminalMenu" && e.type == TouchInput::Type::kDown &&
+						Config::Get().terminalTwoFingerBack) {
+						REX::INFO("terminal: second finger -> back (Tab)");
+						TouchInput::TapKey(0x0F);  // DIK_TAB
 					}
 					continue;
 				}
@@ -411,7 +477,8 @@ namespace Menus
 				g_openCount = count;
 				if (count == 0) {
 					g_inject = false;
-					g_turning = g_turnHold = g_turnSecond = false;
+					g_turning = false;
+					g_lockFingers.clear();
 				} else if (a_event.opening) {
 					// ready for the very first tap, before the next input frame updates it
 					const auto& cfg = Config::Get();

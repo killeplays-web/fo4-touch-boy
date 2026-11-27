@@ -5,7 +5,7 @@ terminals, barter, containers, notes and books, dialogue, message boxes and lock
 During normal gameplay the mod does nothing except keep finger taps from firing your weapon or turning the
 camera.
 
-**Status: 0.1.4 diagnostic build.** Drag scrolling with momentum, cursor placement under the finger and
+**Status: 0.1.5 diagnostic build.** Drag scrolling with momentum, cursor placement under the finger and
 gameplay blocking are implemented. The log is deliberately verbose so touch can be calibrated on real
 hardware.
 
@@ -37,9 +37,10 @@ Log: `Documents/My Games/Fallout4/F4SE/FO4TouchBoy.log`. On the Deck it is insid
 | Lists | Flick | Momentum scrolling. Touching the list again stops it without clicking |
 | Long text (notes, terminals) | Drag | Scroll the text |
 | Pip-Boy, terminals | Tap | Clicks where the finger is on the 3D screen (projected with the game's own camera) |
-| Lockpicking | Drag (first finger) | Move the bobby pin: it points from the lock toward your finger |
-| Lockpicking | Second finger, hold | Turn the lock; lift that finger to stop |
-| Lockpicking | Hold the pin finger still | Also turns the lock (one-finger fallback) |
+| Terminals | Tap | Open entries and files, pick hacking words |
+| Terminals | Second finger tap | Back (Tab) |
+| Lockpicking | Touch the bobby pin and drag | The pin moves with your finger around the lock |
+| Lockpicking | Touch the lock and rotate clockwise | Turns the lock while the finger stays rotated; rotate back or lift to stop |
 | Gameplay | Anything | Ignored: no firing, no camera turn |
 
 A drag never presses the item it ends on.
@@ -76,7 +77,7 @@ Play with `bLogInput=1`, then send the log. Things to try, in order:
   terminal models should be handled, but the exact screen edges are estimated. Fine tuning is in `[Pipboy]`
   and `[Terminal]` in the ini.
 - **Map zoom, tab swipes**: planned. Map panning should work by dragging (it is the game's own mouse drag).
-- Two fingers are only used for lockpicking. Whether a second finger reaches the game can depend on Desktop vs
+- Two fingers are only used for lockpicking (pin and lock at once) and terminal back. Whether a second finger reaches the game can depend on Desktop vs
   Gaming Mode; the log shows `[second finger]` when it does.
 
 ## Build

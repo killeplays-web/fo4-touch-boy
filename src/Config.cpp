@@ -82,7 +82,10 @@ namespace Config
 		s.pipboyCursor = Int(L"General", L"bPipboyCursor", 1) != 0;
 		s.injectClicks = Int(L"General", L"bInjectClicks", 1) != 0;
 		s.lockpickTouch = Int(L"General", L"bLockpickTouch", 1) != 0;
-		s.lockpickHoldToTurn = Int(L"General", L"bLockpickHoldToTurn", 1) != 0;
+		s.lockRadius = Float(L"Lockpick", L"fLockRadius", s.lockRadius);
+		s.pinHitDeg = Float(L"Lockpick", L"fPinHitDegrees", s.pinHitDeg);
+		s.lockTurnDeg = Float(L"Lockpick", L"fLockTurnDegrees", s.lockTurnDeg);
+		s.terminalTwoFingerBack = Int(L"General", L"bTerminalTwoFingerBack", 1) != 0;
 		auto tune = [](const wchar_t* a_section, Settings::ScreenTune& a_tune) {
 			a_tune.menuW = Float(a_section, L"fMenuWidth", a_tune.menuW);
 			a_tune.menuH = Float(a_section, L"fMenuHeight", a_tune.menuH);

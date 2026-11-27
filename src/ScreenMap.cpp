@@ -132,6 +132,18 @@ namespace ScreenMap
 		}
 	}
 
+	bool ProjectObject(RE::NiAVObject* a_obj, float& a_x, float& a_y)
+	{
+		auto* cam = a_obj ? SceneCamera(a_obj) : nullptr;
+		Screen2D p{};
+		if (!cam || !Project(cam, a_obj->world.translate, p)) {
+			return false;
+		}
+		a_x = p.x;
+		a_y = p.y;
+		return true;
+	}
+
 	bool Is3DMenu(const std::string& a_menu)
 	{
 		return a_menu == "PipboyMenu" || a_menu == "TerminalMenu";

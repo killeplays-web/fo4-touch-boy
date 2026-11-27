@@ -362,6 +362,21 @@ namespace TouchInput
 		return g_fingerDown || NowMs() - g_fingerUpMs < a_holdMs;
 	}
 
+	void TapKey(std::uint16_t a_scanCode)
+	{
+		INPUT in[2]{};
+		for (int i = 0; i < 2; ++i) {
+			in[i].type = INPUT_KEYBOARD;
+			in[i].ki.wScan = a_scanCode;
+			in[i].ki.dwFlags = KEYEVENTF_SCANCODE | (i ? KEYEVENTF_KEYUP : 0);
+			in[i].ki.dwExtraInfo = kInjectedTag;
+		}
+		const auto sent = ::SendInput(2, in, sizeof(INPUT));
+		if (Config::Get().logInput) {
+			REX::INFO("input: injected key scan {:02X} (sent={})", a_scanCode, sent);
+		}
+	}
+
 	bool LastFinger(float& a_x, float& a_y)
 	{
 		if (!g_haveFinger) {
