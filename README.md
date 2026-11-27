@@ -5,7 +5,7 @@ terminals, barter, containers, notes and books, dialogue, message boxes and lock
 During normal gameplay the mod does nothing except keep finger taps from firing your weapon or turning the
 camera.
 
-**Status: 0.1.1 diagnostic build.** Drag scrolling with momentum, cursor placement under the finger and
+**Status: 0.1.2 diagnostic build.** Drag scrolling with momentum, cursor placement under the finger and
 gameplay blocking are implemented. The log is deliberately verbose so touch can be calibrated on real
 hardware.
 
@@ -36,6 +36,9 @@ Log: `Documents/My Games/Fallout4/F4SE/FO4TouchBoy.log`. On the Deck it is insid
 | Barter and containers | Drag on the left or right half | Scroll that side's list, even if the finger is beside it |
 | Lists | Flick | Momentum scrolling. Touching the list again stops it without clicking |
 | Long text (notes, terminals) | Drag | Scroll the text |
+| Pip-Boy | Tap | Clicks where the finger is on the 3D Pip-Boy screen (projected with the game's own camera) |
+| Lockpicking | Touch or drag | Aim the pick: it points from the lock toward your finger |
+| Lockpicking | Hold still | Turn the lock; lift to stop |
 | Gameplay | Anything | Ignored: no firing, no camera turn |
 
 A drag never presses the item it ends on.
@@ -68,10 +71,9 @@ Play with `bLogInput=1`, then send the log. Things to try, in order:
 
 ## Known limits
 
-- **3D Pip-Boy**: the Pip-Boy screen is drawn on the wrist model, so a screen position doesn't match a
-  Pip-Boy position. Scrolling works because it doesn't need an exact position. Accurate taps come in a later
-  build (`bPipboyCursor` is experimental).
-- **Lockpicking, tab swipes, long press**: planned for later builds.
+- **Pip-Boy taps** use the game's own projection of the screen mesh, so FOV and power armor should be handled,
+  but the exact screen edges are estimated. Fine tuning is in `[Pipboy]` in the ini.
+- **Map zoom, tab swipes**: planned. Map panning should work by dragging (it is the game's own mouse drag).
 - Single finger only: the Deck's touchscreen arrives through Proton as a mouse.
 
 ## Build

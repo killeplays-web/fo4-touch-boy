@@ -14,6 +14,11 @@
 #include <mutex>
 #include <string>
 
+namespace Menus
+{
+	bool InjectClicks();  // Menus.cpp (declared here to keep game headers out of this Win32 file)
+}
+
 namespace TouchInput
 {
 	namespace
@@ -33,6 +38,66 @@ namespace TouchInput
 
 		std::atomic<bool>          g_fingerDown{ false };
 		std::atomic<std::uint32_t> g_fingerUpMs{ 0 };
+		std::atomic<float>         g_fingerX{ 0 }, g_fingerY{ 0 };
+		std::atomic<bool>          g_haveFinger{ false };
+
+		// Clicks we inject are tagged so the window path ignores them.
+		constexpr ULONG_PTR kInjectedTag = 0x46544F42;  // "FTOB"
+		bool g_injectedDown = false;
+		int  g_nudge = 1;
+		int  g_injectLogs = 0;
+
+		void SetFingerPos(float a_x, float a_y)
+		{
+			g_fingerX = a_x;
+			g_fingerY = a_y;
+			g_haveFinger = true;
+		}
+
+		// On the Deck (Wine), the click Wine makes for a finger reaches the window but not the game's
+		// DirectInput mouse, so a tap never presses anything. Send a real mouse button instead. A one-pixel
+		// nudge first makes the game run its cursor update, where the cursor is put under the finger.
+		void Inject(DWORD a_flags, LONG a_dx = 0)
+		{
+			INPUT in{};
+			in.type = INPUT_MOUSE;
+			in.mi.dx = a_dx;
+			in.mi.dwFlags = a_flags;
+			in.mi.dwExtraInfo = kInjectedTag;
+			const auto sent = ::SendInput(1, &in, sizeof(INPUT));
+			if (Config::Get().logInput && g_injectLogs < 40) {
+				++g_injectLogs;
+				REX::INFO("input: injected {} (sent={})",
+					a_flags == MOUSEEVENTF_LEFTDOWN ? "LMB down" : a_flags == MOUSEEVENTF_LEFTUP ? "LMB up" : "nudge", sent);
+			}
+		}
+
+		void InjectDown()
+		{
+			if (!Config::Get().injectClicks || !Menus::InjectClicks()) {
+				return;
+			}
+			Inject(MOUSEEVENTF_MOVE, g_nudge);
+			g_nudge = -g_nudge;
+			Inject(MOUSEEVENTF_LEFTDOWN);
+			g_injectedDown = true;
+		}
+
+		void InjectMove()
+		{
+			if (g_injectedDown) {
+				Inject(MOUSEEVENTF_MOVE, g_nudge);
+				g_nudge = -g_nudge;
+			}
+		}
+
+		void InjectUp()
+		{
+			if (g_injectedDown) {  // always release what we pressed, even if the menu closed meanwhile
+				Inject(MOUSEEVENTF_LEFTUP);
+				g_injectedDown = false;
+			}
+		}
 
 		constexpr UINT kPointerUpdate = 0x0245;
 		constexpr UINT kPointerDown = 0x0246;
@@ -66,6 +131,14 @@ namespace TouchInput
 			const auto now = NowMs();
 			const auto& cfg = Config::Get();
 			const bool pointerOwned = now - g_lastPointerMs < kPointerWindowMs;
+			if (extra == kInjectedTag) {
+				static bool seen = false;
+				if (!seen && cfg.logInput && a_msg != WM_MOUSEMOVE) {
+					seen = true;
+					REX::INFO("input: the window sees injected clicks (tag kept)");
+				}
+				return;
+			}
 
 			switch (a_msg) {
 			case WM_MOUSEMOVE:
@@ -75,6 +148,9 @@ namespace TouchInput
 				g_lastX = x;
 				g_lastY = y;
 				if (g_mouseDown && !pointerOwned) {
+					if (g_downIsTouch) {
+						SetFingerPos(x, y);
+					}
 					Push(Type::kMove, x, y, g_downIsTouch);
 					if (cfg.logInput && (++g_moveLogCount % 30) == 1) {
 						REX::INFO("input: drag ({}, {}) extra={:08X}", x, y, extra);
@@ -91,6 +167,7 @@ namespace TouchInput
 					g_moveLogCount = 0;
 					if (g_downIsTouch) {
 						SetFinger(true);
+						SetFingerPos(x, y);
 					}
 					if (!pointerOwned) {
 						Push(Type::kDown, x, y, g_downIsTouch);
@@ -128,23 +205,29 @@ namespace TouchInput
 			switch (a_msg) {
 			case kPointerDown:
 				SetFinger(true);
+				SetFingerPos(x, y);
 				g_moveLogCount = 0;
 				Push(Type::kDown, x, y, true);
+				InjectDown();
 				if (cfg.logInput) {
 					REX::INFO("input: POINTER down id={} ({}, {})", LOWORD(a_wParam), x, y);
 				}
 				break;
 			case kPointerUpdate:
 				if (g_fingerDown) {
+					SetFingerPos(x, y);
 					Push(Type::kMove, x, y, true);
+					InjectMove();
 					if (cfg.logInput && (++g_moveLogCount % 15) == 1) {
 						REX::INFO("input: POINTER move ({}, {})", x, y);
 					}
 				}
 				break;
 			case kPointerUp:
-				SetFinger(false);
+				SetFingerPos(x, y);
 				Push(Type::kUp, x, y, true);
+				InjectUp();
+				SetFinger(false);
 				if (cfg.logInput) {
 					REX::INFO("input: POINTER up id={} ({}, {})", LOWORD(a_wParam), x, y);
 				}
@@ -251,6 +334,16 @@ namespace TouchInput
 	bool FingerActive(std::uint32_t a_holdMs)
 	{
 		return g_fingerDown || NowMs() - g_fingerUpMs < a_holdMs;
+	}
+
+	bool LastFinger(float& a_x, float& a_y)
+	{
+		if (!g_haveFinger) {
+			return false;
+		}
+		a_x = g_fingerX;
+		a_y = g_fingerY;
+		return true;
 	}
 
 	ClientSize GetClientSize()

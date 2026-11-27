@@ -10,6 +10,10 @@
 #include <RE/M/MenuOpenCloseEvent.h>
 #include <RE/U/UI.h>
 #include <RE/B/ButtonEvent.h>
+#include <RE/L/LockpickingMenu.h>
+
+#include <cmath>
+#include <numbers>
 
 #include <algorithm>
 #include <atomic>
@@ -42,11 +46,19 @@ namespace Menus
 		bool  g_forcedOS = false;
 		bool  g_savedForceOS = false;
 		int   g_overrideLogs = 0;
+		std::atomic<bool> g_inject{ false };
+
+		// lockpicking
+		using Advance_t = void (*)(RE::IMenu*, float, std::uint64_t);
+		Advance_t g_lockAdvance = nullptr;
+		bool      g_turning = false;
+		int       g_lockLogs = 0;
 
 		bool CursorTakesFinger(const std::string& a_menu)
 		{
 			const auto& cfg = Config::Get();
-			if (!cfg.enabled || cfg.cursorMode != Config::CursorMode::kOverride || !g_haveFinger) {
+			float x, y;
+			if (!cfg.enabled || cfg.cursorMode != Config::CursorMode::kOverride || !TouchInput::LastFinger(x, y)) {
 				return false;
 			}
 			if (a_menu == "PipboyMenu" && !cfg.pipboyCursor) {
@@ -55,24 +67,100 @@ namespace Menus
 			return TouchInput::FingerActive(cfg.touchHoldMs);
 		}
 
-		void MoveCursorToFinger(RE::MenuCursor* a_cursor)
+		void MoveCursorToFinger(RE::MenuCursor* a_cursor, const std::string& a_menu)
 		{
 			const auto size = TouchInput::GetClientSize();
+			float fx = g_fingerX, fy = g_fingerY;
+			TouchInput::LastFinger(fx, fy);  // straight from the window: never a frame behind
 			if (size.w <= 0 || size.h <= 0) {
 				return;
 			}
-			const auto spanX = static_cast<float>(a_cursor->maxCursorX - a_cursor->minCursorX);
-			const auto spanY = static_cast<float>(a_cursor->maxCursorY - a_cursor->minCursorY);
-			const auto x = a_cursor->minCursorX + static_cast<std::int32_t>(g_fingerX / size.w * spanX);
-			const auto y = a_cursor->minCursorY + static_cast<std::int32_t>(g_fingerY / size.h * spanY);
-			if (Config::Get().logInput && g_overrideLogs < 60) {
+			const bool log = Config::Get().logInput && g_overrideLogs < 60;
+			std::int32_t x, y;
+			if (a_menu == "PipboyMenu") {
+				// The Pip-Boy cursor works in Pip-Boy menu coordinates (centre 437,350 of 876x700).
+				float mx, my;
+				if (!PipboyMap::Map(fx, fy, size.w, size.h, mx, my, log)) {
+					return;  // finger is not on the Pip-Boy screen: leave the cursor where it is
+				}
+				x = static_cast<std::int32_t>(std::lround(mx));
+				y = static_cast<std::int32_t>(std::lround(my));
+			} else {
+				const auto spanX = static_cast<float>(a_cursor->maxCursorX - a_cursor->minCursorX);
+				const auto spanY = static_cast<float>(a_cursor->maxCursorY - a_cursor->minCursorY);
+				x = a_cursor->minCursorX + static_cast<std::int32_t>(fx / size.w * spanX);
+				y = a_cursor->minCursorY + static_cast<std::int32_t>(fy / size.h * spanY);
+			}
+			if (log) {
 				++g_overrideLogs;
-				REX::INFO("cursor: finger ({}, {}) of {}x{} -> cursor ({}, {}) [was ({}, {}), range x {}..{} y {}..{}]",
-					g_fingerX, g_fingerY, size.w, size.h, x, y, a_cursor->cursorPosX, a_cursor->cursorPosY,
+				REX::INFO("cursor: finger ({}, {}) of {}x{} -> cursor ({}, {}) in {} [was ({}, {}), range x {}..{} y {}..{}]",
+					fx, fy, size.w, size.h, x, y, a_menu, a_cursor->cursorPosX, a_cursor->cursorPosY,
 					a_cursor->minCursorX, a_cursor->maxCursorX, a_cursor->minCursorY, a_cursor->maxCursorY);
 			}
 			a_cursor->cursorPosX = x;
 			a_cursor->cursorPosY = y;
+		}
+
+		// ---- lockpicking: the finger aims the pick (angle around the lock), holding still turns the lock ----
+		void LockpickAim(RE::LockpickingMenu* a_menu, float a_x, float a_y)
+		{
+			const auto size = TouchInput::GetClientSize();
+			const float dx = a_x - size.w * 0.5f;
+			const float dy = a_y - size.h * 0.5f;
+			if (std::hypot(dx, dy) < 30.0f) {
+				return;  // too close to the lock's centre for a stable angle
+			}
+			// 0 = straight up, positive = to the right, like the pick's own angle
+			float deg = std::atan2(dx, -dy) * 180.0f / std::numbers::pi_v<float>;
+			deg = std::clamp(deg, -90.0f, 90.0f);
+			if (Config::Get().logInput && g_lockLogs < 40) {
+				++g_lockLogs;
+				REX::INFO("lockpick: aim finger ({}, {}) -> {:.1f} deg (pickAngle was {:.2f}, lockAngle {:.2f}, sweet spot {:.2f}+-{:.2f}, turning {})",
+					a_x, a_y, deg, a_menu->pickAngle, a_menu->lockAngle, a_menu->sweetSpotCenter, a_menu->sweetSpotLength,
+					a_menu->turningLock);
+			}
+			if (!a_menu->turningLock && !a_menu->animating) {
+				a_menu->pickAngle = deg;
+			}
+		}
+
+		void Lockpick(RE::IMenu* a_menu, const Gestures::Action& a_action)
+		{
+			auto* lock = static_cast<RE::LockpickingMenu*>(a_menu);
+			switch (a_action.kind) {
+			case Gestures::Kind::Begin:
+			case Gestures::Kind::Drag:
+				if (!g_turning) {
+					LockpickAim(lock, a_action.x, a_action.y);
+				}
+				break;
+			case Gestures::Kind::LongPress:
+				g_turning = true;
+				REX::INFO("lockpick: hold -> turning the lock (lockAngle {:.2f})", lock->lockAngle);
+				break;
+			case Gestures::Kind::End:
+				if (g_turning) {
+					g_turning = false;
+					lock->turningLock = false;
+					REX::INFO("lockpick: released (lockAngle {:.2f}, pickAngle {:.2f})", lock->lockAngle, lock->pickAngle);
+				}
+				break;
+			default:
+				break;
+			}
+		}
+
+		void TickGestures();
+		void UpdateMenuState(const Top& a_top);
+
+		// Per frame while lockpicking: long presses need time to pass, and the turn is held every frame.
+		void HookedLockAdvance(RE::IMenu* a_menu, float a_delta, std::uint64_t a_time)
+		{
+			TickGestures();
+			if (g_turning) {
+				static_cast<RE::LockpickingMenu*>(a_menu)->turningLock = true;
+			}
+			g_lockAdvance(a_menu, a_delta, a_time);
 		}
 
 		// The game moves its menu cursor by the mouse's relative motion. While a finger is down, throw that
@@ -93,7 +181,7 @@ namespace Menus
 				const auto dy = ev->mouseInputY;
 				ev->mouseInputX = 0;
 				ev->mouseInputY = 0;
-				MoveCursorToFinger(a_cursor);
+				MoveCursorToFinger(a_cursor, top.name);
 				g_mouseMove(a_cursor, a_event);
 				ev->mouseInputX = dx;  // the event is shared with other input users
 				ev->mouseInputY = dy;
@@ -121,6 +209,9 @@ namespace Menus
 				if (a.kind == Gestures::Kind::Begin && a_top.name == "PipboyMenu") {
 					Probe::OnPipboyTap(a.x, a.y, size.w, size.h);
 				}
+				if (a_top.name == "LockpickingMenu" && Config::Get().lockpickTouch) {
+					Lockpick(a_top.menu, a);
+				}
 				const bool ok = Bridge::Send(a_top.menu, kind, a.x, a.y, a.dx, a.dy, a.vx, a.vy, size.w, size.h);
 				if (Config::Get().logInput && a.kind != Gestures::Kind::Drag) {
 					REX::INFO("gesture: {} in {} at ({}, {}) v=({}, {}){}", kind, a_top.name, a.x, a.y, a.vx, a.vy,
@@ -136,6 +227,7 @@ namespace Menus
 			TouchInput::Drain(g_events);
 			const auto top = TopTouchMenu();
 			const auto now = TouchInput::NowMs();
+			UpdateMenuState(top);
 
 			if (!top.menu || top.name != g_gestureMenu) {
 				if (g_gestures.Down()) {  // menu closed or changed mid-gesture: end it quietly
@@ -171,6 +263,25 @@ namespace Menus
 			}
 			if (top.menu) {
 				Dispatch(top, g_gestures.OnTick(now));
+			}
+		}
+
+		void TickGestures()
+		{
+			const auto top = TopTouchMenu();
+			if (top.menu && top.name == g_gestureMenu) {
+				Dispatch(top, g_gestures.OnTick(TouchInput::NowMs()));
+			}
+		}
+
+		void UpdateMenuState(const Top& a_top)
+		{
+			const auto& cfg = Config::Get();
+			g_inject = a_top.menu && cfg.injectClicks && a_top.name != "LockpickingMenu" &&
+			           (a_top.name != "PipboyMenu" || cfg.pipboyCursor);
+			if (a_top.menu && a_top.name == "LockpickingMenu" && !g_lockAdvance && cfg.lockpickTouch) {
+				g_lockAdvance = Hooks::PatchVfunc<Advance_t>(a_top.menu, 4, &HookedLockAdvance);  // IMenu::AdvanceMovie
+				REX::INFO("lockpick: per-frame hook {}", g_lockAdvance ? "installed" : "NOT installed");
 			}
 		}
 
@@ -247,6 +358,14 @@ namespace Menus
 					count = static_cast<int>(g_open.size());
 				}
 				g_openCount = count;
+				if (count == 0) {
+					g_inject = false;
+					g_turning = false;
+				} else if (a_event.opening) {
+					// ready for the very first tap, before the next input frame updates it
+					const auto& cfg = Config::Get();
+					g_inject = cfg.injectClicks && name != "LockpickingMenu" && (name != "PipboyMenu" || cfg.pipboyCursor);
+				}
 				ApplyForceOS(count > 0);
 				if (Config::Get().logInput) {
 					REX::INFO("menu: {} {}", name, a_event.opening ? "opened" : "closed");
@@ -284,6 +403,11 @@ namespace Menus
 			}
 		}
 		return {};
+	}
+
+	bool InjectClicks()
+	{
+		return g_inject.load();
 	}
 
 	bool AnyTouchMenuOpen()

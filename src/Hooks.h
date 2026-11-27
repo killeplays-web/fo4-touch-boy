@@ -34,6 +34,7 @@ namespace Menus
 	void Install();                 // UI frame hook + MenuCursor hooks
 	Top  TopTouchMenu();            // topmost open menu that takes touch (game thread)
 	bool AnyTouchMenuOpen();        // thread-safe, cheap
+	bool InjectClicks();            // the top touch menu wants the finger as a mouse click (thread-safe)
 }
 
 namespace Bridge
@@ -43,6 +44,12 @@ namespace Bridge
 	// Forward a gesture to the bridge inside a menu. Returns false if the menu has no bridge.
 	bool Send(RE::IMenu* a_menu, const char* a_kind, float a_x, float a_y, float a_dx, float a_dy,
 		float a_vx, float a_vy, float a_clientW, float a_clientH);
+}
+
+namespace PipboyMap
+{
+	// finger (client pixels) -> Pip-Boy menu coordinates; false if the screen can't be found or the finger is off it
+	bool Map(float a_fingerX, float a_fingerY, float a_clientW, float a_clientH, float& a_menuX, float& a_menuY, bool a_log);
 }
 
 namespace Probe

@@ -79,7 +79,15 @@ namespace Config
 		s.enabled = Int(L"General", L"bEnabled", 1) != 0;
 		s.cursorMode = static_cast<CursorMode>(std::clamp(Int(L"General", L"iCursorMode", 2), 0, 2));
 		s.gameplayMouse = static_cast<GameplayMouse>(std::clamp(Int(L"General", L"iGameplayMouse", 1), 0, 2));
-		s.pipboyCursor = Int(L"General", L"bPipboyCursor", 0) != 0;
+		s.pipboyCursor = Int(L"General", L"bPipboyCursor", 1) != 0;
+		s.injectClicks = Int(L"General", L"bInjectClicks", 1) != 0;
+		s.lockpickTouch = Int(L"General", L"bLockpickTouch", 1) != 0;
+		s.pipboyMenuW = Float(L"Pipboy", L"fMenuWidth", s.pipboyMenuW);
+		s.pipboyMenuH = Float(L"Pipboy", L"fMenuHeight", s.pipboyMenuH);
+		s.pipboyScaleX = Float(L"Pipboy", L"fScaleX", s.pipboyScaleX);
+		s.pipboyScaleY = Float(L"Pipboy", L"fScaleY", s.pipboyScaleY);
+		s.pipboyOffsetX = Float(L"Pipboy", L"fOffsetX", s.pipboyOffsetX);
+		s.pipboyOffsetY = Float(L"Pipboy", L"fOffsetY", s.pipboyOffsetY);
 		s.touchJumpPx = Float(L"Touch", L"fTouchJumpPx", s.touchJumpPx);
 		s.touchHoldMs = static_cast<std::uint32_t>(Int(L"Touch", L"iTouchHoldMs", static_cast<int>(s.touchHoldMs)));
 		s.gestures.slopPx = Float(L"Touch", L"fDragSlopPx", s.gestures.slopPx);

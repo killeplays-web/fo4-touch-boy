@@ -31,7 +31,15 @@ namespace Config
 		std::uint32_t         touchHoldMs{ 250 };     // keep blocking this long after a finger lifts
 		Gestures::Settings    gestures{};
 		float                 flingFriction{ 4.0f };  // momentum decay per second
-		bool                  pipboyCursor{ false };  // map the finger onto the Pip-Boy (3D screen; experimental)
+		bool                  pipboyCursor{ true };   // map the finger onto the 3D Pip-Boy screen
+		float                 pipboyMenuW{ 876 };     // Pip-Boy menu size (vanilla PipboyMenu.swf)
+		float                 pipboyMenuH{ 700 };
+		float                 pipboyScaleX{ 1 };      // fine tuning of the Pip-Boy mapping
+		float                 pipboyScaleY{ 1 };
+		float                 pipboyOffsetX{ 0 };
+		float                 pipboyOffsetY{ 0 };
+		bool                  injectClicks{ true };   // press the game's mouse button for a finger in menus
+		bool                  lockpickTouch{ true };  // finger aims the pick, hold to turn the lock
 		bool                  swallowPointer{ true }; // stop Windows' duplicate click promoted from WM_POINTER
 		bool                  logInput{ true };       // verbose input diagnostics (first builds)
 		std::set<std::string> menus;                  // menus that take touch

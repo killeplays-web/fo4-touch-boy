@@ -42,6 +42,8 @@ namespace TouchInput
 	// A finger is on the screen, or left it less than holdMs ago.
 	bool FingerActive(std::uint32_t a_holdMs);
 
+	// Latest finger position (client pixels), straight from the window messages. False if none yet.
+	bool          LastFinger(float& a_x, float& a_y);
 	ClientSize    GetClientSize();
 	std::uint32_t NowMs();
 }
