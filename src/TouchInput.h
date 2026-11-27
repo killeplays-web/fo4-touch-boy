@@ -26,6 +26,8 @@ namespace TouchInput
 		float         y;
 		std::uint32_t ms;
 		bool          touch;  // looks like a finger (signature, pointer message or cursor jump)
+		bool          primary{ true };  // the first finger down; later fingers are secondary (multi-touch)
+		std::uint32_t id{ 0 };          // pointer id (0 for the mouse path)
 	};
 
 	struct ClientSize

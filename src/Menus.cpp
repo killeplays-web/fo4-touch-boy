@@ -51,7 +51,9 @@ namespace Menus
 		// lockpicking
 		using Advance_t = void (*)(RE::IMenu*, float, std::uint64_t);
 		Advance_t g_lockAdvance = nullptr;
-		bool      g_turning = false;
+		bool      g_turning = false;       // the plugin is holding the lock turned
+		bool      g_turnHold = false;      // ... because one finger is held still (single-touch fallback)
+		bool      g_turnSecond = false;    // ... because a second finger is on the screen
 		int       g_lockLogs = 0;
 
 		bool CursorTakesFinger(const std::string& a_menu)
@@ -125,6 +127,23 @@ namespace Menus
 			}
 		}
 
+		void UpdateTurning(RE::LockpickingMenu* a_lock, const char* a_why)
+		{
+			const bool turning = g_turnHold || g_turnSecond;
+			if (turning == g_turning) {
+				return;
+			}
+			g_turning = turning;
+			if (!turning && a_lock) {
+				a_lock->turningLock = false;
+			}
+			REX::INFO("lockpick: {} -> {} the lock (lockAngle {:.2f}, pickAngle {:.2f})", a_why,
+				turning ? "turning" : "released", a_lock ? a_lock->lockAngle : 0.0f, a_lock ? a_lock->pickAngle : 0.0f);
+		}
+
+		// First finger: drag the bobby pin (it points from the lock toward the finger).
+		// Second finger anywhere: hold to turn the lock, lift to stop. Holding the first finger still also
+		// turns it, for when only one finger reaches the game.
 		void Lockpick(RE::IMenu* a_menu, const Gestures::Action& a_action)
 		{
 			auto* lock = static_cast<RE::LockpickingMenu*>(a_menu);
@@ -136,18 +155,29 @@ namespace Menus
 				}
 				break;
 			case Gestures::Kind::LongPress:
-				g_turning = true;
-				REX::INFO("lockpick: hold -> turning the lock (lockAngle {:.2f})", lock->lockAngle);
+				if (Config::Get().lockpickHoldToTurn && !g_turnSecond) {
+					g_turnHold = true;
+					UpdateTurning(lock, "pin finger held still");
+				}
 				break;
 			case Gestures::Kind::End:
-				if (g_turning) {
-					g_turning = false;
-					lock->turningLock = false;
-					REX::INFO("lockpick: released (lockAngle {:.2f}, pickAngle {:.2f})", lock->lockAngle, lock->pickAngle);
-				}
+				g_turnHold = false;
+				UpdateTurning(lock, "pin finger lifted");
 				break;
 			default:
 				break;
+			}
+		}
+
+		void LockpickSecondFinger(RE::IMenu* a_menu, const TouchInput::Event& a_event)
+		{
+			auto* lock = static_cast<RE::LockpickingMenu*>(a_menu);
+			if (a_event.type == TouchInput::Type::kDown) {
+				g_turnSecond = true;
+				UpdateTurning(lock, "second finger down");
+			} else if (a_event.type == TouchInput::Type::kUp) {
+				g_turnSecond = false;
+				UpdateTurning(lock, "second finger lifted");
 			}
 		}
 
@@ -159,7 +189,7 @@ namespace Menus
 		{
 			TickGestures();
 			if (g_turning) {
-				static_cast<RE::LockpickingMenu*>(a_menu)->turningLock = true;
+				static_cast<RE::LockpickingMenu*>(a_menu)->turningLock = true;  // held every frame while a finger turns it
 			}
 			g_lockAdvance(a_menu, a_delta, a_time);
 		}
@@ -253,6 +283,13 @@ namespace Menus
 			for (const auto& e : g_events) {
 				if (!e.touch) {
 					continue;  // real mouse / trackpad: the game handles it as always
+				}
+				if (!e.primary) {
+					// extra fingers: only lockpicking uses them (second finger turns the lock)
+					if (top.menu && top.name == "LockpickingMenu" && Config::Get().lockpickTouch) {
+						LockpickSecondFinger(top.menu, e);
+					}
+					continue;
 				}
 				g_haveFinger = true;
 				g_fingerX = e.x;
@@ -374,7 +411,7 @@ namespace Menus
 				g_openCount = count;
 				if (count == 0) {
 					g_inject = false;
-					g_turning = false;
+					g_turning = g_turnHold = g_turnSecond = false;
 				} else if (a_event.opening) {
 					// ready for the very first tap, before the next input frame updates it
 					const auto& cfg = Config::Get();

@@ -40,7 +40,8 @@ namespace Config
 		ScreenTune            pipboy{ 876, 700 };     // vanilla PipboyMenu.swf
 		ScreenTune            terminal{ 826, 700 };   // vanilla TerminalMenu.swf
 		bool                  injectClicks{ true };   // press the game's mouse button for a finger in menus
-		bool                  lockpickTouch{ true };  // finger aims the pick, hold to turn the lock
+		bool                  lockpickTouch{ true };  // first finger drags the pin, second finger turns the lock
+		bool                  lockpickHoldToTurn{ true }; // also turn by holding the pin finger still (one finger)
 		bool                  swallowPointer{ true }; // stop Windows' duplicate click promoted from WM_POINTER
 		bool                  logInput{ true };       // verbose input diagnostics (first builds)
 		std::set<std::string> menus;                  // menus that take touch

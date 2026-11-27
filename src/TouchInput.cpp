@@ -106,14 +106,19 @@ namespace TouchInput
 		constexpr std::uint32_t kJumpWindowMs = 80;     // a jump this recent makes the next press a finger
 		constexpr std::uint32_t kPointerWindowMs = 500; // pointer messages this recent own the stream
 
-		void Push(Type a_type, float a_x, float a_y, bool a_touch)
+		void Push(Type a_type, float a_x, float a_y, bool a_touch, bool a_primary = true, std::uint32_t a_id = 0)
 		{
 			std::scoped_lock l{ g_lock };
 			if (g_queue.size() > 512) {  // the game thread stopped draining (loading screen): keep it bounded
 				g_queue.erase(g_queue.begin(), g_queue.begin() + 256);
 			}
-			g_queue.push_back({ a_type, a_x, a_y, NowMs(), a_touch });
+			g_queue.push_back({ a_type, a_x, a_y, NowMs(), a_touch, a_primary, a_id });
 		}
+
+		// multi-touch: the first finger down is the primary one (cursor, clicks, gestures); others are extra
+		std::uint32_t g_primaryId = 0;
+		bool          g_primaryDown = false;
+		int           g_extraDown = 0;
 
 		void SetFinger(bool a_down)
 		{
@@ -202,34 +207,55 @@ namespace TouchInput
 			const auto y = static_cast<float>(pt.y);
 			g_lastPointerMs = NowMs();
 			const auto& cfg = Config::Get();
+			const std::uint32_t id = LOWORD(a_wParam);
 			switch (a_msg) {
 			case kPointerDown:
-				SetFinger(true);
-				SetFingerPos(x, y);
-				g_moveLogCount = 0;
-				Push(Type::kDown, x, y, true);
-				InjectDown();
+				if (!g_primaryDown) {
+					g_primaryDown = true;
+					g_primaryId = id;
+					SetFinger(true);
+					SetFingerPos(x, y);
+					g_moveLogCount = 0;
+					Push(Type::kDown, x, y, true, true, id);
+					InjectDown();
+				} else if (id != g_primaryId) {
+					++g_extraDown;
+					Push(Type::kDown, x, y, true, false, id);
+				}
 				if (cfg.logInput) {
-					REX::INFO("input: POINTER down id={} ({}, {})", LOWORD(a_wParam), x, y);
+					REX::INFO("input: POINTER down id={} ({}, {}){}", id, x, y, id == g_primaryId ? "" : " [second finger]");
 				}
 				break;
 			case kPointerUpdate:
-				if (g_fingerDown) {
+				if (g_primaryDown && id == g_primaryId) {
 					SetFingerPos(x, y);
-					Push(Type::kMove, x, y, true);
+					Push(Type::kMove, x, y, true, true, id);
 					InjectMove();
 					if (cfg.logInput && (++g_moveLogCount % 15) == 1) {
 						REX::INFO("input: POINTER move ({}, {})", x, y);
 					}
+				} else if (g_extraDown > 0 && id != g_primaryId) {
+					Push(Type::kMove, x, y, true, false, id);
 				}
 				break;
 			case kPointerUp:
-				SetFingerPos(x, y);
-				Push(Type::kUp, x, y, true);
-				InjectUp();
-				SetFinger(false);
+				if (g_primaryDown && id == g_primaryId) {
+					SetFingerPos(x, y);
+					Push(Type::kUp, x, y, true, true, id);
+					InjectUp();
+					g_primaryDown = false;
+					if (g_extraDown == 0) {
+						SetFinger(false);
+					}
+				} else if (g_extraDown > 0) {
+					--g_extraDown;
+					Push(Type::kUp, x, y, true, false, id);
+					if (!g_primaryDown && g_extraDown == 0) {
+						SetFinger(false);
+					}
+				}
 				if (cfg.logInput) {
-					REX::INFO("input: POINTER up id={} ({}, {})", LOWORD(a_wParam), x, y);
+					REX::INFO("input: POINTER up id={} ({}, {})", id, x, y);
 				}
 				break;
 			default:
