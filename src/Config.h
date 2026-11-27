@@ -32,12 +32,13 @@ namespace Config
 		Gestures::Settings    gestures{};
 		float                 flingFriction{ 4.0f };  // momentum decay per second
 		bool                  pipboyCursor{ true };   // map the finger onto the 3D Pip-Boy screen
-		float                 pipboyMenuW{ 876 };     // Pip-Boy menu size (vanilla PipboyMenu.swf)
-		float                 pipboyMenuH{ 700 };
-		float                 pipboyScaleX{ 1 };      // fine tuning of the Pip-Boy mapping
-		float                 pipboyScaleY{ 1 };
-		float                 pipboyOffsetX{ 0 };
-		float                 pipboyOffsetY{ 0 };
+		struct ScreenTune
+		{
+			float menuW, menuH;  // menu size in its own coordinates
+			float scaleX{ 1 }, scaleY{ 1 }, offsetX{ 0 }, offsetY{ 0 };  // fine tuning of the mapping
+		};
+		ScreenTune            pipboy{ 876, 700 };     // vanilla PipboyMenu.swf
+		ScreenTune            terminal{ 826, 700 };   // vanilla TerminalMenu.swf
 		bool                  injectClicks{ true };   // press the game's mouse button for a finger in menus
 		bool                  lockpickTouch{ true };  // finger aims the pick, hold to turn the lock
 		bool                  swallowPointer{ true }; // stop Windows' duplicate click promoted from WM_POINTER

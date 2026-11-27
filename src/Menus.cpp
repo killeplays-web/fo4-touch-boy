@@ -77,11 +77,12 @@ namespace Menus
 			}
 			const bool log = Config::Get().logInput && g_overrideLogs < 60;
 			std::int32_t x, y;
-			if (a_menu == "PipboyMenu") {
-				// The Pip-Boy cursor works in Pip-Boy menu coordinates (centre 437,350 of 876x700).
+			if (ScreenMap::Is3DMenu(a_menu)) {
+				// Pip-Boy and terminals are drawn on a 3D screen; their cursor works in menu coordinates
+				// (e.g. Pip-Boy centre 437,350 of 876x700).
 				float mx, my;
-				if (!PipboyMap::Map(fx, fy, size.w, size.h, mx, my, log)) {
-					return;  // finger is not on the Pip-Boy screen: leave the cursor where it is
+				if (!ScreenMap::Map(a_menu, fx, fy, size.w, size.h, mx, my, log)) {
+					return;  // finger is not on the screen: leave the cursor where it is
 				}
 				x = static_cast<std::int32_t>(std::lround(mx));
 				y = static_cast<std::int32_t>(std::lround(my));
@@ -212,7 +213,20 @@ namespace Menus
 				if (a_top.name == "LockpickingMenu" && Config::Get().lockpickTouch) {
 					Lockpick(a_top.menu, a);
 				}
-				const bool ok = Bridge::Send(a_top.menu, kind, a.x, a.y, a.dx, a.dy, a.vx, a.vy, size.w, size.h);
+				bool ok = false;
+				float mx, my, px, py;
+				const auto& cfg = Config::Get();
+				if (ScreenMap::Is3DMenu(a_top.name) &&
+					ScreenMap::Map(a_top.name, a.x, a.y, size.w, size.h, mx, my, false) &&
+					ScreenMap::Map(a_top.name, a.x - a.dx, a.y - a.dy, size.w, size.h, px, py, false)) {
+					// 3D screen: the bridge gets menu coordinates (as if the menu filled a window of its own size)
+					const auto& tune = a_top.name == "PipboyMenu" ? cfg.pipboy : cfg.terminal;
+					const float moved = std::hypot(a.dx, a.dy);
+					const float ratio = moved > 0.5f ? std::hypot(mx - px, my - py) / moved : 1.0f;
+					ok = Bridge::Send(a_top.menu, kind, mx, my, mx - px, my - py, a.vx * ratio, a.vy * ratio, tune.menuW, tune.menuH);
+				} else {
+					ok = Bridge::Send(a_top.menu, kind, a.x, a.y, a.dx, a.dy, a.vx, a.vy, size.w, size.h);
+				}
 				if (Config::Get().logInput && a.kind != Gestures::Kind::Drag) {
 					REX::INFO("gesture: {} in {} at ({}, {}) v=({}, {}){}", kind, a_top.name, a.x, a.y, a.vx, a.vy,
 						ok ? "" : " [no bridge in this menu]");
@@ -278,7 +292,7 @@ namespace Menus
 		{
 			const auto& cfg = Config::Get();
 			g_inject = a_top.menu && cfg.injectClicks && a_top.name != "LockpickingMenu" &&
-			           (a_top.name != "PipboyMenu" || cfg.pipboyCursor);
+			           (!ScreenMap::Is3DMenu(a_top.name) || cfg.pipboyCursor);
 			if (a_top.menu && a_top.name == "LockpickingMenu" && !g_lockAdvance && cfg.lockpickTouch) {
 				g_lockAdvance = Hooks::PatchVfunc<Advance_t>(a_top.menu, 4, &HookedLockAdvance);  // IMenu::AdvanceMovie
 				REX::INFO("lockpick: per-frame hook {}", g_lockAdvance ? "installed" : "NOT installed");
@@ -364,7 +378,7 @@ namespace Menus
 				} else if (a_event.opening) {
 					// ready for the very first tap, before the next input frame updates it
 					const auto& cfg = Config::Get();
-					g_inject = cfg.injectClicks && name != "LockpickingMenu" && (name != "PipboyMenu" || cfg.pipboyCursor);
+					g_inject = cfg.injectClicks && name != "LockpickingMenu" && (!ScreenMap::Is3DMenu(name) || cfg.pipboyCursor);
 				}
 				ApplyForceOS(count > 0);
 				if (Config::Get().logInput) {

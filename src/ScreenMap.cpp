@@ -5,20 +5,24 @@
 #include <RE/B/BSSceneGraph.h>
 #include <RE/B/BSGeometry.h>
 
+#include <cctype>
 #include <cmath>
 #include <string>
 
-// Finger on the display -> position on the 3D Pip-Boy's screen (Pip-Boy menu coordinates, 876x700).
+// Finger on the display -> position on a menu that the game draws onto a 3D screen.
 //
-// The Pip-Boy menu is rendered onto the wrist model's "Screen:0" mesh. The first-person body lives in its
-// own scene graph with its own camera (world coordinates there are small, around the player), so the
-// screen is projected with that camera, the one the game draws it with. Every touch:
+//   PipboyMenu   - the wrist model's "Screen:0" mesh (876x700). The first-person body lives in its own scene
+//                  graph with its own camera, so the screen is projected with that camera.
+//   TerminalMenu - the screen mesh of the terminal the player is using (826x700), found through the player's
+//                  occupied furniture (terminals are furniture), projected with the world camera.
+//
+// Every touch:
 //   1. find the screen mesh and its bounding sphere (centre, radius) in the first-person tree;
 //   2. project its centre and a point along each local axis onto the display;
 //   3. the axis that barely moves on screen faces the camera; the other two span the screen;
 //   4. solve finger = centre + s * axisU + t * axisV  ->  (s, t) in -1..1  ->  menu coordinates.
 // FOV changes, arm sway and power armor need nothing special: the game's own projection is used.
-namespace PipboyMap
+namespace ScreenMap
 {
 	namespace
 	{
@@ -27,13 +31,60 @@ namespace PipboyMap
 			float x, y;
 		};
 
+		std::string Lower(std::string a_text)
+		{
+			for (auto& c : a_text) {
+				c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+			}
+			return a_text;
+		}
+
 		bool IsScreenName(const std::string& a_name)
 		{
 			if (a_name == "Screen:0") {
 				return true;
 			}
-			return a_name.rfind("Screen", 0) == 0 && a_name.find("Glow") == std::string::npos &&
-			       a_name.find("Dust") == std::string::npos && a_name.find("Stealth") == std::string::npos;
+			const auto n = Lower(a_name);
+			return n.find("screen") != std::string::npos && n.find("glow") == std::string::npos &&
+			       n.find("dust") == std::string::npos && n.find("stealth") == std::string::npos &&
+			       n.find("frame") == std::string::npos && n.find("bezel") == std::string::npos;
+		}
+
+		// once per terminal: every geometry in its model, to learn the screen mesh names of all terminal models
+		void LogGeometry(RE::NiAVObject* a_obj, int a_depth = 0)
+		{
+			if (!a_obj || a_depth > 32) {
+				return;
+			}
+			if (auto* geom = a_obj->IsGeometry()) {
+				REX::INFO("screen map:   geometry '{}' radius {:.2f}{}", a_obj->GetName().c_str(), geom->modelBound.fRadius,
+					IsScreenName(a_obj->GetName().c_str()) ? "  <- screen" : "");
+			}
+			if (auto* node = a_obj->IsNode()) {
+				for (auto& child : node->children) {
+					LogGeometry(child.get(), a_depth + 1);
+				}
+			}
+		}
+
+		RE::NiAVObject* TerminalRoot(bool a_log)
+		{
+			auto* player = RE::PlayerCharacter::GetSingleton();
+			if (!player || !player->currentProcess) {
+				return nullptr;
+			}
+			const auto ref = player->currentProcess->GetOccupiedFurniture().get();
+			auto* root = ref ? ref->Get3D() : nullptr;
+			static std::uint32_t loggedRef = 0;
+			if (a_log && ref && ref->GetFormID() != loggedRef) {
+				loggedRef = ref->GetFormID();
+				REX::INFO("screen map: terminal {:08X} '{}', 3D {}", ref->GetFormID(),
+					root ? root->GetName().c_str() : "", static_cast<void*>(root));
+				LogGeometry(root);
+			} else if (a_log && !ref) {
+				REX::INFO("screen map: the player is not using a terminal (no occupied furniture)");
+			}
+			return root;
 		}
 
 		RE::BSGeometry* FindScreen(RE::NiAVObject* a_obj, int a_depth = 0)
@@ -81,19 +132,33 @@ namespace PipboyMap
 		}
 	}
 
-	bool Map(float a_fingerX, float a_fingerY, float a_clientW, float a_clientH, float& a_menuX, float& a_menuY, bool a_log)
+	bool Is3DMenu(const std::string& a_menu)
+	{
+		return a_menu == "PipboyMenu" || a_menu == "TerminalMenu";
+	}
+
+	bool Map(const std::string& a_menu, float a_fingerX, float a_fingerY, float a_clientW, float a_clientH, float& a_menuX,
+		float& a_menuY, bool a_log)
 	{
 		const auto& cfg = Config::Get();
-		if (a_clientW <= 0 || a_clientH <= 0) {
+		if (a_clientW <= 0 || a_clientH <= 0 || !Is3DMenu(a_menu)) {
 			return false;
 		}
-		auto* player = RE::PlayerCharacter::GetSingleton();
-		auto* root = player ? player->Get3D(true) : nullptr;
+		const bool pipboy = a_menu == "PipboyMenu";
+		const auto& tune = pipboy ? cfg.pipboy : cfg.terminal;
+		RE::NiAVObject* root = nullptr;
+		if (pipboy) {
+			auto* player = RE::PlayerCharacter::GetSingleton();
+			root = player ? player->Get3D(true) : nullptr;
+		} else {
+			root = TerminalRoot(a_log);
+		}
 		auto* screen = FindScreen(root);
 		auto* cam = screen ? SceneCamera(screen) : nullptr;
 		if (!screen || !cam) {
 			if (a_log) {
-				REX::INFO("pipboy map: screen mesh {} camera {}", screen ? "found" : "NOT found", cam ? "found" : "NOT found");
+				REX::INFO("screen map ({}): screen mesh {} camera {}", a_menu, screen ? "found" : "NOT found",
+					cam ? "found" : "NOT found");
 			}
 			return false;
 		}
@@ -137,7 +202,7 @@ namespace PipboyMap
 		}
 
 		// The bounding sphere radius is half the screen's diagonal (roughly); the menu is 876x700.
-		const float w = cfg.pipboyMenuW, h = cfg.pipboyMenuH;
+		const float w = tune.menuW, h = tune.menuH;
 		const float diag = std::hypot(w, h);
 		const float halfW = w / diag, halfH = h / diag;  // in units of r
 		const Screen2D eu{ au.x * halfW, au.y * halfW };
@@ -152,16 +217,16 @@ namespace PipboyMap
 		const float s = (fx * ev.y - ev.x * fy) / det;  // -1 left .. 1 right
 		const float t = (eu.x * fy - fx * eu.y) / det;  // -1 top .. 1 bottom
 
-		a_menuX = (0.5f + 0.5f * s * cfg.pipboyScaleX) * w + cfg.pipboyOffsetX;
-		a_menuY = (0.5f + 0.5f * t * cfg.pipboyScaleY) * h + cfg.pipboyOffsetY;
+		a_menuX = (0.5f + 0.5f * s * tune.scaleX) * w + tune.offsetX;
+		a_menuY = (0.5f + 0.5f * t * tune.scaleY) * h + tune.offsetY;
 
 		if (a_log) {
-			REX::INFO("pipboy map: '{}' r {:.2f} centre on screen ({:.4f}, {:.4f}) axis lengths ({:.4f}, {:.4f}, {:.4f}) "
+			REX::INFO("screen map ({}): '{}' r {:.2f} centre on screen ({:.4f}, {:.4f}) axis lengths ({:.4f}, {:.4f}, {:.4f}) "
 					  "normal {} u {} v {} | finger ({:.4f}, {:.4f}) -> s {:.3f} t {:.3f} -> menu ({:.0f}, {:.0f}) fov {}",
-				screen->GetName().c_str(), r, c.x, c.y, len[0], len[1], len[2], normal, u, v,
+				a_menu, screen->GetName().c_str(), r, c.x, c.y, len[0], len[1], len[2], normal, u, v,
 				a_fingerX / a_clientW, a_fingerY / a_clientH, s, t, a_menuX, a_menuY,
 				RE::PlayerCamera::GetSingleton() ? RE::PlayerCamera::GetSingleton()->firstPersonFOV : 0.0f);
 		}
-		return s > -1.6f && s < 1.6f && t > -1.6f && t < 1.6f;  // well outside the screen: not a Pip-Boy tap
+		return s > -1.6f && s < 1.6f && t > -1.6f && t < 1.6f;  // well outside the screen: not a tap on it
 	}
 }

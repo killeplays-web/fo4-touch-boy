@@ -82,12 +82,16 @@ namespace Config
 		s.pipboyCursor = Int(L"General", L"bPipboyCursor", 1) != 0;
 		s.injectClicks = Int(L"General", L"bInjectClicks", 1) != 0;
 		s.lockpickTouch = Int(L"General", L"bLockpickTouch", 1) != 0;
-		s.pipboyMenuW = Float(L"Pipboy", L"fMenuWidth", s.pipboyMenuW);
-		s.pipboyMenuH = Float(L"Pipboy", L"fMenuHeight", s.pipboyMenuH);
-		s.pipboyScaleX = Float(L"Pipboy", L"fScaleX", s.pipboyScaleX);
-		s.pipboyScaleY = Float(L"Pipboy", L"fScaleY", s.pipboyScaleY);
-		s.pipboyOffsetX = Float(L"Pipboy", L"fOffsetX", s.pipboyOffsetX);
-		s.pipboyOffsetY = Float(L"Pipboy", L"fOffsetY", s.pipboyOffsetY);
+		auto tune = [](const wchar_t* a_section, Settings::ScreenTune& a_tune) {
+			a_tune.menuW = Float(a_section, L"fMenuWidth", a_tune.menuW);
+			a_tune.menuH = Float(a_section, L"fMenuHeight", a_tune.menuH);
+			a_tune.scaleX = Float(a_section, L"fScaleX", a_tune.scaleX);
+			a_tune.scaleY = Float(a_section, L"fScaleY", a_tune.scaleY);
+			a_tune.offsetX = Float(a_section, L"fOffsetX", a_tune.offsetX);
+			a_tune.offsetY = Float(a_section, L"fOffsetY", a_tune.offsetY);
+		};
+		tune(L"Pipboy", s.pipboy);
+		tune(L"Terminal", s.terminal);
 		s.touchJumpPx = Float(L"Touch", L"fTouchJumpPx", s.touchJumpPx);
 		s.touchHoldMs = static_cast<std::uint32_t>(Int(L"Touch", L"iTouchHoldMs", static_cast<int>(s.touchHoldMs)));
 		s.gestures.slopPx = Float(L"Touch", L"fDragSlopPx", s.gestures.slopPx);
