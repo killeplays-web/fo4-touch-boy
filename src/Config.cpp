@@ -86,6 +86,7 @@ namespace Config
 		s.gestures.tapMaxMs = static_cast<std::uint32_t>(Int(L"Touch", L"iTapMaxMs", static_cast<int>(s.gestures.tapMaxMs)));
 		s.gestures.longPressMs = static_cast<std::uint32_t>(Int(L"Touch", L"iLongPressMs", static_cast<int>(s.gestures.longPressMs)));
 		s.flingFriction = Float(L"Touch", L"fFlingFriction", s.flingFriction);
+		s.swallowPointer = Int(L"Touch", L"bSwallowPointerClick", 1) != 0;
 		s.logInput = Int(L"Debug", L"bLogInput", 1) != 0;
 
 		std::stringstream list(String("General", "sMenus", kDefaultMenus));

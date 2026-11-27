@@ -48,6 +48,7 @@ package
 		private var velocity:Number = 0;      // momentum, stage px/s (finger direction)
 		private var lastFrame:int = 0;
 		private var scale:Number = 1;
+		private var candidates:int = 0;
 
 		public function TouchBoyBridge()
 		{
@@ -113,7 +114,7 @@ package
 						swallowClick = wasFlinging;  // a touch that stops momentum is not a click
 						pick(p);
 						log("begin at stage (" + int(p.x) + ", " + int(p.y) + "), mouse (" + int(stage.mouseX) + ", "
-							+ int(stage.mouseY) + "), target " + describe());
+							+ int(stage.mouseY) + "), " + candidates + " scrollable(s), target " + describe());
 						break;
 					case "dragStart":
 						swallowClick = true;
@@ -161,9 +162,16 @@ package
 			targetKind = 0;
 			accum = 0;
 			var found:Array = [];
-			if (host is DisplayObjectContainer) {
+			// The Pip-Boy keeps every page loaded; only the current one counts (otherwise e.g. the radio list
+			// on a hidden page wins). Other menus: the whole movie.
+			var page:DisplayObjectContainer = currentPipboyPage();
+			if (page) {
+				collect(page, 0, found);
+			}
+			if (!found.length && host is DisplayObjectContainer) {
 				collect(DisplayObjectContainer(host), 0, found);
 			}
+			candidates = found.length;
 			var best:Object = null;
 			var bestArea:Number = Number.MAX_VALUE;
 			// 1. the smallest scrollable whose bounds contain the finger
@@ -217,6 +225,17 @@ package
 			}
 		}
 
+		private function currentPipboyPage():DisplayObjectContainer
+		{
+			try {
+				if (host && ("Menu_mc" in host) && host.Menu_mc && host.Menu_mc.CurrentPage) {
+					return host.Menu_mc.CurrentPage as DisplayObjectContainer;
+				}
+			} catch (e:Error) {
+			}
+			return null;
+		}
+
 		private function collect(a_parent:DisplayObjectContainer, a_depth:int, a_out:Array):void
 		{
 			if (a_depth > MAX_DEPTH) {
@@ -231,7 +250,8 @@ package
 				var kind:int = scrollKind(child);
 				if (kind) {
 					var b:Rectangle = child.getBounds(stage);
-					if (b.width > 4 && b.height > 4) {
+					var onStage:Rectangle = b.intersection(new Rectangle(0, 0, stage.stageWidth, stage.stageHeight));
+					if (onStage.width > 4 && onStage.height > 4) {
 						a_out.push({ obj: child, kind: kind, bounds: b, row: rowHeight(child, kind) });
 					}
 					if (kind == 1) {

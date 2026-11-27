@@ -9,6 +9,7 @@
 #include <RE/C/CursorMoveEvent.h>
 #include <RE/M/MenuOpenCloseEvent.h>
 #include <RE/U/UI.h>
+#include <RE/B/ButtonEvent.h>
 
 #include <algorithm>
 #include <atomic>
@@ -80,6 +81,12 @@ namespace Menus
 		void HookedMouseMove(RE::MenuCursor* a_cursor, const RE::MouseMoveEvent* a_event)
 		{
 			const auto top = TopTouchMenu();
+			static int logged = 0;
+			if (a_event && Config::Get().logInput && logged < 80 && TouchInput::FingerActive(Config::Get().touchHoldMs)) {
+				++logged;
+				REX::INFO("cursor: game mouse move ({}, {}) with finger down; cursor ({}, {}) in {}", a_event->mouseInputX,
+					a_event->mouseInputY, a_cursor->cursorPosX, a_cursor->cursorPosY, top.menu ? top.name : "no touch menu");
+			}
 			if (a_event && top.menu && CursorTakesFinger(top.name)) {
 				auto* ev = const_cast<RE::MouseMoveEvent*>(a_event);
 				const auto dx = ev->mouseInputX;
@@ -111,6 +118,9 @@ namespace Menus
 			const auto size = TouchInput::GetClientSize();
 			for (const auto& a : a_actions) {
 				const auto* kind = kNames[static_cast<int>(a.kind)];
+				if (a.kind == Gestures::Kind::Begin && a_top.name == "PipboyMenu") {
+					Probe::OnPipboyTap(a.x, a.y, size.w, size.h);
+				}
 				const bool ok = Bridge::Send(a_top.menu, kind, a.x, a.y, a.dx, a.dy, a.vx, a.vy, size.w, size.h);
 				if (Config::Get().logInput && a.kind != Gestures::Kind::Drag) {
 					REX::INFO("gesture: {} in {} at ({}, {}) v=({}, {}){}", kind, a_top.name, a.x, a.y, a.vx, a.vy,
@@ -164,8 +174,28 @@ namespace Menus
 			}
 		}
 
+		// What the game itself receives from the mouse while a finger is on the screen.
+		void LogGameMouse(const RE::InputEvent* a_queue)
+		{
+			static int logged = 0;
+			if (!Config::Get().logInput || logged >= 120 || !TouchInput::FingerActive(Config::Get().touchHoldMs)) {
+				return;
+			}
+			for (auto* e = a_queue; e && logged < 120; e = e->next) {
+				if (*e->device != RE::INPUT_DEVICE::kMouse) {
+					continue;
+				}
+				if (const auto* b = e->As<RE::ButtonEvent>()) {
+					++logged;
+					REX::INFO("game: mouse button {} value {} held {:.3f} ('{}')", b->QIDCode(), b->value, b->heldDownSecs,
+						b->QRawUserEvent().c_str());
+				}
+			}
+		}
+
 		void HookedUIInput(RE::BSInputEventReceiver* a_this, const RE::InputEvent* a_queue)
 		{
+			LogGameMouse(a_queue);
 			ProcessTouch();
 			g_uiInput(a_this, a_queue);
 		}

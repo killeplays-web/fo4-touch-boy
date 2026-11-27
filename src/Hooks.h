@@ -45,6 +45,11 @@ namespace Bridge
 		float a_vx, float a_vy, float a_clientW, float a_clientH);
 }
 
+namespace Probe
+{
+	void OnPipboyTap(float a_fingerX, float a_fingerY, float a_clientW, float a_clientH);  // diagnostics
+}
+
 namespace InputBlock
 {
 	void Install();  // filters mouse input from gameplay (PlayerControls) when it is a finger

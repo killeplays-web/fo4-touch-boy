@@ -32,6 +32,7 @@ namespace Config
 		Gestures::Settings    gestures{};
 		float                 flingFriction{ 4.0f };  // momentum decay per second
 		bool                  pipboyCursor{ false };  // map the finger onto the Pip-Boy (3D screen; experimental)
+		bool                  swallowPointer{ true }; // stop Windows' duplicate click promoted from WM_POINTER
 		bool                  logInput{ true };       // verbose input diagnostics (first builds)
 		std::set<std::string> menus;                  // menus that take touch
 	};

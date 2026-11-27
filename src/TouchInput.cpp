@@ -128,6 +128,7 @@ namespace TouchInput
 			switch (a_msg) {
 			case kPointerDown:
 				SetFinger(true);
+				g_moveLogCount = 0;
 				Push(Type::kDown, x, y, true);
 				if (cfg.logInput) {
 					REX::INFO("input: POINTER down id={} ({}, {})", LOWORD(a_wParam), x, y);
@@ -136,6 +137,9 @@ namespace TouchInput
 			case kPointerUpdate:
 				if (g_fingerDown) {
 					Push(Type::kMove, x, y, true);
+					if (cfg.logInput && (++g_moveLogCount % 15) == 1) {
+						REX::INFO("input: POINTER move ({}, {})", x, y);
+					}
 				}
 				break;
 			case kPointerUp:
@@ -162,6 +166,12 @@ namespace TouchInput
 			case kPointerUpdate:
 			case kPointerUp:
 				OnPointer(a_wnd, a_msg, a_wParam, a_lParam);
+				// Wine already turns the finger into a real mouse click (it arrives right after POINTER down).
+				// Passing the pointer message on lets DefWindowProc promote it into a SECOND click
+				// (extra info FF5157xx, sent all at once on release), so one tap would press twice.
+				if (Config::Get().swallowPointer) {
+					return 0;
+				}
 				break;
 			case kTouch:
 				if (Config::Get().logInput) {
