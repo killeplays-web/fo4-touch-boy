@@ -3,6 +3,7 @@
 #include "Config.h"
 
 #include <F4SE/F4SE.h>
+#include <Scaleform/G/GFx_MovieDef.h>
 
 #include <excpt.h>
 
