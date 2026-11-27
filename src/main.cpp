@@ -1,0 +1,50 @@
+// FO4 Touch Boy - touchscreen support for Fallout 4 menus, Steam Deck first.
+//
+// Native side (this DLL):
+//   TouchInput  - reads the finger from the game window's messages (absolute position)
+//   Menus       - knows which touch menu is on top; puts the menu cursor under the finger;
+//                 turns touches into gestures and forwards them to the bridge
+//   InputBlock  - keeps touches out of gameplay (no firing or camera turns from a tap)
+//   Bridge      - loads TouchBoyBridge.swf into touch menus and talks to it
+// Flash side (bridge/TouchBoyBridge.as): finds the list under the finger and scrolls it, swallows the
+// click at the end of a drag, momentum scrolling.
+
+#include "Config.h"
+#include "Hooks.h"
+#include "TouchInput.h"
+
+#include <F4SE/F4SE.h>
+
+namespace
+{
+	constexpr auto kVersion = "0.1.0";
+
+	void OnMessage(F4SE::MessagingInterface::Message* a_msg)
+	{
+		switch (a_msg->type) {
+		case F4SE::MessagingInterface::kGameDataReady:
+			if (!Config::Get().enabled) {
+				REX::INFO("disabled in FO4TouchBoy.ini");
+				break;
+			}
+			TouchInput::Install();
+			Menus::Install();
+			InputBlock::Install();
+			break;
+		default:
+			break;
+		}
+	}
+}
+
+F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)
+{
+	F4SE::Init(a_f4se);
+	Config::Load();
+	if (auto* messaging = F4SE::GetMessagingInterface()) {
+		messaging->RegisterListener(OnMessage);
+	}
+	Bridge::Register();
+	REX::INFO("FO4 Touch Boy {} loaded", kVersion);
+	return true;
+}

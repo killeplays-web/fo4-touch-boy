@@ -1,0 +1,47 @@
+#pragma once
+
+// Window-message side of touch input. No game headers: this file only knows Win32.
+//
+// On the Steam Deck (Proton), a finger on the screen reaches the game as WM_MOUSEMOVE to the finger's
+// absolute position plus WM_LBUTTONDOWN/UP. Real WM_POINTER messages are used too if Wine sends them.
+// The game itself reads the mouse through DirectInput (relative), which is why touch feels wrong in
+// menus; here we keep the absolute position the window messages carry.
+
+#include <cstdint>
+#include <vector>
+
+namespace TouchInput
+{
+	enum class Type : std::uint8_t
+	{
+		kDown,
+		kMove,
+		kUp
+	};
+
+	struct Event
+	{
+		Type          type;
+		float         x;  // client pixels
+		float         y;
+		std::uint32_t ms;
+		bool          touch;  // looks like a finger (signature, pointer message or cursor jump)
+	};
+
+	struct ClientSize
+	{
+		float w{ 0 };
+		float h{ 0 };
+	};
+
+	bool Install();  // subclass the game window (call once the window exists)
+
+	// Events queued since the last call, in order. Called on the game thread each frame.
+	void Drain(std::vector<Event>& a_out);
+
+	// A finger is on the screen, or left it less than holdMs ago.
+	bool FingerActive(std::uint32_t a_holdMs);
+
+	ClientSize    GetClientSize();
+	std::uint32_t NowMs();
+}

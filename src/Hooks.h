@@ -1,0 +1,51 @@
+#pragma once
+
+#include <RE/Fallout.h>
+
+#include <cstdint>
+#include <string>
+
+// Hooks are installed by patching the live object's vtable (read from the singleton itself), so they do
+// not depend on vtable address IDs being right for this runtime.
+namespace Hooks
+{
+	template <class F>
+	F PatchVfunc(void* a_object, std::size_t a_index, F a_replacement)
+	{
+		auto* vtable = *reinterpret_cast<std::uintptr_t**>(a_object);
+		const auto original = vtable[a_index];
+		const auto replacement = reinterpret_cast<std::uintptr_t>(a_replacement);
+		if (original == replacement) {
+			return nullptr;
+		}
+		REL::WriteSafe(&vtable[a_index], &replacement, sizeof(replacement));
+		return reinterpret_cast<F>(original);
+	}
+}
+
+namespace Menus
+{
+	struct Top
+	{
+		RE::IMenu*  menu{ nullptr };
+		std::string name;
+	};
+
+	void Install();                 // UI frame hook + MenuCursor hooks
+	Top  TopTouchMenu();            // topmost open menu that takes touch (game thread)
+	bool AnyTouchMenuOpen();        // thread-safe, cheap
+}
+
+namespace Bridge
+{
+	void Register();  // F4SE Scaleform callback: injects TouchBoyBridge.swf into touch menus
+
+	// Forward a gesture to the bridge inside a menu. Returns false if the menu has no bridge.
+	bool Send(RE::IMenu* a_menu, const char* a_kind, float a_x, float a_y, float a_dx, float a_dy,
+		float a_vx, float a_vy, float a_clientW, float a_clientH);
+}
+
+namespace InputBlock
+{
+	void Install();  // filters mouse input from gameplay (PlayerControls) when it is a finger
+}

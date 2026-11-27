@@ -1,0 +1,8 @@
+/lib/
+/build/
+/.xmake/
+/dist/
+/out/
+*.swf
+*.dll
+*.pdb

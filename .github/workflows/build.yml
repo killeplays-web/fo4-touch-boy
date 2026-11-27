@@ -1,0 +1,101 @@
+name: Build FO4 Touch Boy
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download CommonLibF4 (Fallout 4 1.11.240)
+        run: |
+          git clone --recurse-submodules https://github.com/libxse/commonlibf4 lib/commonlibf4
+          cd lib/commonlibf4
+          git checkout 7c8c6f8a349ac85abf6fc8a7e5a71732d9339954
+          git submodule update --init --recursive
+
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '8'
+
+      - name: Compile Flash bridge (Apache Flex 4.16.1)
+        run: |
+          $sdkZip = Join-Path $env:RUNNER_TEMP 'apache-flex-sdk-4.16.1-bin.zip'
+          Invoke-WebRequest -Uri 'https://downloads.apache.org/flex/4.16.1/binaries/apache-flex-sdk-4.16.1-bin.zip' -OutFile $sdkZip
+          $hash = (Get-FileHash -Path $sdkZip -Algorithm MD5).Hash.ToLowerInvariant()
+          if ($hash -ne '8841c64bd5e32f8575eba86e2574873a') { throw "Apache Flex SDK checksum mismatch: $hash" }
+          $sdkDir = Join-Path $env:RUNNER_TEMP 'apache-flex-sdk'
+          Expand-Archive -Path $sdkZip -DestinationPath $sdkDir -Force
+
+          # Apache's archive leaves out Adobe's playerglobal; supply the 11.2 API library.
+          $playerHome = Join-Path $sdkDir 'frameworks/libs/player'
+          $playerDir = Join-Path $playerHome '11.2'
+          New-Item -ItemType Directory -Force $playerDir | Out-Null
+          $playerGlobal = Join-Path $playerDir 'playerglobal.swc'
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/nexussays/playerglobal/master/11.2/playerglobal.swc' -OutFile $playerGlobal
+          $hash = (Get-FileHash -Path $playerGlobal -Algorithm MD5).Hash.ToLowerInvariant()
+          if ($hash -ne 'c544a069518897880e0d732457b6fdeb') { throw "playerglobal 11.2 checksum mismatch: $hash" }
+          $env:PLAYERGLOBAL_HOME = $playerHome
+
+          $compiler = Get-ChildItem -Path $sdkDir -Filter 'mxmlc.bat' -Recurse | Select-Object -First 1
+          if (-not $compiler) { throw 'mxmlc.bat not found in the Flex SDK' }
+          Push-Location bridge
+          try {
+            & $compiler.FullName '-target-player=11.2' '-swf-version=15' '--' 'TouchBoyBridge.as'
+            if ($LASTEXITCODE -ne 0) { throw "bridge compilation failed ($LASTEXITCODE)" }
+          } finally {
+            Pop-Location
+          }
+          if (-not (Test-Path 'bridge/TouchBoyBridge.swf')) { throw 'bridge/TouchBoyBridge.swf was not produced' }
+
+      - name: Gesture tests
+        run: |
+          xmake f -P . -m releasedbg -y
+          xmake build -P . -y gesture_tests
+          xmake run -P . gesture_tests
+
+      - name: Build plugin
+        env:
+          XSE_FO4_MODS_PATH: ${{ github.workspace }}\dist
+        run: |
+          xmake build -P . -y FO4TouchBoy
+          xmake install -P . -y FO4TouchBoy
+
+      - name: Package (Data folder layout)
+        run: |
+          $root = Get-ChildItem dist -Directory | Select-Object -First 1
+          Get-ChildItem -Recurse $root.FullName | Select-Object FullName
+          New-Item -ItemType Directory -Force out | Out-Null
+          Compress-Archive -Path (Join-Path $root.FullName '*') -DestinationPath 'out/FO4TouchBoy.zip' -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FO4TouchBoy
+          path: out/FO4TouchBoy.zip
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: FO4 Touch Boy ${{ github.ref_name }}
+          files: out/FO4TouchBoy.zip
+          body: |
+            Touchscreen support for Fallout 4 menus (Steam Deck first).
+            Requires F4SE 0.7.9 (Fallout 4 1.11.240) and Address Library for F4SE Plugins.

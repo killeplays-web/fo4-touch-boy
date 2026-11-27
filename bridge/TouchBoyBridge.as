@@ -1,0 +1,366 @@
+package
+{
+	import flash.display.DisplayObject;
+	import flash.display.DisplayObjectContainer;
+	import flash.display.MovieClip;
+	import flash.events.Event;
+	import flash.events.MouseEvent;
+	import flash.geom.Point;
+	import flash.geom.Rectangle;
+	import flash.text.TextField;
+	import flash.utils.getQualifiedClassName;
+	import flash.utils.getTimer;
+
+	// FO4 Touch Boy - Flash half.
+	//
+	// Loaded by the F4SE plugin into every touch-enabled menu (a Loader named "TouchBoyLoader" on the
+	// menu's root). The plugin turns finger input into gestures and calls onTouch(kind, ...):
+	//   begin      finger down          -> pick the scrollable thing under (or nearest to) the finger
+	//   dragStart  became a drag        -> from now on the click at release is swallowed
+	//   drag       finger moved dx, dy  -> scroll the picked list / text
+	//   end        finger up, velocity  -> momentum scrolling
+	//   tap        quick press          -> nothing extra: the game's own click already happened
+	//   longPress  finger held          -> reserved
+	//
+	// Nothing here depends on a menu's instance names. Any object with scrollPosition/maxScrollPosition
+	// (vanilla BSScrollingList and lists derived from it, which includes most UI mods and PipboyTabs
+	// content) or a TextField with more than one scroll line is scrollable. Anything else under the finger
+	// gets mouse-wheel events, which most custom Scaleform lists already handle.
+	public class TouchBoyBridge extends MovieClip
+	{
+		private static const MAX_DEPTH:int = 16;
+		private static const DEFAULT_ROW:Number = 28;
+		private static const MIN_FLING:Number = 300;    // stage px/s needed to start momentum
+		private static const STOP_FLING:Number = 25;    // momentum ends below this
+		private static const CLICK_PRIORITY:int = 1000; // ahead of other bridges' capture listeners
+
+		private var host:Object;
+		private var helper:Object;
+		private var friction:Number = 4.0;
+		private var verbose:Boolean = true;
+
+		private var target:Object = null;     // what this gesture scrolls
+		private var targetKind:int = 0;       // 1 list, 2 text, 3 wheel
+		private var targetObj:DisplayObject = null;
+		private var accum:Number = 0;         // stage px not yet turned into rows/lines
+		private var rowPx:Number = DEFAULT_ROW;
+		private var swallowClick:Boolean = false;
+		private var velocity:Number = 0;      // momentum, stage px/s (finger direction)
+		private var lastFrame:int = 0;
+		private var scale:Number = 1;
+
+		public function TouchBoyBridge()
+		{
+			super();
+			mouseEnabled = false;
+			mouseChildren = false;
+			if (stage) {
+				init();
+			} else {
+				addEventListener(Event.ADDED_TO_STAGE, init);
+			}
+		}
+
+		private function init(a_event:Event = null):void
+		{
+			removeEventListener(Event.ADDED_TO_STAGE, init);
+			host = stage.numChildren ? stage.getChildAt(0) : null;
+			try {
+				helper = host["f4se"]["plugins"]["FO4TouchBoy"];
+				var s:Object = helper.GetSettings();
+				friction = Number(s.flingFriction) || friction;
+				verbose = Boolean(s.logInput);
+			} catch (e:Error) {
+				helper = null;
+			}
+			stage.addEventListener(MouseEvent.CLICK, guardClick, true, CLICK_PRIORITY, true);
+			stage.addEventListener("BSScrollingList::itemPress", guardClick, true, CLICK_PRIORITY, true);
+			addEventListener(Event.ENTER_FRAME, onFrame);
+			addEventListener(Event.REMOVED_FROM_STAGE, dispose);
+			log("ready in " + (host ? getQualifiedClassName(host) : "?") + " stage " + stage.stageWidth + "x" + stage.stageHeight);
+		}
+
+		private function dispose(a_event:Event):void
+		{
+			removeEventListener(Event.ENTER_FRAME, onFrame);
+			if (stage) {
+				stage.removeEventListener(MouseEvent.CLICK, guardClick, true);
+				stage.removeEventListener("BSScrollingList::itemPress", guardClick, true);
+			}
+		}
+
+		private function log(a_text:String):void
+		{
+			if (verbose && helper) {
+				try {
+					helper.Log(a_text);
+				} catch (e:Error) {
+				}
+			}
+		}
+
+		// ---- native entry point --------------------------------------------------------------------
+
+		public function onTouch(a_kind:String, a_x:Number, a_y:Number, a_dx:Number, a_dy:Number,
+			a_vx:Number, a_vy:Number, a_clientW:Number, a_clientH:Number):Boolean
+		{
+			try {
+				var p:Point = toStage(a_x, a_y, a_clientW, a_clientH);
+				switch (a_kind) {
+					case "begin":
+						var wasFlinging:Boolean = velocity != 0;
+						velocity = 0;
+						swallowClick = wasFlinging;  // a touch that stops momentum is not a click
+						pick(p);
+						log("begin at stage (" + int(p.x) + ", " + int(p.y) + "), mouse (" + int(stage.mouseX) + ", "
+							+ int(stage.mouseY) + "), target " + describe());
+						break;
+					case "dragStart":
+						swallowClick = true;
+						break;
+					case "drag":
+						scrollBy(-a_dy / scale);
+						break;
+					case "end":
+						if (Math.abs(a_vy / scale) >= MIN_FLING && target) {
+							velocity = -a_vy / scale;
+							lastFrame = getTimer();
+						}
+						break;
+					default:
+						break;
+				}
+				return true;
+			} catch (e:Error) {
+				log("onTouch(" + a_kind + ") failed: " + e.toString());
+			}
+			return false;
+		}
+
+		// Client pixels -> stage coordinates, assuming the menu is scaled to fit and centred (showAll).
+		private function toStage(a_x:Number, a_y:Number, a_w:Number, a_h:Number):Point
+		{
+			var sw:Number = stage.stageWidth;
+			var sh:Number = stage.stageHeight;
+			if (a_w <= 0 || a_h <= 0 || sw <= 0 || sh <= 0) {
+				scale = 1;
+				return new Point(a_x, a_y);
+			}
+			scale = Math.min(a_w / sw, a_h / sh);
+			var ox:Number = (a_w - sw * scale) / 2;
+			var oy:Number = (a_h - sh * scale) / 2;
+			return new Point((a_x - ox) / scale, (a_y - oy) / scale);
+		}
+
+		// ---- picking -------------------------------------------------------------------------------
+
+		private function pick(a_p:Point):void
+		{
+			target = null;
+			targetObj = null;
+			targetKind = 0;
+			accum = 0;
+			var found:Array = [];
+			if (host is DisplayObjectContainer) {
+				collect(DisplayObjectContainer(host), 0, found);
+			}
+			var best:Object = null;
+			var bestArea:Number = Number.MAX_VALUE;
+			// 1. the smallest scrollable whose bounds contain the finger
+			for each (var c:Object in found) {
+				if (c.bounds.contains(a_p.x, a_p.y)) {
+					var area:Number = c.bounds.width * c.bounds.height;
+					if (area < bestArea) {
+						bestArea = area;
+						best = c;
+					}
+				}
+			}
+			// 2. barter/containers: the list on the finger's side of the screen (its column)
+			if (!best) {
+				var bestDy:Number = Number.MAX_VALUE;
+				for each (c in found) {
+					if (a_p.x >= c.bounds.left && a_p.x <= c.bounds.right) {
+						var dy:Number = Math.max(c.bounds.top - a_p.y, a_p.y - c.bounds.bottom, 0);
+						if (dy < bestDy) {
+							bestDy = dy;
+							best = c;
+						}
+					}
+				}
+			}
+			// 3. otherwise the biggest one (the main list, e.g. on the 3D Pip-Boy where positions are off)
+			if (!best) {
+				var bigArea:Number = 0;
+				for each (c in found) {
+					area = c.bounds.width * c.bounds.height;
+					if (area > bigArea) {
+						bigArea = area;
+						best = c;
+					}
+				}
+			}
+			if (best) {
+				target = best.obj;
+				targetObj = best.obj as DisplayObject;
+				targetKind = best.kind;
+				rowPx = best.row;
+				return;
+			}
+			// 4. nothing known: send wheel events to whatever is under the finger
+			var under:Array = stage.getObjectsUnderPoint(a_p);
+			if (under && under.length) {
+				targetObj = under[under.length - 1] as DisplayObject;
+				target = targetObj;
+				targetKind = 3;
+				rowPx = DEFAULT_ROW;
+			}
+		}
+
+		private function collect(a_parent:DisplayObjectContainer, a_depth:int, a_out:Array):void
+		{
+			if (a_depth > MAX_DEPTH) {
+				return;
+			}
+			var n:int = a_parent.numChildren;
+			for (var i:int = 0; i < n; ++i) {
+				var child:DisplayObject = a_parent.getChildAt(i);
+				if (!child || !child.visible || child.alpha <= 0 || child == this || child == parent) {
+					continue;
+				}
+				var kind:int = scrollKind(child);
+				if (kind) {
+					var b:Rectangle = child.getBounds(stage);
+					if (b.width > 4 && b.height > 4) {
+						a_out.push({ obj: child, kind: kind, bounds: b, row: rowHeight(child, kind) });
+					}
+					if (kind == 1) {
+						continue;  // a list's entries are not separate scrollables
+					}
+				}
+				if (child is DisplayObjectContainer) {
+					collect(DisplayObjectContainer(child), a_depth + 1, a_out);
+				}
+			}
+		}
+
+		private function scrollKind(a_obj:DisplayObject):int
+		{
+			try {
+				if (("scrollPosition" in a_obj) && ("maxScrollPosition" in a_obj)) {
+					return uint(a_obj["maxScrollPosition"]) > 0 ? 1 : 0;
+				}
+				if (a_obj is TextField) {
+					return TextField(a_obj).maxScrollV > 1 ? 2 : 0;
+				}
+			} catch (e:Error) {
+			}
+			return 0;
+		}
+
+		private function rowHeight(a_obj:DisplayObject, a_kind:int):Number
+		{
+			try {
+				if (a_kind == 2) {
+					var t:TextField = TextField(a_obj);
+					return Math.max(8, t.getLineMetrics(0).height);
+				}
+				var holder:Object = ("EntryHolder_mc" in a_obj) ? a_obj["EntryHolder_mc"] : null;
+				if (holder && holder.numChildren > 1) {
+					// spacing between entries, so gaps count too
+					var gap:Number = Math.abs(holder.getChildAt(1).y - holder.getChildAt(0).y);
+					if (gap > 4) {
+						return gap;
+					}
+				}
+				if (holder && holder.numChildren > 0 && holder.getChildAt(0).height > 4) {
+					return holder.getChildAt(0).height;
+				}
+			} catch (e:Error) {
+			}
+			return DEFAULT_ROW;
+		}
+
+		private function describe():String
+		{
+			if (!targetObj) {
+				return "none";
+			}
+			var kinds:Array = ["?", "list", "text", "wheel"];
+			return kinds[targetKind] + " " + targetObj.name + " (" + getQualifiedClassName(targetObj) + "), row " + int(rowPx);
+		}
+
+		// ---- scrolling -----------------------------------------------------------------------------
+
+		// a_stagePx > 0 moves the content up (shows later entries), like dragging a page up.
+		private function scrollBy(a_stagePx:Number):Boolean
+		{
+			if (!target) {
+				return false;
+			}
+			accum += a_stagePx;
+			var steps:int = int(accum / rowPx);  // truncates toward zero
+			if (steps == 0) {
+				return true;
+			}
+			accum -= steps * rowPx;
+			try {
+				if (targetKind == 1) {
+					var max:int = int(target.maxScrollPosition);
+					var pos:int = int(target.scrollPosition);
+					var next:int = Math.max(0, Math.min(max, pos + steps));
+					if (next != pos) {
+						target.scrollPosition = next;
+					}
+					return next != pos || (steps < 0 ? pos > 0 : pos < max);
+				}
+				if (targetKind == 2) {
+					var t:TextField = TextField(target);
+					var line:int = Math.max(1, Math.min(t.maxScrollV, t.scrollV + steps));
+					var moved:Boolean = line != t.scrollV;
+					t.scrollV = line;
+					return moved;
+				}
+				if (targetKind == 3 && targetObj) {
+					// wheel up (positive delta) shows earlier content
+					targetObj.dispatchEvent(new MouseEvent(MouseEvent.MOUSE_WHEEL, true, false,
+						targetObj.mouseX, targetObj.mouseY, null, false, false, false, false, -steps));
+					return true;
+				}
+			} catch (e:Error) {
+				log("scroll failed on " + describe() + ": " + e.toString());
+				target = null;
+			}
+			return false;
+		}
+
+		private function onFrame(a_event:Event):void
+		{
+			if (velocity == 0) {
+				return;
+			}
+			var now:int = getTimer();
+			var dt:Number = Math.min(0.1, (now - lastFrame) / 1000);
+			lastFrame = now;
+			if (!scrollBy(velocity * dt)) {
+				velocity = 0;  // hit the end of the list
+				return;
+			}
+			velocity *= Math.exp(-friction * dt);
+			if (Math.abs(velocity) < STOP_FLING) {
+				velocity = 0;
+			}
+		}
+
+		// The game still sends a click when a drag ends; don't let a scroll press the item under the finger.
+		private function guardClick(a_event:Event):void
+		{
+			if (swallowClick) {
+				a_event.stopImmediatePropagation();
+				if (a_event.type != MouseEvent.CLICK) {
+					swallowClick = false;
+				}
+			}
+		}
+	}
+}

@@ -1,0 +1,152 @@
+#include "Gestures.h"
+
+#include <cstdio>
+#include <cstdlib>
+
+using namespace Gestures;
+
+static int g_failed = 0;
+
+#define CHECK(cond)                                                       \
+	do {                                                                  \
+		if (!(cond)) {                                                    \
+			std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond);   \
+			++g_failed;                                                   \
+		}                                                                 \
+	} while (0)
+
+static bool Has(const std::vector<Action>& a_list, Kind a_kind)
+{
+	for (const auto& a : a_list) {
+		if (a.kind == a_kind) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static const Action* Find(const std::vector<Action>& a_list, Kind a_kind)
+{
+	for (const auto& a : a_list) {
+		if (a.kind == a_kind) {
+			return &a;
+		}
+	}
+	return nullptr;
+}
+
+static void Tap()
+{
+	Recognizer r;
+	CHECK(Has(r.OnDown(100, 100, 0), Kind::Begin));
+	CHECK(r.OnMove(103, 102, 50).empty());  // inside slop
+	auto up = r.OnUp(104, 101, 120);
+	CHECK(Has(up, Kind::Tap));
+	CHECK(Find(up, Kind::End) && !Find(up, Kind::End)->dragged);
+	CHECK(!r.Down());
+}
+
+static void SlowPressIsNotTap()
+{
+	Recognizer r;
+	r.OnDown(100, 100, 0);
+	auto up = r.OnUp(100, 100, 400);
+	CHECK(!Has(up, Kind::Tap));
+	CHECK(Has(up, Kind::End));
+}
+
+static void DragFollowsFinger()
+{
+	Recognizer r;
+	r.OnDown(100, 100, 0);
+	auto a = r.OnMove(100, 120, 16);  // past 12 px slop
+	CHECK(Has(a, Kind::DragStart));
+	const auto* d = Find(a, Kind::Drag);
+	CHECK(d && d->dy == 20.0f && d->dx == 0.0f);  // slop included
+	auto b = r.OnMove(100, 130, 32);
+	d = Find(b, Kind::Drag);
+	CHECK(d && d->dy == 10.0f);
+	auto up = r.OnUp(100, 130, 40);
+	CHECK(!Has(up, Kind::Tap));
+	CHECK(Find(up, Kind::End) && Find(up, Kind::End)->dragged);
+}
+
+static void FlingVelocity()
+{
+	Recognizer r;
+	r.OnDown(0, 0, 0);
+	for (std::uint32_t t = 10; t <= 100; t += 10) {
+		r.OnMove(0, static_cast<float>(t) * 2.0f, t);  // 2 px/ms = 2000 px/s
+	}
+	auto up = r.OnUp(0, 200, 100);
+	const auto* e = Find(up, Kind::End);
+	CHECK(e && std::abs(e->vy - 2000.0f) < 1.0f);
+}
+
+static void StoppedFingerHasNoFling()
+{
+	Recognizer r;
+	r.OnDown(0, 0, 0);
+	r.OnMove(0, 50, 20);
+	r.OnMove(0, 100, 40);
+	auto up = r.OnUp(0, 100, 400);  // held still 360 ms before lifting
+	const auto* e = Find(up, Kind::End);
+	CHECK(e && e->vy == 0.0f);
+}
+
+static void LongPress()
+{
+	Recognizer r;
+	r.OnDown(50, 50, 0);
+	CHECK(r.OnTick(300).empty());
+	auto t = r.OnTick(600);
+	CHECK(Has(t, Kind::LongPress));
+	CHECK(r.OnTick(900).empty());  // only once
+	auto up = r.OnUp(50, 50, 950);
+	CHECK(!Has(up, Kind::Tap));
+}
+
+static void DragCancelsLongPress()
+{
+	Recognizer r;
+	r.OnDown(0, 0, 0);
+	r.OnMove(0, 40, 100);
+	CHECK(!Has(r.OnTick(800), Kind::LongPress));
+}
+
+static void MissedReleaseIsClosed()
+{
+	Recognizer r;
+	r.OnDown(0, 0, 0);
+	auto a = r.OnDown(300, 300, 50);
+	CHECK(Has(a, Kind::End));
+	CHECK(Has(a, Kind::Begin));
+	CHECK(r.Down());
+}
+
+static void TouchHeuristics()
+{
+	CHECK(IsTouchSignature(0xFF515780));
+	CHECK(!IsTouchSignature(0));
+	CHECK(IsTouchJump(0, 0, 300, 0, 64));
+	CHECK(!IsTouchJump(0, 0, 3, 4, 64));
+}
+
+int main()
+{
+	Tap();
+	SlowPressIsNotTap();
+	DragFollowsFinger();
+	FlingVelocity();
+	StoppedFingerHasNoFling();
+	LongPress();
+	DragCancelsLongPress();
+	MissedReleaseIsClosed();
+	TouchHeuristics();
+	if (g_failed) {
+		std::printf("%d check(s) failed\n", g_failed);
+		return EXIT_FAILURE;
+	}
+	std::printf("all gesture tests passed\n");
+	return EXIT_SUCCESS;
+}

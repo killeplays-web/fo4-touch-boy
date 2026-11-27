@@ -1,0 +1,101 @@
+#include "Hooks.h"
+
+#include "Config.h"
+#include "TouchInput.h"
+
+#include <RE/I/InputEvent.h>
+#include <RE/I/INPUT_DEVICE.h>
+#include <RE/P/PlayerControls.h>
+
+#include <vector>
+
+// Outside touch menus, a tap on the Deck is a left click (fires the weapon) and a drag is mouse look.
+// PlayerControls receives the whole input queue; while a finger is on the screen we hand it the queue
+// without the mouse events, then put the queue back as it was for everyone else.
+namespace InputBlock
+{
+	namespace
+	{
+		using Input_t = void (*)(RE::BSInputEventReceiver*, const RE::InputEvent*);
+		Input_t g_original = nullptr;
+
+		bool ShouldBlock()
+		{
+			const auto& cfg = Config::Get();
+			if (!cfg.enabled || Menus::AnyTouchMenuOpen()) {
+				return false;
+			}
+			switch (cfg.gameplayMouse) {
+			case Config::GameplayMouse::kBlockAll:
+				return true;
+			case Config::GameplayMouse::kBlockTouch:
+				return TouchInput::FingerActive(cfg.touchHoldMs);
+			default:
+				return false;
+			}
+		}
+
+		void Hooked(RE::BSInputEventReceiver* a_this, const RE::InputEvent* a_queue)
+		{
+			if (!a_queue || !ShouldBlock()) {
+				g_original(a_this, a_queue);
+				return;
+			}
+
+			// Unlink mouse events, remembering every original link so it can be restored exactly.
+			struct Link
+			{
+				RE::InputEvent* event;
+				RE::InputEvent* next;
+			};
+			static std::vector<Link> saved;
+			saved.clear();
+
+			RE::InputEvent* head = nullptr;
+			RE::InputEvent* tail = nullptr;
+			std::uint32_t   removed = 0;
+			for (auto* e = const_cast<RE::InputEvent*>(a_queue); e; e = e->next) {
+				saved.push_back({ e, e->next });
+			}
+			for (const auto& link : saved) {
+				if (*link.event->device == RE::INPUT_DEVICE::kMouse) {
+					++removed;
+					continue;
+				}
+				if (tail) {
+					tail->next = link.event;
+				} else {
+					head = link.event;
+				}
+				tail = link.event;
+			}
+			if (tail) {
+				tail->next = nullptr;
+			}
+
+			g_original(a_this, head);  // null when everything was mouse, as for an empty frame
+
+			for (const auto& link : saved) {
+				link.event->next = link.next;
+			}
+
+			static std::uint32_t logged = 0;
+			if (removed && Config::Get().logInput && logged < 50) {
+				++logged;
+				REX::INFO("gameplay: blocked {} touch mouse event(s)", removed);
+			}
+		}
+	}
+
+	void Install()
+	{
+		auto* controls = RE::PlayerControls::GetSingleton();
+		if (!controls) {
+			REX::ERROR("gameplay: PlayerControls not available; touches will reach gameplay");
+			return;
+		}
+		// PlayerControls' first base is BSInputEventReceiver; slot 0 is PerformInputProcessing
+		g_original = Hooks::PatchVfunc<Input_t>(controls, 0, &Hooked);
+		REX::INFO("gameplay: mouse filter {}", g_original ? "installed" : "NOT installed");
+	}
+}
