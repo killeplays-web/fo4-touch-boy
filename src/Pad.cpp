@@ -135,17 +135,25 @@ namespace Pad
 			if (dll.rfind("xinput", 0) != 0) {
 				continue;
 			}
+			// Fallout4.exe imports XInput by ordinal (XInputGetState is ordinal 2 in xinput1_3), so the bound
+			// addresses are compared with the real functions as well as names and ordinals.
+			HMODULE xinput = ::GetModuleHandleA(reinterpret_cast<const char*>(base + imp->Name));
+			void*   realGetState = xinput ? reinterpret_cast<void*>(::GetProcAddress(xinput, "XInputGetState")) : nullptr;
+			void*   realGetStateEx = xinput ? reinterpret_cast<void*>(::GetProcAddress(xinput, reinterpret_cast<LPCSTR>(100))) : nullptr;
 			auto* names = reinterpret_cast<IMAGE_THUNK_DATA*>(base + (imp->OriginalFirstThunk ? imp->OriginalFirstThunk : imp->FirstThunk));
 			auto* slots = reinterpret_cast<IMAGE_THUNK_DATA*>(base + imp->FirstThunk);
 			for (; names->u1.AddressOfData; ++names, ++slots) {
 				bool getState = false, getStateEx = false;
+				auto** slot = reinterpret_cast<void**>(&slots->u1.Function);
 				if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal)) {
+					getState = IMAGE_ORDINAL(names->u1.Ordinal) == 2;
 					getStateEx = IMAGE_ORDINAL(names->u1.Ordinal) == 100;
 				} else {
 					auto* byName = reinterpret_cast<IMAGE_IMPORT_BY_NAME*>(base + names->u1.AddressOfData);
 					getState = std::string(byName->Name) == "XInputGetState";
 				}
-				auto** slot = reinterpret_cast<void**>(&slots->u1.Function);
+				getState = getState || (realGetState && *slot == realGetState);
+				getStateEx = getStateEx || (realGetStateEx && *slot == realGetStateEx);
 				if (getState && !g_getState) {
 					g_getState = reinterpret_cast<GetState_t>(*slot);
 					g_installed = Patch(slot, reinterpret_cast<void*>(&HookedGetState)) || g_installed;

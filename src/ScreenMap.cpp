@@ -7,6 +7,7 @@
 
 #include <cctype>
 #include <cmath>
+#include <numbers>
 #include <string>
 
 // Finger on the display -> position on a menu that the game draws onto a 3D screen.
@@ -130,6 +131,152 @@ namespace ScreenMap
 			a_out = { x, 1.0f - y };  // port is bottom-up; the finger is top-down
 			return true;
 		}
+
+		// ---- the first-person view -------------------------------------------------------------------------
+		// The first-person body is not in world space: it lives around the origin of its own space, with the
+		// axes of the world and the eye at the first-person skeleton's "Camera" node. It is drawn with the view
+		// direction of the world camera and the first-person FOV. So the view is built here: eye from that
+		// node, axes from the world camera, frustum from the world camera scaled to the first-person FOV.
+		struct View
+		{
+			RE::NiPoint3 eye, dir, up, right;
+			float        l, r, t, b;
+		};
+
+		float Dot(const RE::NiPoint3& a_a, const RE::NiPoint3& a_b) { return a_a.x * a_b.x + a_a.y * a_b.y + a_a.z * a_b.z; }
+
+		bool ProjectView(const View& a_view, const RE::NiPoint3& a_pt, Screen2D& a_out)
+		{
+			const RE::NiPoint3 d{ a_pt.x - a_view.eye.x, a_pt.y - a_view.eye.y, a_pt.z - a_view.eye.z };
+			const float depth = Dot(d, a_view.dir);
+			if (depth <= 0.01f) {
+				return false;
+			}
+			const float u = Dot(d, a_view.right) / depth;
+			const float v = Dot(d, a_view.up) / depth;
+			a_out = { (u - a_view.l) / (a_view.r - a_view.l), 1.0f - (v - a_view.b) / (a_view.t - a_view.b) };
+			return true;
+		}
+
+		RE::NiPoint3 Column(const RE::NiMatrix3& a_m, int a_c)
+		{
+			const auto pick = [&](const RE::NiPoint4& a_row) { return a_c == 0 ? a_row.x : a_c == 1 ? a_row.y : a_row.z; };
+			return { pick(a_m.entry[0]), pick(a_m.entry[1]), pick(a_m.entry[2]) };
+		}
+
+		RE::NiPoint3 Row(const RE::NiMatrix3& a_m, int a_r)
+		{
+			return { a_m.entry[a_r].x, a_m.entry[a_r].y, a_m.entry[a_r].z };
+		}
+
+		RE::NiPoint3 Scale(const RE::NiPoint3& a_v, float a_s) { return { a_v.x * a_s, a_v.y * a_s, a_v.z * a_s }; }
+
+		RE::NiPoint3 Along(const RE::NiPoint3& a_eye, const RE::NiPoint3& a_dir, const RE::NiPoint3& a_right,
+			const RE::NiPoint3& a_up, float a_d, float a_x, float a_y)
+		{
+			return { a_eye.x + (a_dir.x + a_right.x * a_x + a_up.x * a_y) * a_d,
+				a_eye.y + (a_dir.y + a_right.y * a_x + a_up.y * a_y) * a_d,
+				a_eye.z + (a_dir.z + a_right.z * a_x + a_up.z * a_y) * a_d };
+		}
+
+		// Which matrix axes are the camera's direction/up/right is checked once against the game's own projection.
+		int g_convention = -1;
+
+		void CameraAxes(RE::NiCamera* a_cam, int a_conv, RE::NiPoint3& a_dir, RE::NiPoint3& a_up, RE::NiPoint3& a_right)
+		{
+			const auto& m = a_cam->world.rotate;
+			const bool rows = a_conv & 1;
+			a_dir = rows ? Row(m, 0) : Column(m, 0);
+			a_up = rows ? Row(m, 1) : Column(m, 1);
+			a_right = rows ? Row(m, 2) : Column(m, 2);
+			if (a_conv & 2) {
+				a_up = Scale(a_up, -1);
+			}
+			if (a_conv & 4) {
+				a_right = Scale(a_right, -1);
+			}
+		}
+
+		int FindConvention(RE::NiCamera* a_cam)
+		{
+			for (int conv = 0; conv < 8; ++conv) {
+				View v{ a_cam->world.translate };
+				CameraAxes(a_cam, conv, v.dir, v.up, v.right);
+				v.l = a_cam->viewFrustum.left;
+				v.r = a_cam->viewFrustum.right;
+				v.t = a_cam->viewFrustum.top;
+				v.b = a_cam->viewFrustum.bottom;
+				bool ok = true;
+				const float offsets[3][2]{ { 0.3f, 0.2f }, { -0.4f, 0.1f }, { 0.1f, -0.3f } };
+				for (const auto& o : offsets) {
+					const auto p = Along(v.eye, v.dir, v.right, v.up, 300.0f, o[0], o[1]);
+					Screen2D game{}, ours{};
+					if (!Project(a_cam, p, game) || !ProjectView(v, p, ours) || std::abs(game.x - ours.x) > 0.01f ||
+						std::abs(game.y - ours.y) > 0.01f) {
+						ok = false;
+						break;
+					}
+				}
+				if (ok) {
+					REX::INFO("screen map: camera axes convention {} matches the game's projection", conv);
+					return conv;
+				}
+			}
+			REX::WARN("screen map: no camera axes convention matches the game's projection");
+			return -1;
+		}
+
+		RE::NiAVObject* FindNamed(RE::NiAVObject* a_obj, const char* a_name, int a_depth = 0)
+		{
+			if (!a_obj || a_depth > 48) {
+				return nullptr;
+			}
+			if (std::string(a_obj->GetName().c_str()) == a_name) {
+				return a_obj;
+			}
+			if (auto* node = a_obj->IsNode()) {
+				for (auto& child : node->children) {
+					if (auto* found = FindNamed(child.get(), a_name, a_depth + 1)) {
+						return found;
+					}
+				}
+			}
+			return nullptr;
+		}
+
+		bool FirstPersonView(RE::NiAVObject* a_firstPerson, View& a_view, bool a_log)
+		{
+			auto* world = RE::Main::WorldRootCamera();
+			auto* eye = FindNamed(a_firstPerson, "Camera");
+			if (!world || !eye) {
+				if (a_log) {
+					REX::INFO("screen map: first-person view: world camera {}, Camera node {}", world ? "ok" : "missing",
+						eye ? "ok" : "missing");
+				}
+				return false;
+			}
+			if (g_convention < 0) {
+				g_convention = FindConvention(world);
+				if (g_convention < 0) {
+					return false;
+				}
+			}
+			a_view.eye = eye->world.translate;
+			CameraAxes(world, g_convention, a_view.dir, a_view.up, a_view.right);
+			// world frustum, scaled from the world FOV to the first-person FOV
+			float k = 1.0f;
+			if (auto* pc = RE::PlayerCamera::GetSingleton(); pc && pc->worldFOV > 1 && pc->firstPersonFOV > 1) {
+				const float rad = std::numbers::pi_v<float> / 360.0f;  // half angle, degrees -> radians
+				k = std::tan(pc->firstPersonFOV * rad) / std::tan(pc->worldFOV * rad);
+			}
+			const auto& f = world->viewFrustum;
+			a_view.l = f.left * k;
+			a_view.r = f.right * k;
+			a_view.t = f.top * k;
+			a_view.b = f.bottom * k;
+			return true;
+		}
+
 	}
 
 	bool ProjectObject(RE::NiAVObject* a_obj, float& a_x, float& a_y)
@@ -167,7 +314,12 @@ namespace ScreenMap
 		}
 		auto* screen = FindScreen(root);
 		auto* cam = screen ? SceneCamera(screen) : nullptr;
-		if (!screen || !cam) {
+		View  fpView{};
+		const bool useView = pipboy && screen && FirstPersonView(root, fpView, a_log);
+		auto project = [&](const RE::NiPoint3& a_pt, Screen2D& a_out) {
+			return useView ? ProjectView(fpView, a_pt, a_out) : Project(cam, a_pt, a_out);
+		};
+		if (!screen || (!cam && !useView)) {
 			if (a_log) {
 				REX::INFO("screen map ({}): screen mesh {} camera {}", a_menu, screen ? "found" : "NOT found",
 					cam ? "found" : "NOT found");
@@ -181,14 +333,14 @@ namespace ScreenMap
 		const RE::NiPoint3 centre = world * bound.center;
 
 		Screen2D c{}, a[3]{};
-		if (!Project(cam, centre, c)) {
+		if (!project(centre, c)) {
 			return false;
 		}
 		const RE::NiPoint3 axes[3]{ { r, 0, 0 }, { 0, r, 0 }, { 0, 0, r } };
 		float len[3]{};
 		for (int i = 0; i < 3; ++i) {
 			Screen2D p{};
-			if (!Project(cam, world * (bound.center + axes[i]), p)) {
+			if (!project(world * (bound.center + axes[i]), p)) {
 				return false;
 			}
 			a[i] = { p.x - c.x, p.y - c.y };
@@ -234,10 +386,11 @@ namespace ScreenMap
 
 		if (a_log) {
 			REX::INFO("screen map ({}): '{}' r {:.2f} centre on screen ({:.4f}, {:.4f}) axis lengths ({:.4f}, {:.4f}, {:.4f}) "
-					  "normal {} u {} v {} | finger ({:.4f}, {:.4f}) -> s {:.3f} t {:.3f} -> menu ({:.0f}, {:.0f}) fov {}",
+					  "normal {} u {} v {} | finger ({:.4f}, {:.4f}) -> s {:.3f} t {:.3f} -> menu ({:.0f}, {:.0f}) fov {} ({})",
 				a_menu, screen->GetName().c_str(), r, c.x, c.y, len[0], len[1], len[2], normal, u, v,
 				a_fingerX / a_clientW, a_fingerY / a_clientH, s, t, a_menuX, a_menuY,
-				RE::PlayerCamera::GetSingleton() ? RE::PlayerCamera::GetSingleton()->firstPersonFOV : 0.0f);
+				RE::PlayerCamera::GetSingleton() ? RE::PlayerCamera::GetSingleton()->firstPersonFOV : 0.0f,
+				useView ? "first-person view" : "scene camera");
 		}
 		return s > -1.6f && s < 1.6f && t > -1.6f && t < 1.6f;  // well outside the screen: not a tap on it
 	}

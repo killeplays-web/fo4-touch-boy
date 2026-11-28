@@ -53,6 +53,7 @@ namespace Config
 		bool                  injectClicks{ true };   // press the game's mouse button for a finger in menus (Desktop Mode)
 		bool                  menuClicksAreTouch{ true }; // in touch menus every left click is a finger (Gaming Mode)
 		bool                  nudgeCursor{ true };    // 1 px nudge so the game runs its cursor update
+		std::uint32_t         stuckPauseMs{ 300 };    // a jump after this long without motion = new finger (lost release)
 		bool                  lockpickTouch{ true };  // drag the pin, rotate the lock, each finger on its own
 		float                 lockRadius{ 0.30f };    // lock touch area, fraction of screen height from its centre
 		float                 pinHitDeg{ 22.0f };     // how close (deg around the lock) a touch must be to grab the pin

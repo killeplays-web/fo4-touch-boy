@@ -38,6 +38,7 @@ namespace TouchInput
 		bool          g_mouseDown = false;
 		bool          g_downIsTouch = false;
 		std::uint32_t g_moveLogCount = 0;
+		std::uint32_t g_lastMoveMs = 0;            // last WM_MOUSEMOVE while the button is held
 
 		std::atomic<bool>          g_fingerDown{ false };
 		std::atomic<std::uint32_t> g_fingerUpMs{ 0 };
@@ -165,6 +166,24 @@ namespace TouchInput
 			case WM_MOUSEMOVE:
 				if (g_lastX >= 0 && Gestures::IsTouchJump(g_lastX, g_lastY, x, y, cfg.touchJumpPx)) {
 					g_lastJumpMs = now;
+					// Gaming Mode sometimes loses a finger's release: Wine then keeps the button held, sends no
+					// more clicks, and every later touch is lost. A new finger shows up as the cursor jumping
+					// after a pause; then the old touch is over.
+					if (g_mouseDown && g_downIsTouch && !pointerOwned && now - g_lastMoveMs > cfg.stuckPauseMs) {
+						REX::INFO("input: the last touch's release never arrived; releasing it and starting a new touch at ({}, {})", x, y);
+						Push(Type::kUp, g_lastX, g_lastY, true);
+						Inject(MOUSEEVENTF_LEFTUP);  // clear the held button in Wine and the game
+						Push(Type::kDown, x, y, true);
+						SetFingerPos(x, y);
+						Menus::FingerDown();
+						g_lastMoveMs = now;
+						g_lastX = x;
+						g_lastY = y;
+						break;
+					}
+				}
+				if (g_mouseDown) {
+					g_lastMoveMs = now;
 				}
 				g_lastX = x;
 				g_lastY = y;
@@ -190,6 +209,7 @@ namespace TouchInput
 					const bool inMenu = cfg.menuClicksAreTouch && Menus::AnyTouchMenuOpen();
 					g_downIsTouch = Gestures::IsTouchSignature(extra) || jumped || inMenu;
 					g_mouseDown = true;
+					g_lastMoveMs = now;
 					g_lastX = x;
 					g_lastY = y;
 					g_moveLogCount = 0;
