@@ -5,7 +5,7 @@ terminals, barter, containers, notes and books, dialogue, message boxes and lock
 During normal gameplay the mod does nothing except keep finger taps from firing your weapon or turning the
 camera.
 
-**Status: 0.1.5 diagnostic build.** Drag scrolling with momentum, cursor placement under the finger and
+**Status: 0.1.6 diagnostic build.** Drag scrolling with momentum, cursor placement under the finger and
 gameplay blocking are implemented. The log is deliberately verbose so touch can be calibrated on real
 hardware.
 

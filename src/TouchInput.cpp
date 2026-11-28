@@ -16,7 +16,9 @@
 
 namespace Menus
 {
-	bool InjectClicks();  // Menus.cpp (declared here to keep game headers out of this Win32 file)
+	// Menus.cpp (declared here to keep game headers out of this Win32 file)
+	bool InjectClicks();
+	bool AnyTouchMenuOpen();
 }
 
 namespace TouchInput
@@ -69,6 +71,19 @@ namespace TouchInput
 				++g_injectLogs;
 				REX::INFO("input: injected {} (sent={})",
 					a_flags == MOUSEEVENTF_LEFTDOWN ? "LMB down" : a_flags == MOUSEEVENTF_LEFTUP ? "LMB up" : "nudge", sent);
+			if (g_injectLogs == 40) {
+				REX::INFO("input: (further injected input not logged)");
+			}
+			}
+		}
+
+		// A tagged one-pixel move: the game then runs its cursor update, where the plugin puts the cursor under
+		// the finger (the move itself is discarded there).
+		void Nudge()
+		{
+			if (Config::Get().nudgeCursor) {
+				Inject(MOUSEEVENTF_MOVE, g_nudge);
+				g_nudge = -g_nudge;
 			}
 		}
 
@@ -155,6 +170,9 @@ namespace TouchInput
 				if (g_mouseDown && !pointerOwned) {
 					if (g_downIsTouch) {
 						SetFingerPos(x, y);
+						if (Menus::AnyTouchMenuOpen()) {
+							Nudge();
+						}
 					}
 					Push(Type::kMove, x, y, g_downIsTouch);
 					if (cfg.logInput && (++g_moveLogCount % 30) == 1) {
@@ -165,7 +183,11 @@ namespace TouchInput
 			case WM_LBUTTONDOWN:
 				{
 					const bool jumped = now - g_lastJumpMs < kJumpWindowMs;
-					g_downIsTouch = Gestures::IsTouchSignature(extra) || jumped;
+					// Gaming Mode (gamescope) sends a finger as a plain mouse click with no marker, and a tap near
+					// the last one has no cursor jump either. In touch menus every left click is therefore taken
+					// as a finger: for a trackpad click that only means "put the cursor where the OS cursor is".
+					const bool inMenu = cfg.menuClicksAreTouch && Menus::AnyTouchMenuOpen();
+					g_downIsTouch = Gestures::IsTouchSignature(extra) || jumped || inMenu;
 					g_mouseDown = true;
 					g_lastX = x;
 					g_lastY = y;
@@ -173,6 +195,9 @@ namespace TouchInput
 					if (g_downIsTouch) {
 						SetFinger(true);
 						SetFingerPos(x, y);
+						if (!pointerOwned && inMenu) {
+							Nudge();
+						}
 					}
 					if (!pointerOwned) {
 						Push(Type::kDown, x, y, g_downIsTouch);

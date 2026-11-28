@@ -333,6 +333,14 @@ namespace Menus
 			const auto now = TouchInput::NowMs();
 			UpdateMenuState(top);
 
+			// Put the game's cursor under the finger before this frame's input (the click) is processed. In Gaming
+			// Mode the game gets the click but no mouse motion, so waiting for a mouse-move event is not enough.
+			if (top.menu && CursorTakesFinger(top.name)) {
+				if (auto* cursor = RE::MenuCursor::GetSingleton()) {
+					MoveCursorToFinger(cursor, top.name);
+				}
+			}
+
 			if (!top.menu || top.name != g_gestureMenu) {
 				if (g_gestures.Down()) {  // menu closed or changed mid-gesture: end it quietly
 					g_gestures = Gestures::Recognizer(Config::Get().gestures);

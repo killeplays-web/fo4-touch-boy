@@ -81,6 +81,8 @@ namespace Config
 		s.gameplayMouse = static_cast<GameplayMouse>(std::clamp(Int(L"General", L"iGameplayMouse", 1), 0, 2));
 		s.pipboyCursor = Int(L"General", L"bPipboyCursor", 1) != 0;
 		s.injectClicks = Int(L"General", L"bInjectClicks", 1) != 0;
+		s.menuClicksAreTouch = Int(L"Touch", L"bMenuClicksAreTouch", 1) != 0;
+		s.nudgeCursor = Int(L"Touch", L"bNudgeCursor", 1) != 0;
 		s.lockpickTouch = Int(L"General", L"bLockpickTouch", 1) != 0;
 		s.lockRadius = Float(L"Lockpick", L"fLockRadius", s.lockRadius);
 		s.pinHitDeg = Float(L"Lockpick", L"fPinHitDegrees", s.pinHitDeg);
