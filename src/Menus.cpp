@@ -2,6 +2,7 @@
 
 #include "Config.h"
 #include "Gestures.h"
+#include "Pad.h"
 #include "TouchInput.h"
 
 #include <RE/M/MenuCursor.h>
@@ -11,6 +12,7 @@
 #include <RE/U/UI.h>
 #include <RE/B/ButtonEvent.h>
 #include <RE/L/LockpickingMenu.h>
+#include <RE/C/ControlMap.h>
 
 #include <cmath>
 #include <numbers>
@@ -53,6 +55,17 @@ namespace Menus
 		using Advance_t = void (*)(RE::IMenu*, float, std::uint64_t);
 		Advance_t g_lockAdvance = nullptr;
 		bool      g_turning = false;  // a finger is turning the lock
+		float     g_lockTarget = 0;   // how far the turning finger(s) say the lock should be turned (deg)
+
+		// controller style
+		bool  g_ignoringKBM = false;  // ControlMap::ignoreKeyboardMouse is set by us while a finger is down
+		bool  g_savedIgnoreKBM = false;
+		float g_beginX = 0, g_beginY = 0;  // where the current gesture started (client pixels)
+
+		bool ControllerStyle()
+		{
+			return Config::Get().inputStyle == Config::InputStyle::kController;
+		}
 		int       g_lockLogs = 0;
 
 		enum class LockRole
@@ -164,10 +177,15 @@ namespace Menus
 
 		void UpdateTurning(RE::LockpickingMenu* a_lock, const char* a_why)
 		{
-			bool turning = false;
+			bool  turning = false;
+			float target = 0;
 			for (const auto& [id, f] : g_lockFingers) {
-				turning = turning || (f.role == LockRole::kLock && f.turning);
+				if (f.role == LockRole::kLock && f.turning) {
+					turning = true;
+					target = std::max(target, f.turned);
+				}
 			}
+			g_lockTarget = std::clamp(target, 0.0f, Config::Get().lockOpenAngle);
 			if (turning == g_turning) {
 				return;
 			}
@@ -197,6 +215,9 @@ namespace Menus
 						f.role = LockRole::kPin;
 						f.startAngle = angle;
 						f.startPick = lock->pickAngle;
+						if (!g_turning && !lock->animating) {
+							lock->pickAngle = std::clamp(angle, -90.0f, 90.0f);  // snap under the finger
+						}
 					} else if (dist <= lockRadius) {
 						f.role = LockRole::kLock;
 						f.lastAngle = angle;
@@ -221,18 +242,17 @@ namespace Menus
 					}
 					auto& f = it->second;
 					if (f.role == LockRole::kPin) {
+						// the pin points at the finger, wherever it is dragged
 						if (!g_turning && !lock->animating) {
-							lock->pickAngle = std::clamp(f.startPick + Wrap(angle - f.startAngle), -90.0f, 90.0f);
+							lock->pickAngle = std::clamp(angle, -90.0f, 90.0f);
 						}
 					} else if (f.role == LockRole::kLock && dist > 0.02f * size.h) {
-						f.turned += Wrap(angle - f.lastAngle);
+						f.turned = std::max(0.0f, f.turned + Wrap(angle - f.lastAngle));  // clockwise rotation so far
 						f.lastAngle = angle;
-						if (!f.turning && f.turned >= cfg.lockTurnDeg) {
-							f.turning = true;  // rotated clockwise far enough: turn
-							UpdateTurning(lock, "lock finger rotated");
-						} else if (f.turning && f.turned < cfg.lockTurnDeg * 0.5f) {
-							f.turning = false;  // rotated back: stop
-							UpdateTurning(lock, "lock finger rotated back");
+						const bool was = f.turning;
+						f.turning = cfg.lockFollowsFinger ? f.turned >= 2.0f : f.turned >= cfg.lockTurnDeg;
+						if (f.turning != was || f.turning) {
+							UpdateTurning(lock, f.turning ? "lock finger rotated" : "lock finger rotated back");
 						}
 					}
 				}
@@ -251,10 +271,25 @@ namespace Menus
 		void HookedLockAdvance(RE::IMenu* a_menu, float a_delta, std::uint64_t a_time)
 		{
 			TickGestures();
+			auto* lock = static_cast<RE::LockpickingMenu*>(a_menu);
+			const bool follow = Config::Get().lockFollowsFinger;
 			if (g_turning) {
-				static_cast<RE::LockpickingMenu*>(a_menu)->turningLock = true;  // held every frame while a finger turns it
+				lock->turningLock = true;  // held every frame while a finger turns it
+			}
+			if (g_turning && follow && lock->lockAngle > g_lockTarget) {
+				lock->lockAngle = g_lockTarget;  // finger rotated back: the lock comes back with it
 			}
 			g_lockAdvance(a_menu, a_delta, a_time);
+			// The game turns the lock at its own speed up to what the pin allows (and strains the pin there).
+			// Following the finger means never going past where the finger has rotated to.
+			if (g_turning && follow && lock->lockAngle > g_lockTarget) {
+				lock->lockAngle = g_lockTarget;
+			}
+			static int logged = 0;
+			if (g_turning && Config::Get().logInput && logged < 120 && (++logged % 4) == 1) {
+				REX::INFO("lockpick: frame: lockAngle {:.2f} target {:.2f} pickAngle {:.2f} sweet {:.2f}+-{:.2f}",
+					lock->lockAngle, g_lockTarget, lock->pickAngle, lock->sweetSpotCenter, lock->sweetSpotLength);
+			}
 		}
 
 		// The game moves its menu cursor by the mouse's relative motion. While a finger is down, throw that
@@ -269,7 +304,7 @@ namespace Menus
 				REX::INFO("cursor: game mouse move ({}, {}) with finger down; cursor ({}, {}) in {}", a_event->mouseInputX,
 					a_event->mouseInputY, a_cursor->cursorPosX, a_cursor->cursorPosY, top.menu ? top.name : "no touch menu");
 			}
-			if (a_event && top.menu && CursorTakesFinger(top.name)) {
+			if (a_event && top.menu && !ControllerStyle() && CursorTakesFinger(top.name)) {
 				auto* ev = const_cast<RE::MouseMoveEvent*>(a_event);
 				const auto dx = ev->mouseInputX;
 				const auto dy = ev->mouseInputY;
@@ -292,6 +327,55 @@ namespace Menus
 				REX::INFO("cursor: CursorMoveEvent ({}, {})", a_event->cursorPosX, a_event->cursorPosY);
 			}
 			g_cursorMove(a_cursor, a_event);
+		}
+
+		// Controller style: a tap selects the list entry under the finger; tapping the selected one presses A.
+		// Anywhere else (hacking words, buttons, tabs) the spot is clicked inside Flash only, so the game's
+		// prompts stay on controller.
+		void ControllerTap(const Top& a_top, float a_x, float a_y)
+		{
+			const auto size = TouchInput::GetClientSize();
+			float mx = a_x, my = a_y, w = size.w, h = size.h;
+			const bool on3D = ScreenMap::Is3DMenu(a_top.name);
+			if (on3D) {
+				if (!ScreenMap::Map(a_top.name, a_x, a_y, size.w, size.h, mx, my, true)) {
+					REX::INFO("tap: off the {} screen", a_top.name);
+					return;
+				}
+				const auto& tune = a_top.name == "PipboyMenu" ? Config::Get().pipboy : Config::Get().terminal;
+				w = tune.menuW;
+				h = tune.menuH;
+			}
+			const int result = Bridge::Tap(a_top.menu, mx, my, w, h);
+			switch (result) {
+			case 2:
+				Pad::Press(Pad::kA, "tap on the selected entry");
+				break;
+			case 1:
+				if (!Config::Get().tapSelectsFirst) {
+					Pad::Press(Pad::kA, "tap on an entry");
+				}
+				break;
+			default:
+				Bridge::FlashClick(a_top.menu, on3D ? mx : a_x, on3D ? my : a_y, size.w, size.h, on3D);
+				break;
+			}
+		}
+
+		// Horizontal swipe: tabs. Pip-Boy: on the top strip LB/RB (pages), elsewhere left/right (sub-tabs).
+		// Other menus: left/right (e.g. barter's two sides). Finger moving left = next.
+		void ControllerSwipe(const Top& a_top, float a_dx, float a_dy)
+		{
+			const auto size = TouchInput::GetClientSize();
+			if (std::abs(a_dx) < Config::Get().swipeMinFrac * size.w || std::abs(a_dx) < 2.0f * std::abs(a_dy)) {
+				return;  // not a horizontal swipe (vertical drags scroll)
+			}
+			const bool next = a_dx < 0;
+			if (a_top.name == "PipboyMenu" && g_beginY < 0.18f * size.h) {
+				Pad::Press(next ? Pad::kRB : Pad::kLB, next ? "swipe: next Pip-Boy page" : "swipe: previous Pip-Boy page");
+			} else {
+				Pad::Press(next ? Pad::kDpadRight : Pad::kDpadLeft, next ? "swipe: next tab" : "swipe: previous tab");
+			}
 		}
 
 		void Dispatch(const Top& a_top, const std::vector<Gestures::Action>& a_actions)
@@ -321,6 +405,17 @@ namespace Menus
 					REX::INFO("gesture: {} in {} at ({}, {}) v=({}, {}){}", kind, a_top.name, a.x, a.y, a.vx, a.vy,
 						ok ? "" : " [no bridge in this menu]");
 				}
+				if (a.kind == Gestures::Kind::Begin) {
+					g_beginX = a.x;
+					g_beginY = a.y;
+				}
+				if (ControllerStyle() && a_top.name != "LockpickingMenu") {
+					if (a.kind == Gestures::Kind::Tap) {
+						ControllerTap(a_top, a.x, a.y);
+					} else if (a.kind == Gestures::Kind::End && a.dragged) {
+						ControllerSwipe(a_top, a.x - g_beginX, a.y - g_beginY);
+					}
+				}
 			}
 		}
 
@@ -332,10 +427,16 @@ namespace Menus
 			const auto top = TopTouchMenu();
 			const auto now = TouchInput::NowMs();
 			UpdateMenuState(top);
+			if (g_ignoringKBM && !TouchInput::FingerActive(Config::Get().touchHoldMs)) {
+				if (auto* map = RE::ControlMap::GetSingleton()) {
+					map->ignoreKeyboardMouse = g_savedIgnoreKBM;
+				}
+				g_ignoringKBM = false;
+			}
 
 			// Put the game's cursor under the finger before this frame's input (the click) is processed. In Gaming
 			// Mode the game gets the click but no mouse motion, so waiting for a mouse-move event is not enough.
-			if (top.menu && CursorTakesFinger(top.name)) {
+			if (top.menu && !ControllerStyle() && CursorTakesFinger(top.name)) {
 				if (auto* cursor = RE::MenuCursor::GetSingleton()) {
 					MoveCursorToFinger(cursor, top.name);
 				}
@@ -360,8 +461,12 @@ namespace Menus
 					// a second finger in a terminal: back (Tab), like leaving a sub-menu or file
 					if (top.menu && top.name == "TerminalMenu" && e.type == TouchInput::Type::kDown &&
 						Config::Get().terminalTwoFingerBack) {
-						REX::INFO("terminal: second finger -> back (Tab)");
-						TouchInput::TapKey(0x0F);  // DIK_TAB
+						if (ControllerStyle()) {
+							Pad::Press(Pad::kB, "terminal back (second finger)");
+						} else {
+							REX::INFO("terminal: second finger -> back (Tab)");
+							TouchInput::TapKey(0x0F);  // DIK_TAB
+						}
 					}
 					continue;
 				}
@@ -402,7 +507,7 @@ namespace Menus
 		void UpdateMenuState(const Top& a_top)
 		{
 			const auto& cfg = Config::Get();
-			g_inject = a_top.menu && cfg.injectClicks && a_top.name != "LockpickingMenu" &&
+			g_inject = a_top.menu && cfg.injectClicks && !ControllerStyle() && a_top.name != "LockpickingMenu" &&
 			           (!ScreenMap::Is3DMenu(a_top.name) || cfg.pipboyCursor);
 			if (a_top.menu && a_top.name == "LockpickingMenu" && !g_lockAdvance && cfg.lockpickTouch) {
 				g_lockAdvance = Hooks::PatchVfunc<Advance_t>(a_top.menu, 4, &HookedLockAdvance);  // IMenu::AdvanceMovie
@@ -433,6 +538,12 @@ namespace Menus
 		{
 			LogGameMouse(a_queue);
 			ProcessTouch();
+			// Controller style: Gaming Mode's click for a finger must not reach the menus (it would also flip the
+			// prompts to keyboard and mouse); the plugin does the tap itself.
+			if (ControllerStyle() && a_queue && TouchInput::FingerActive(Config::Get().touchHoldMs) && AnyTouchMenuOpen()) {
+				InputBlock::CallWithoutMouse(g_uiInput, a_this, a_queue);
+				return;
+			}
 			g_uiInput(a_this, a_queue);
 		}
 
@@ -490,7 +601,8 @@ namespace Menus
 				} else if (a_event.opening) {
 					// ready for the very first tap, before the next input frame updates it
 					const auto& cfg = Config::Get();
-					g_inject = cfg.injectClicks && name != "LockpickingMenu" && (!ScreenMap::Is3DMenu(name) || cfg.pipboyCursor);
+					g_inject = cfg.injectClicks && cfg.inputStyle == Config::InputStyle::kMouse && name != "LockpickingMenu" &&
+					           (!ScreenMap::Is3DMenu(name) || cfg.pipboyCursor);
 				}
 				ApplyForceOS(count > 0);
 				if (Config::Get().logInput) {
@@ -529,6 +641,19 @@ namespace Menus
 			}
 		}
 		return {};
+	}
+
+	void FingerDown()
+	{
+		if (!ControllerStyle() || !Config::Get().enabled) {
+			return;
+		}
+		auto* map = RE::ControlMap::GetSingleton();
+		if (map && !g_ignoringKBM) {
+			g_savedIgnoreKBM = map->ignoreKeyboardMouse;
+			map->ignoreKeyboardMouse = true;  // the touch's mouse click must not switch the prompts
+			g_ignoringKBM = true;
+		}
 	}
 
 	bool InjectClicks()

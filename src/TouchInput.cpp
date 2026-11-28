@@ -19,6 +19,7 @@ namespace Menus
 	// Menus.cpp (declared here to keep game headers out of this Win32 file)
 	bool InjectClicks();
 	bool AnyTouchMenuOpen();
+	void FingerDown();
 }
 
 namespace TouchInput
@@ -81,7 +82,7 @@ namespace TouchInput
 		// the finger (the move itself is discarded there).
 		void Nudge()
 		{
-			if (Config::Get().nudgeCursor) {
+			if (Config::Get().nudgeCursor && Config::Get().inputStyle == Config::InputStyle::kMouse) {
 				Inject(MOUSEEVENTF_MOVE, g_nudge);
 				g_nudge = -g_nudge;
 			}
@@ -195,6 +196,7 @@ namespace TouchInput
 					if (g_downIsTouch) {
 						SetFinger(true);
 						SetFingerPos(x, y);
+						Menus::FingerDown();
 						if (!pointerOwned && inMenu) {
 							Nudge();
 						}
@@ -239,6 +241,7 @@ namespace TouchInput
 					g_primaryDown = true;
 					g_primaryId = id;
 					SetFinger(true);
+					Menus::FingerDown();
 					SetFingerPos(x, y);
 					g_moveLogCount = 0;
 					Push(Type::kDown, x, y, true, true, id);

@@ -4,6 +4,7 @@
 
 #include <F4SE/F4SE.h>
 #include <Scaleform/G/GFx_MovieDef.h>
+#include <Scaleform/G/GFx_Viewport.h>
 
 #include <excpt.h>
 
@@ -151,6 +152,91 @@ namespace Bridge
 				return false;
 			}
 		}
+	}
+
+	namespace
+	{
+		int TapImpl(Scaleform::GFx::Movie* a_movie, const Scaleform::GFx::Value* a_args)
+		{
+			Scaleform::GFx::Value bridge;
+			if (!GetBridge(a_movie, &bridge)) {
+				return -1;
+			}
+			Scaleform::GFx::Value result;
+			if (!bridge.Invoke("tapAt", &result, a_args, 4)) {
+				return -1;
+			}
+			if (result.IsInt()) {
+				return result.GetInt();
+			}
+			if (result.IsUInt()) {
+				return static_cast<int>(result.GetUInt());
+			}
+			return result.IsNumber() ? static_cast<int>(result.GetNumber()) : 0;
+		}
+
+		int SafeTap(Scaleform::GFx::Movie* a_movie, const Scaleform::GFx::Value* a_args)
+		{
+			__try {
+				return TapImpl(a_movie, a_args);
+			} __except (EXCEPTION_EXECUTE_HANDLER) {
+				return -1;
+			}
+		}
+	}
+
+	int Tap(RE::IMenu* a_menu, float a_x, float a_y, float a_clientW, float a_clientH)
+	{
+		if (!a_menu || !a_menu->uiMovie) {
+			return -1;
+		}
+		const Scaleform::GFx::Value args[]{
+			Scaleform::GFx::Value(static_cast<double>(a_x)),
+			Scaleform::GFx::Value(static_cast<double>(a_y)),
+			Scaleform::GFx::Value(static_cast<double>(a_clientW)),
+			Scaleform::GFx::Value(static_cast<double>(a_clientH)),
+		};
+		return SafeTap(a_menu->uiMovie.get(), args);
+	}
+
+	// A mouse click that only the Flash movie sees (Scaleform's own mouse state). The game's input devices
+	// never see it, so its button prompts don't switch to keyboard and mouse.
+	//   flat menus: a_x/a_y are client pixels; 3D menus (a_menuCoords): menu coordinates
+	void FlashClick(RE::IMenu* a_menu, float a_x, float a_y, float a_clientW, float a_clientH, bool a_menuCoords)
+	{
+		if (!a_menu || !a_menu->uiMovie) {
+			return;
+		}
+		auto* movie = a_menu->uiMovie.get();
+		Scaleform::GFx::Viewport vp{};
+		movie->GetViewport(&vp);
+		float vx = 0, vy = 0;
+		if (a_menuCoords) {
+			const auto vis = movie->GetVisibleFrameRect();  // the part of the stage shown across the viewport
+			const float vw = vis.x2 - vis.x1, vh = vis.y2 - vis.y1;
+			if (vw <= 0 || vh <= 0) {
+				return;
+			}
+			vx = vp.left + (a_x - vis.x1) / vw * vp.width;
+			vy = vp.top + (a_y - vis.y1) / vh * vp.height;
+		} else {
+			if (a_clientW <= 0 || a_clientH <= 0) {
+				return;
+			}
+			vx = a_x / a_clientW * vp.bufferWidth;
+			vy = a_y / a_clientH * vp.bufferHeight;
+		}
+		static int logged = 0;
+		if (Config::Get().logInput && logged < 60) {
+			++logged;
+			const auto vis = movie->GetVisibleFrameRect();
+			REX::INFO("flash click in {} at ({:.0f}, {:.0f}) -> viewport ({:.0f}, {:.0f}) [buffer {}x{}, viewport {},{} {}x{}, visible {:.0f},{:.0f}..{:.0f},{:.0f}]",
+				a_menu->menuName.c_str(), a_x, a_y, vx, vy, vp.bufferWidth, vp.bufferHeight, vp.left, vp.top, vp.width,
+				vp.height, vis.x1, vis.y1, vis.x2, vis.y2);
+		}
+		movie->NotifyMouseState(vx, vy, 0);  // move there (hover)
+		movie->NotifyMouseState(vx, vy, 1);  // press
+		movie->NotifyMouseState(vx, vy, 0);  // release: click
 	}
 
 	void Register()

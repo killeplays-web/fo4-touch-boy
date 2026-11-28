@@ -138,6 +138,45 @@ package
 			return false;
 		}
 
+		// Controller-style tap: select the list entry under the finger.
+		//   returns 0  nothing selectable here (the plugin then clicks the spot inside Flash: words, buttons)
+		//           1  an entry was selected
+		//           2  the entry was already selected (the plugin then presses A to activate it)
+		public function tapAt(a_x:Number, a_y:Number, a_clientW:Number, a_clientH:Number):int
+		{
+			try {
+				var p:Point = toStage(a_x, a_y, a_clientW, a_clientH);
+				pick(p);
+				if (targetKind != 1 || !target) {
+					log("tap at stage (" + int(p.x) + ", " + int(p.y) + "): no list entry (" + describe() + ")");
+					return 0;
+				}
+				var holder:Object = ("EntryHolder_mc" in target) ? target["EntryHolder_mc"] : target;
+				var n:int = holder.numChildren;
+				for (var i:int = 0; i < n; ++i) {
+					var entry:DisplayObject = holder.getChildAt(i);
+					if (!entry || !entry.visible || !entry.hitTestPoint(p.x, p.y, false)) {
+						continue;
+					}
+					var index:int = ("itemIndex" in entry) ? int(entry["itemIndex"]) : -1;
+					if (index < 0) {
+						continue;
+					}
+					if (int(target.selectedIndex) == index) {
+						log("tap: entry " + index + " already selected in " + describe());
+						return 2;
+					}
+					target.selectedIndex = index;
+					log("tap: selected entry " + index + " in " + describe());
+					return 1;
+				}
+				log("tap at stage (" + int(p.x) + ", " + int(p.y) + "): on " + describe() + " but not on an entry");
+			} catch (e:Error) {
+				log("tapAt failed: " + e.toString());
+			}
+			return 0;
+		}
+
 		// Client pixels -> stage coordinates, assuming the menu is scaled to fit and centred (showAll).
 		private function toStage(a_x:Number, a_y:Number, a_w:Number, a_h:Number):Point
 		{

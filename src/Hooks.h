@@ -35,6 +35,7 @@ namespace Menus
 	Top  TopTouchMenu();            // topmost open menu that takes touch (game thread)
 	bool AnyTouchMenuOpen();        // thread-safe, cheap
 	bool InjectClicks();            // the top touch menu wants the finger as a mouse click (thread-safe)
+	void FingerDown();              // a finger touched the screen (window thread = game thread)
 }
 
 namespace Bridge
@@ -44,6 +45,11 @@ namespace Bridge
 	// Forward a gesture to the bridge inside a menu. Returns false if the menu has no bridge.
 	bool Send(RE::IMenu* a_menu, const char* a_kind, float a_x, float a_y, float a_dx, float a_dy,
 		float a_vx, float a_vy, float a_clientW, float a_clientH);
+
+	// controller-style tap: -1 no bridge, 0 nothing selectable, 1 selected an entry, 2 entry already selected
+	int  Tap(RE::IMenu* a_menu, float a_x, float a_y, float a_clientW, float a_clientH);
+	// a click only the Flash movie sees (no keyboard/mouse prompt switch)
+	void FlashClick(RE::IMenu* a_menu, float a_x, float a_y, float a_clientW, float a_clientH, bool a_menuCoords);
 }
 
 namespace ScreenMap
@@ -63,5 +69,9 @@ namespace Probe
 
 namespace InputBlock
 {
+	using Receiver_t = void (*)(RE::BSInputEventReceiver*, const RE::InputEvent*);
+
 	void Install();  // filters mouse input from gameplay (PlayerControls) when it is a finger
+	// call a_fn with the queue minus its mouse events (restored afterwards); returns how many were removed
+	std::uint32_t CallWithoutMouse(Receiver_t a_fn, RE::BSInputEventReceiver* a_this, const RE::InputEvent* a_queue);
 }

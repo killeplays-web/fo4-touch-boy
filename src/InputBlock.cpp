@@ -16,8 +16,7 @@ namespace InputBlock
 {
 	namespace
 	{
-		using Input_t = void (*)(RE::BSInputEventReceiver*, const RE::InputEvent*);
-		Input_t g_original = nullptr;
+		Receiver_t g_original = nullptr;
 
 		bool ShouldBlock()
 		{
@@ -41,50 +40,50 @@ namespace InputBlock
 				g_original(a_this, a_queue);
 				return;
 			}
-
-			// Unlink mouse events, remembering every original link so it can be restored exactly.
-			struct Link
-			{
-				RE::InputEvent* event;
-				RE::InputEvent* next;
-			};
-			static std::vector<Link> saved;
-			saved.clear();
-
-			RE::InputEvent* head = nullptr;
-			RE::InputEvent* tail = nullptr;
-			std::uint32_t   removed = 0;
-			for (auto* e = const_cast<RE::InputEvent*>(a_queue); e; e = e->next) {
-				saved.push_back({ e, e->next });
-			}
-			for (const auto& link : saved) {
-				if (*link.event->device == RE::INPUT_DEVICE::kMouse) {
-					++removed;
-					continue;
-				}
-				if (tail) {
-					tail->next = link.event;
-				} else {
-					head = link.event;
-				}
-				tail = link.event;
-			}
-			if (tail) {
-				tail->next = nullptr;
-			}
-
-			g_original(a_this, head);  // null when everything was mouse, as for an empty frame
-
-			for (const auto& link : saved) {
-				link.event->next = link.next;
-			}
-
+			const auto removed = CallWithoutMouse(g_original, a_this, a_queue);
 			static std::uint32_t logged = 0;
 			if (removed && Config::Get().logInput && logged < 50) {
 				++logged;
 				REX::INFO("gameplay: blocked {} touch mouse event(s)", removed);
 			}
 		}
+	}
+
+	// Hand a receiver the queue without mouse events, then put the queue back as it was for everyone else.
+	std::uint32_t CallWithoutMouse(Receiver_t a_fn, RE::BSInputEventReceiver* a_this, const RE::InputEvent* a_queue)
+	{
+		struct Link
+		{
+			RE::InputEvent* event;
+			RE::InputEvent* next;
+		};
+		std::vector<Link> saved;
+		RE::InputEvent* head = nullptr;
+		RE::InputEvent* tail = nullptr;
+		std::uint32_t   removed = 0;
+		for (auto* e = const_cast<RE::InputEvent*>(a_queue); e; e = e->next) {
+			saved.push_back({ e, e->next });
+		}
+		for (const auto& link : saved) {
+			if (*link.event->device == RE::INPUT_DEVICE::kMouse) {
+				++removed;
+				continue;
+			}
+			if (tail) {
+				tail->next = link.event;
+			} else {
+				head = link.event;
+			}
+			tail = link.event;
+		}
+		if (tail) {
+			tail->next = nullptr;
+		}
+		a_fn(a_this, head);  // null when everything was mouse, as for an empty frame
+		for (const auto& link : saved) {
+			link.event->next = link.next;
+		}
+		return removed;
 	}
 
 	void Install()
@@ -95,7 +94,7 @@ namespace InputBlock
 			return;
 		}
 		// PlayerControls' first base is BSInputEventReceiver; slot 0 is PerformInputProcessing
-		g_original = Hooks::PatchVfunc<Input_t>(controls, 0, &Hooked);
+		g_original = Hooks::PatchVfunc<Receiver_t>(controls, 0, &Hooked);
 		REX::INFO("gameplay: mouse filter {}", g_original ? "installed" : "NOT installed");
 	}
 }

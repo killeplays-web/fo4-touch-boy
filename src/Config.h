@@ -22,9 +22,20 @@ namespace Config
 		kBlockAll = 2    // block all mouse input outside supported menus
 	};
 
+	enum class InputStyle : int
+	{
+		kMouse = 0,      // touch is a mouse: cursor under the finger, mouse clicks (prompts switch to keyboard/mouse)
+		kController = 1  // touch drives the controller UI: select under the finger, pad buttons, Flash-only clicks
+	};
+
 	struct Settings
 	{
 		bool                  enabled{ true };
+		InputStyle            inputStyle{ InputStyle::kController };
+		bool                  tapSelectsFirst{ true };  // controller style: first tap selects, tap again activates
+		float                 swipeMinFrac{ 0.12f };    // horizontal swipe: fraction of screen width
+		bool                  lockFollowsFinger{ true }; // the lock's angle follows a rotating finger (not just on/off)
+		float                 lockOpenAngle{ 90.0f };    // lock angle when fully turned (open)
 		CursorMode            cursorMode{ CursorMode::kOverride };
 		GameplayMouse         gameplayMouse{ GameplayMouse::kBlockTouch };
 		float                 touchJumpPx{ 48.0f };   // cursor jump that marks a new finger

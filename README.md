@@ -5,7 +5,7 @@ terminals, barter, containers, notes and books, dialogue, message boxes and lock
 During normal gameplay the mod does nothing except keep finger taps from firing your weapon or turning the
 camera.
 
-**Status: 0.1.6 diagnostic build.** Drag scrolling with momentum, cursor placement under the finger and
+**Status: 0.2.0 diagnostic build.** Drag scrolling with momentum, cursor placement under the finger and
 gameplay blocking are implemented. The log is deliberately verbose so touch can be calibrated on real
 hardware.
 
@@ -27,23 +27,28 @@ from a release. Install it with your mod manager. It contains:
 Log: `Documents/My Games/Fallout4/F4SE/FO4TouchBoy.log`. On the Deck it is inside the Proton prefix:
 `steamapps/compatdata/377160/pfx/drive_c/users/steamuser/Documents/My Games/Fallout4/F4SE/`.
 
-## Gestures (0.1.0)
+## Gestures (controller style, the default)
+
+The game stays in controller mode, so its button prompts never switch to keyboard and mouse.
 
 | Where | Gesture | Result |
 |---|---|---|
-| Any touch menu | Tap | The game's normal click, exactly where the finger is |
-| Lists (barter, containers, Pip-Boy lists, terminals) | Drag up or down | Scroll the list under the finger |
+| Lists (barter, containers, Pip-Boy, terminals) | Tap an entry | Selects it; tap it again to activate (A) |
+| Lists | Drag up or down | Scroll the list under the finger |
 | Barter and containers | Drag on the left or right half | Scroll that side's list, even if the finger is beside it |
 | Lists | Flick | Momentum scrolling. Touching the list again stops it without clicking |
-| Long text (notes, terminals) | Drag | Scroll the text |
-| Pip-Boy, terminals | Tap | Clicks where the finger is on the 3D screen (projected with the game's own camera) |
-| Terminals | Tap | Open entries and files, pick hacking words |
-| Terminals | Second finger tap | Back (Tab) |
-| Lockpicking | Touch the bobby pin and drag | The pin moves with your finger around the lock |
-| Lockpicking | Touch the lock and rotate clockwise | Turns the lock while the finger stays rotated; rotate back or lift to stop |
+| Hacking | Tap a word | Guess it |
+| Buttons, anything that isn't a list entry | Tap | Clicked inside the menu |
+| Pip-Boy | Swipe left/right on the top strip | Previous/next page (LB/RB) |
+| Pip-Boy, other menus | Swipe left/right | Previous/next tab (D-pad left/right) |
+| Terminals | Second finger tap | Back (B) |
+| Lockpicking | Touch the bobby pin and drag | The pin points at your finger |
+| Lockpicking | Touch the lock and rotate clockwise | The lock turns with your finger (up to what the pin allows); rotate back and it follows |
 | Gameplay | Anything | Ignored: no firing, no camera turn |
 
-A drag never presses the item it ends on.
+Each lockpicking finger works on its own, so you can hold the pin and turn the lock at the same time.
+
+`iInputStyle=0` in the ini switches to mouse style: the cursor goes under your finger and clicks, like a mouse.
 
 ## How it works
 

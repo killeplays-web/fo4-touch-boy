@@ -77,6 +77,11 @@ namespace Config
 		ResolvePath();
 		Settings s;
 		s.enabled = Int(L"General", L"bEnabled", 1) != 0;
+		s.inputStyle = static_cast<InputStyle>(std::clamp(Int(L"General", L"iInputStyle", 1), 0, 1));
+		s.tapSelectsFirst = Int(L"General", L"bTapSelectsFirst", 1) != 0;
+		s.swipeMinFrac = Float(L"Touch", L"fSwipeMinFraction", s.swipeMinFrac);
+		s.lockFollowsFinger = Int(L"Lockpick", L"bLockFollowsFinger", 1) != 0;
+		s.lockOpenAngle = Float(L"Lockpick", L"fLockOpenAngle", s.lockOpenAngle);
 		s.cursorMode = static_cast<CursorMode>(std::clamp(Int(L"General", L"iCursorMode", 2), 0, 2));
 		s.gameplayMouse = static_cast<GameplayMouse>(std::clamp(Int(L"General", L"iGameplayMouse", 1), 0, 2));
 		s.pipboyCursor = Int(L"General", L"bPipboyCursor", 1) != 0;
@@ -117,6 +122,7 @@ namespace Config
 		}
 		g_settings = std::move(s);
 
+		REX::INFO("config: input style {}", g_settings.inputStyle == InputStyle::kController ? "controller" : "mouse");
 		REX::INFO("config: enabled={} cursorMode={} gameplayMouse={} pipboyCursor={} jump={}px slop={}px menus={}",
 			g_settings.enabled, std::to_underlying(g_settings.cursorMode), std::to_underlying(g_settings.gameplayMouse),
 			g_settings.pipboyCursor, g_settings.touchJumpPx, g_settings.gestures.slopPx, g_settings.menus.size());

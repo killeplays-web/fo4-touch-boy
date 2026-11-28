@@ -1,0 +1,29 @@
+#pragma once
+
+// Controller-style touch: short button presses added to the controller state the game reads through
+// XInputGetState. The game handles them as real pad presses, so its button prompts stay on controller.
+// No game headers here (Win32 only).
+
+#include <cstdint>
+
+namespace Pad
+{
+	// XINPUT_GAMEPAD_* button bits
+	enum Button : std::uint16_t
+	{
+		kDpadUp = 0x0001,
+		kDpadDown = 0x0002,
+		kDpadLeft = 0x0004,
+		kDpadRight = 0x0008,
+		kLB = 0x0100,
+		kRB = 0x0200,
+		kA = 0x1000,
+		kB = 0x2000,
+		kX = 0x4000,
+		kY = 0x8000
+	};
+
+	bool Install();                           // hook XInputGetState in Fallout4.exe's imports
+	bool Installed();
+	void Press(std::uint16_t a_buttons, const char* a_why);  // one press: held ~70 ms, then released
+}

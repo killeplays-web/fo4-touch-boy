@@ -11,13 +11,14 @@
 
 #include "Config.h"
 #include "Hooks.h"
+#include "Pad.h"
 #include "TouchInput.h"
 
 #include <F4SE/F4SE.h>
 
 namespace
 {
-	constexpr auto kVersion = "0.1.6";
+	constexpr auto kVersion = "0.2.0";
 
 	void OnMessage(F4SE::MessagingInterface::Message* a_msg)
 	{
@@ -28,6 +29,9 @@ namespace
 				break;
 			}
 			TouchInput::Install();
+			if (Config::Get().inputStyle == Config::InputStyle::kController) {
+				Pad::Install();
+			}
 			Menus::Install();
 			InputBlock::Install();
 			break;
