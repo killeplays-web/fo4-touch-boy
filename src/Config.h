@@ -48,7 +48,7 @@ namespace Config
 			float menuW, menuH;  // menu size in its own coordinates
 			float scaleX{ 1 }, scaleY{ 1 }, offsetX{ 0 }, offsetY{ 0 };  // fine tuning of the mapping
 		};
-		ScreenTune            pipboy{ 876, 700 };     // vanilla PipboyMenu.swf
+		ScreenTune            pipboy{ 876, 700, 1, 1, 0, 50 };  // vanilla PipboyMenu.swf; offsetY estimated from a log
 		ScreenTune            terminal{ 826, 700 };   // vanilla TerminalMenu.swf
 		bool                  injectClicks{ true };   // press the game's mouse button for a finger in menus (Desktop Mode)
 		bool                  menuClicksAreTouch{ true }; // in touch menus every left click is a finger (Gaming Mode)

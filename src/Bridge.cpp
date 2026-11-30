@@ -231,8 +231,9 @@ namespace Bridge
 		auto* movie = a_menu->uiMovie.get();
 		Scaleform::GFx::Viewport vp{};
 		movie->GetViewport(&vp);
-		const float vx = a_x / a_w * vp.bufferWidth;
-		const float vy = a_y / a_h * vp.bufferHeight;
+		// NotifyMouseState counts from the viewport's corner, not the image's (the Pip-Boy viewport starts at x 32)
+		const float vx = a_x / a_w * vp.bufferWidth - vp.left;
+		const float vy = a_y / a_h * vp.bufferHeight - vp.top;
 		static int logged = 0;
 		if (Config::Get().logInput && logged < 60) {
 			++logged;
