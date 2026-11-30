@@ -329,24 +329,36 @@ namespace Menus
 			g_cursorMove(a_cursor, a_event);
 		}
 
+		const Config::Settings::ScreenTune& TuneFor(const std::string& a_menu)
+		{
+			return a_menu == "PipboyMenu" ? Config::Get().pipboy : Config::Get().terminal;
+		}
+
 		// Controller style: a tap selects the list entry under the finger; tapping the selected one presses A.
 		// Anywhere else (hacking words, buttons, tabs) the spot is clicked inside Flash only, so the game's
 		// prompts stay on controller.
 		void ControllerTap(const Top& a_top, float a_x, float a_y)
 		{
 			const auto size = TouchInput::GetClientSize();
-			float mx = a_x, my = a_y, w = size.w, h = size.h;
-			const bool on3D = ScreenMap::Is3DMenu(a_top.name);
-			if (on3D) {
-				if (!ScreenMap::Map(a_top.name, a_x, a_y, size.w, size.h, mx, my, true)) {
+			// where the tap is: for the bridge (x, y within w x h; 0x0 = already stage coordinates) and for a click
+			float x = a_x, y = a_y, w = size.w, h = size.h;
+			float clickX = a_x, clickY = a_y, clickW = size.w, clickH = size.h;
+			if (ScreenMap::Is3DMenu(a_top.name)) {
+				if (!ScreenMap::Map(a_top.name, a_x, a_y, size.w, size.h, x, y, true)) {
 					REX::INFO("tap: off the {} screen", a_top.name);
 					return;
 				}
 				const auto& tune = a_top.name == "PipboyMenu" ? Config::Get().pipboy : Config::Get().terminal;
-				w = tune.menuW;
-				h = tune.menuH;
+				clickX = x;
+				clickY = y;
+				clickW = tune.menuW;
+				clickH = tune.menuH;
+				if (!Bridge::ToStage(a_top.menu, clickW, clickH, x, y)) {
+					return;
+				}
+				w = h = 0;
 			}
-			const int result = Bridge::Tap(a_top.menu, mx, my, w, h);
+			const int result = Bridge::Tap(a_top.menu, x, y, w, h);
 			switch (result) {
 			case 2:
 				Pad::Press(Pad::kA, "tap on the selected entry");
@@ -357,7 +369,7 @@ namespace Menus
 				}
 				break;
 			default:
-				Bridge::FlashClick(a_top.menu, on3D ? mx : a_x, on3D ? my : a_y, size.w, size.h, on3D);
+				Bridge::FlashClick(a_top.menu, clickX, clickY, clickW, clickH);
 				break;
 			}
 		}
@@ -389,15 +401,15 @@ namespace Menus
 				}
 				bool ok = false;
 				float mx, my, px, py;
-				const auto& cfg = Config::Get();
 				if (ScreenMap::Is3DMenu(a_top.name) &&
 					ScreenMap::Map(a_top.name, a.x, a.y, size.w, size.h, mx, my, false) &&
-					ScreenMap::Map(a_top.name, a.x - a.dx, a.y - a.dy, size.w, size.h, px, py, false)) {
-					// 3D screen: the bridge gets menu coordinates (as if the menu filled a window of its own size)
-					const auto& tune = a_top.name == "PipboyMenu" ? cfg.pipboy : cfg.terminal;
+					ScreenMap::Map(a_top.name, a.x - a.dx, a.y - a.dy, size.w, size.h, px, py, false) &&
+					Bridge::ToStage(a_top.menu, TuneFor(a_top.name).menuW, TuneFor(a_top.name).menuH, mx, my) &&
+					Bridge::ToStage(a_top.menu, TuneFor(a_top.name).menuW, TuneFor(a_top.name).menuH, px, py)) {
+					// 3D screen: the bridge gets stage coordinates (size 0x0: nothing left to convert)
 					const float moved = std::hypot(a.dx, a.dy);
 					const float ratio = moved > 0.5f ? std::hypot(mx - px, my - py) / moved : 1.0f;
-					ok = Bridge::Send(a_top.menu, kind, mx, my, mx - px, my - py, a.vx * ratio, a.vy * ratio, tune.menuW, tune.menuH);
+					ok = Bridge::Send(a_top.menu, kind, mx, my, mx - px, my - py, a.vx * ratio, a.vy * ratio, 0, 0);
 				} else {
 					ok = Bridge::Send(a_top.menu, kind, a.x, a.y, a.dx, a.dy, a.vx, a.vy, size.w, size.h);
 				}

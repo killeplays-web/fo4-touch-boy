@@ -5,7 +5,7 @@ terminals, barter, containers, notes and books, dialogue, message boxes and lock
 During normal gameplay the mod does nothing except keep finger taps from firing your weapon or turning the
 camera.
 
-**Status: 0.2.1 diagnostic build.** Drag scrolling with momentum, cursor placement under the finger and
+**Status: 0.2.2 diagnostic build.** Drag scrolling with momentum, cursor placement under the finger and
 gameplay blocking are implemented. The log is deliberately verbose so touch can be calibrated on real
 hardware.
 
@@ -73,8 +73,8 @@ Play with `bLogInput=1`, then send the log. Things to try, in order:
 3. Drag each list in a container and in barter. Also drag beside each list on the same half of the screen.
 4. Flick a long list, then touch it to stop.
 5. Use a terminal (tap entries, scroll long text) and read a note.
-6. Open the Pip-Boy inventory, including the NEW tab, and drag the list. Tapping there won't be accurate
-   yet (see below).
+6. Open the Pip-Boy inventory, including the NEW tab. Drag the list, then tap the top tabs, the sub-tabs
+   and a few entries, including the first and last visible ones.
 
 ## Known limits
 

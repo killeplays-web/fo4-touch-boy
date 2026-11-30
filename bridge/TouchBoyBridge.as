@@ -146,35 +146,64 @@ package
 		{
 			try {
 				var p:Point = toStage(a_x, a_y, a_clientW, a_clientH);
-				pick(p);
-				if (targetKind != 1 || !target) {
-					log("tap at stage (" + int(p.x) + ", " + int(p.y) + "): no list entry (" + describe() + ")");
+				// every list counts here, also one too short to scroll
+				var hit:Object = null;
+				var page:DisplayObjectContainer = currentPipboyPage();
+				if (page) {
+					hit = entryAt(page, p, 0);
+				}
+				if (!hit && host is DisplayObjectContainer) {
+					hit = entryAt(DisplayObjectContainer(host), p, 0);
+				}
+				if (!hit) {
+					log("tap at stage (" + int(p.x) + ", " + int(p.y) + "): no list entry");
 					return 0;
 				}
-				var holder:Object = ("EntryHolder_mc" in target) ? target["EntryHolder_mc"] : target;
-				var n:int = holder.numChildren;
-				for (var i:int = 0; i < n; ++i) {
-					var entry:DisplayObject = holder.getChildAt(i);
-					if (!entry || !entry.visible || !entry.hitTestPoint(p.x, p.y, false)) {
-						continue;
-					}
-					var index:int = ("itemIndex" in entry) ? int(entry["itemIndex"]) : -1;
-					if (index < 0) {
-						continue;
-					}
-					if (int(target.selectedIndex) == index) {
-						log("tap: entry " + index + " already selected in " + describe());
-						return 2;
-					}
-					target.selectedIndex = index;
-					log("tap: selected entry " + index + " in " + describe());
-					return 1;
+				var list:Object = hit.list;
+				var where:String = hit.list.name + " (" + getQualifiedClassName(hit.list) + ")";
+				if (int(list.selectedIndex) == hit.index) {
+					log("tap: entry " + hit.index + " already selected in " + where);
+					return 2;
 				}
-				log("tap at stage (" + int(p.x) + ", " + int(p.y) + "): on " + describe() + " but not on an entry");
+				list.selectedIndex = hit.index;
+				log("tap: selected entry " + hit.index + " in " + where);
+				return 1;
 			} catch (e:Error) {
 				log("tapAt failed: " + e.toString());
 			}
 			return 0;
+		}
+
+		// The visible list entry under a_p: { list, index }, or null. Front-most children are searched first.
+		private function entryAt(a_parent:DisplayObjectContainer, a_p:Point, a_depth:int):Object
+		{
+			if (a_depth > MAX_DEPTH) {
+				return null;
+			}
+			for (var i:int = a_parent.numChildren - 1; i >= 0; --i) {
+				var child:DisplayObject = a_parent.getChildAt(i);
+				if (!child || !child.visible || child.alpha <= 0 || child == this || child == parent) {
+					continue;
+				}
+				if (("scrollPosition" in child) && ("selectedIndex" in child)) {
+					var holder:Object = ("EntryHolder_mc" in child) ? child["EntryHolder_mc"] : child;
+					for (var j:int = 0; j < holder.numChildren; ++j) {
+						var entry:DisplayObject = holder.getChildAt(j);
+						if (entry && entry.visible && ("itemIndex" in entry) && int(entry["itemIndex"]) >= 0
+							&& entry.hitTestPoint(a_p.x, a_p.y, false)) {
+							return { list: child, index: int(entry["itemIndex"]) };
+						}
+					}
+					continue;
+				}
+				if (child is DisplayObjectContainer) {
+					var found:Object = entryAt(DisplayObjectContainer(child), a_p, a_depth + 1);
+					if (found) {
+						return found;
+					}
+				}
+			}
+			return null;
 		}
 
 		// Client pixels -> stage coordinates, assuming the menu is scaled to fit and centred (showAll).

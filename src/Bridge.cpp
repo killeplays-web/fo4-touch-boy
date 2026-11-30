@@ -199,33 +199,40 @@ namespace Bridge
 		return SafeTap(a_menu->uiMovie.get(), args);
 	}
 
+	// 3D menus: position on the image the menu is drawn into (a_w x a_h, what the screen mesh shows) -> Flash
+	// stage coordinates. The movie does not fill that image: the Pip-Boy's 876x700 stage is drawn into an
+	// 810x700 viewport at x 32, so the stage visible across it is 876 wide and about 758 tall.
+	bool ToStage(RE::IMenu* a_menu, float a_w, float a_h, float& a_x, float& a_y)
+	{
+		if (!a_menu || !a_menu->uiMovie || a_w <= 0 || a_h <= 0) {
+			return false;
+		}
+		auto* movie = a_menu->uiMovie.get();
+		Scaleform::GFx::Viewport vp{};
+		movie->GetViewport(&vp);
+		const auto vis = movie->GetVisibleFrameRect();  // the part of the stage shown across the viewport
+		const float vw = vis.x2 - vis.x1, vh = vis.y2 - vis.y1;
+		if (vw <= 0 || vh <= 0 || vp.width <= 0 || vp.height <= 0) {
+			return false;
+		}
+		a_x = vis.x1 + (a_x / a_w * vp.bufferWidth - vp.left) / vp.width * vw;
+		a_y = vis.y1 + (a_y / a_h * vp.bufferHeight - vp.top) / vp.height * vh;
+		return true;
+	}
+
 	// A mouse click that only the Flash movie sees (Scaleform's own mouse state). The game's input devices
 	// never see it, so its button prompts don't switch to keyboard and mouse.
-	//   flat menus: a_x/a_y are client pixels; 3D menus (a_menuCoords): menu coordinates
-	void FlashClick(RE::IMenu* a_menu, float a_x, float a_y, float a_clientW, float a_clientH, bool a_menuCoords)
+	//   a_x/a_y are within a_w x a_h: the window for flat menus, the menu's image for 3D menus
+	void FlashClick(RE::IMenu* a_menu, float a_x, float a_y, float a_w, float a_h)
 	{
-		if (!a_menu || !a_menu->uiMovie) {
+		if (!a_menu || !a_menu->uiMovie || a_w <= 0 || a_h <= 0) {
 			return;
 		}
 		auto* movie = a_menu->uiMovie.get();
 		Scaleform::GFx::Viewport vp{};
 		movie->GetViewport(&vp);
-		float vx = 0, vy = 0;
-		if (a_menuCoords) {
-			const auto vis = movie->GetVisibleFrameRect();  // the part of the stage shown across the viewport
-			const float vw = vis.x2 - vis.x1, vh = vis.y2 - vis.y1;
-			if (vw <= 0 || vh <= 0) {
-				return;
-			}
-			vx = vp.left + (a_x - vis.x1) / vw * vp.width;
-			vy = vp.top + (a_y - vis.y1) / vh * vp.height;
-		} else {
-			if (a_clientW <= 0 || a_clientH <= 0) {
-				return;
-			}
-			vx = a_x / a_clientW * vp.bufferWidth;
-			vy = a_y / a_clientH * vp.bufferHeight;
-		}
+		const float vx = a_x / a_w * vp.bufferWidth;
+		const float vy = a_y / a_h * vp.bufferHeight;
 		static int logged = 0;
 		if (Config::Get().logInput && logged < 60) {
 			++logged;

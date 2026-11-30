@@ -22,7 +22,8 @@
 //   2. project its centre and a point along each local axis onto the display;
 //   3. the axis that barely moves on screen faces the camera; the other two span the screen;
 //   4. solve finger = centre + s * axisU + t * axisV  ->  (s, t) in -1..1  ->  menu coordinates.
-// FOV changes, arm sway and power armor need nothing special: the game's own projection is used.
+// The result is a position on the image the menu is drawn into (876x700 for the Pip-Boy), which is not the
+// same as the menu's Flash stage: see Bridge::ToStage.
 namespace ScreenMap
 {
 	namespace
@@ -171,6 +172,29 @@ namespace ScreenMap
 
 		RE::NiPoint3 Scale(const RE::NiPoint3& a_v, float a_s) { return { a_v.x * a_s, a_v.y * a_s, a_v.z * a_s }; }
 
+		// A point in a mesh's own space -> world space. The engine keeps an object's local axes in the ROWS of its
+		// world rotation (the same layout the camera check below finds), so this is not NiTransform::operator*,
+		// which multiplies by the columns and turns the screen the wrong way.
+		RE::NiPoint3 ToWorld(const RE::NiTransform& a_t, const RE::NiPoint3& a_p)
+		{
+			const auto x = Row(a_t.rotate, 0), y = Row(a_t.rotate, 1), z = Row(a_t.rotate, 2);
+			return { a_t.translate.x + (x.x * a_p.x + y.x * a_p.y + z.x * a_p.z) * a_t.scale,
+				a_t.translate.y + (x.y * a_p.x + y.y * a_p.y + z.y * a_p.z) * a_t.scale,
+				a_t.translate.z + (x.z * a_p.x + y.z * a_p.y + z.z * a_p.z) * a_t.scale };
+		}
+
+		// The FOV the first-person body is drawn with right now. Raising the Pip-Boy zooms in through the
+		// animator's adjustment (about -62 degrees from 80), so the setting alone is far too wide.
+		float FirstPersonFOV()
+		{
+			auto* pc = RE::PlayerCamera::GetSingleton();
+			if (!pc) {
+				return 0;
+			}
+			const float fov = pc->firstPersonFOV + pc->fovAnimatorAdjust;
+			return fov > 1 ? fov : pc->firstPersonFOV;
+		}
+
 		RE::NiPoint3 Along(const RE::NiPoint3& a_eye, const RE::NiPoint3& a_dir, const RE::NiPoint3& a_right,
 			const RE::NiPoint3& a_up, float a_d, float a_x, float a_y)
 		{
@@ -265,9 +289,10 @@ namespace ScreenMap
 			CameraAxes(world, g_convention, a_view.dir, a_view.up, a_view.right);
 			// world frustum, scaled from the world FOV to the first-person FOV
 			float k = 1.0f;
-			if (auto* pc = RE::PlayerCamera::GetSingleton(); pc && pc->worldFOV > 1 && pc->firstPersonFOV > 1) {
+			const float fov = FirstPersonFOV();
+			if (auto* pc = RE::PlayerCamera::GetSingleton(); pc && pc->worldFOV > 1 && fov > 1) {
 				const float rad = std::numbers::pi_v<float> / 360.0f;  // half angle, degrees -> radians
-				k = std::tan(pc->firstPersonFOV * rad) / std::tan(pc->worldFOV * rad);
+				k = std::tan(fov * rad) / std::tan(pc->worldFOV * rad);
 			}
 			const auto& f = world->viewFrustum;
 			a_view.l = f.left * k;
@@ -330,7 +355,7 @@ namespace ScreenMap
 		const auto& world = screen->world;
 		const auto& bound = screen->modelBound;
 		const float r = bound.fRadius > 0 ? bound.fRadius : 1.0f;
-		const RE::NiPoint3 centre = world * bound.center;
+		const RE::NiPoint3 centre = ToWorld(world, bound.center);
 
 		Screen2D c{}, a[3]{};
 		if (!project(centre, c)) {
@@ -340,7 +365,7 @@ namespace ScreenMap
 		float len[3]{};
 		for (int i = 0; i < 3; ++i) {
 			Screen2D p{};
-			if (!project(world * (bound.center + axes[i]), p)) {
+			if (!project(ToWorld(world, bound.center + axes[i]), p)) {
 				return false;
 			}
 			a[i] = { p.x - c.x, p.y - c.y };
@@ -389,7 +414,7 @@ namespace ScreenMap
 					  "normal {} u {} v {} | finger ({:.4f}, {:.4f}) -> s {:.3f} t {:.3f} -> menu ({:.0f}, {:.0f}) fov {} ({})",
 				a_menu, screen->GetName().c_str(), r, c.x, c.y, len[0], len[1], len[2], normal, u, v,
 				a_fingerX / a_clientW, a_fingerY / a_clientH, s, t, a_menuX, a_menuY,
-				RE::PlayerCamera::GetSingleton() ? RE::PlayerCamera::GetSingleton()->firstPersonFOV : 0.0f,
+				FirstPersonFOV(),
 				useView ? "first-person view" : "scene camera");
 		}
 		return s > -1.6f && s < 1.6f && t > -1.6f && t < 1.6f;  // well outside the screen: not a tap on it

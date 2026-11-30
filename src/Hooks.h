@@ -48,8 +48,10 @@ namespace Bridge
 
 	// controller-style tap: -1 no bridge, 0 nothing selectable, 1 selected an entry, 2 entry already selected
 	int  Tap(RE::IMenu* a_menu, float a_x, float a_y, float a_clientW, float a_clientH);
-	// a click only the Flash movie sees (no keyboard/mouse prompt switch)
-	void FlashClick(RE::IMenu* a_menu, float a_x, float a_y, float a_clientW, float a_clientH, bool a_menuCoords);
+	// 3D menus: position on the menu's a_w x a_h image -> Flash stage coordinates (pass those on with size 0x0)
+	bool ToStage(RE::IMenu* a_menu, float a_w, float a_h, float& a_x, float& a_y);
+	// a click only the Flash movie sees (no keyboard/mouse prompt switch); a_x/a_y are within a_w x a_h
+	void FlashClick(RE::IMenu* a_menu, float a_x, float a_y, float a_w, float a_h);
 }
 
 namespace ScreenMap
