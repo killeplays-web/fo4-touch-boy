@@ -116,6 +116,8 @@ namespace Config
 		s.examineModelTouch = Int(L"ModelPreview", L"bExamineTouch", 1) != 0;
 		s.inventoryModelTouch = Int(L"ModelPreview", L"bInventoryTouch", 0) != 0;
 		s.screenDiagnostics = Int(L"Debug", L"bScreenDiagnostics", 0) != 0;
+		s.runtimeDatabaseMode = std::clamp(Int(L"RuntimeDatabase", L"iMode", 1), 0, 2);
+		s.runtimeDatabasePatterns = Int(L"RuntimeDatabase", L"bResolvePatterns", 0) != 0;
 		s.nativePicking = Int(L"ScreenMapping", L"bUseNativePicking", 1) != 0;
 		s.legacyMapping = Int(L"ScreenMapping", L"bFallbackToLegacyMapping", 0) != 0;
 

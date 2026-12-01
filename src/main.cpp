@@ -18,7 +18,7 @@
 
 namespace
 {
-	constexpr auto kVersion = "0.4.0-native";
+	constexpr auto kVersion = "0.5.0-native";
 
 	void OnMessage(F4SE::MessagingInterface::Message* a_msg)
 	{
@@ -27,6 +27,11 @@ namespace
 			if (!Config::Get().enabled) {
 				REX::INFO("disabled in FO4TouchBoy.ini");
 				break;
+			}
+			{
+				static bool installed=false;
+				if(installed) break;
+				installed=true;
 			}
 			TouchInput::Install();
 			if (Config::Get().inputStyle == Config::InputStyle::kController) {

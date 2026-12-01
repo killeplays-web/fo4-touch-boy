@@ -1,0 +1,11 @@
+{
+  "name": "fo4-touch-boy-rd",
+  "version": "0.5.0",
+  "dependencies": [
+    "boost-stl-interfaces",
+    "fmt",
+    "rsm-mmio",
+    "spdlog",
+    "zydis"
+  ]
+}

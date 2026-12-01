@@ -1,6 +1,7 @@
 #include "Hooks.h"
 #include "Config.h"
 #include "NativeScreenMath.h"
+#include "RuntimePicker.h"
 #include <RE/B/BSUtilities.h>
 
 #include <RE/I/Interface3D.h>
@@ -40,19 +41,19 @@ namespace ScreenMap
 		// Address Library IDs verified in the supplied executable, not absolute VAs.
 		struct Native
 		{
-			REL::Relocation<TargetFn> target{REL::ID(2249729)};
-			REL::Relocation<PickFn> pick{REL::ID(2249730)};
-			REL::Relocation<CoordsFn> uv{REL::ID(2249727)};
-			REL::Relocation<CoordsFn> refract{REL::ID(2249728)};
-			REL::Relocation<RE::NiAVObject**> oldTarget{REL::ID(2701727)};
-			REL::Relocation<bool*> hit{REL::ID(2701726)};
-			REL::Relocation<float*> u{REL::ID(2665232)}, v{REL::ID(2665233)};
-			REL::Relocation<float*> du{REL::ID(2701724)}, dv{REL::ID(2701725)};
-			REL::Relocation<float*> lastU{REL::ID(2701737)}, lastV{REL::ID(2701738)};
-			REL::Relocation<float*> glass{REL::ID(4784682)}, strength{REL::ID(4784684)};
-			REL::Relocation<float*> paGlass{REL::ID(4784811)}, paStrength{REL::ID(4784813)};
-			REL::Relocation<RE::TESObjectREFR**> terminalRef{REL::ID(4804454)};
-			REL::Relocation<std::uint32_t*> width{REL::ID(2787932)}, height{REL::ID(2787933)};
+			REL::Relocation<TargetFn> target{RuntimePicker::Address(2249729)};
+			REL::Relocation<PickFn> pick{RuntimePicker::Address(2249730)};
+			REL::Relocation<CoordsFn> uv{RuntimePicker::Address(2249727)};
+			REL::Relocation<CoordsFn> refract{RuntimePicker::Address(2249728)};
+			REL::Relocation<RE::NiAVObject**> oldTarget{RuntimePicker::Address(2701727)};
+			REL::Relocation<bool*> hit{RuntimePicker::Address(2701726)};
+			REL::Relocation<float*> u{RuntimePicker::Address(2665232)}, v{RuntimePicker::Address(2665233)};
+			REL::Relocation<float*> du{RuntimePicker::Address(2701724)}, dv{RuntimePicker::Address(2701725)};
+			REL::Relocation<float*> lastU{RuntimePicker::Address(2701737)}, lastV{RuntimePicker::Address(2701738)};
+			REL::Relocation<float*> glass{RuntimePicker::Address(4784682)}, strength{RuntimePicker::Address(4784684)};
+			REL::Relocation<float*> paGlass{RuntimePicker::Address(4784811)}, paStrength{RuntimePicker::Address(4784813)};
+			REL::Relocation<RE::TESObjectREFR**> terminalRef{RuntimePicker::Address(4804454)};
+			REL::Relocation<std::uint32_t*> width{RuntimePicker::Address(2787932)}, height{RuntimePicker::Address(2787933)};
 
 			bool Valid() const
 			{
@@ -67,7 +68,7 @@ namespace ScreenMap
 					std::int32_t rel{};std::memcpy(&rel,p+1,4);
 					return addr+5+rel==pick.address();
 				};
-				REL::Relocation<std::uintptr_t> pip{REL::ID(2224181)}, term{REL::ID(2224614)};
+				REL::Relocation<std::uintptr_t> pip{RuntimePicker::Address(2224181)}, term{RuntimePicker::Address(2224614)};
 				return matches(target.address(),setSig)&&matches(pick.address(),pickSig)&&
 					matches(uv.address(),coordSig)&&matches(refract.address(),coordSig)&&
 					callsPicker(pip.address()+0x513)&&callsPicker(term.address()+0x8ad);
@@ -92,7 +93,8 @@ namespace ScreenMap
 			if(!player || !world) return c;
 			RE::NiAVObject* root=nullptr;
 			RE::BSFixedString name{"Screen:0"};
-			if(terminal && *n.terminalRef) {
+			if(terminal) {
+				if(!*n.terminalRef) return c;
 				root=(*n.terminalRef)->GetCurrent3D();
 				c.camera=world->camera.get();
 			} else if(!RE::PowerArmor::ActorInPowerArmor(*player)) {
@@ -138,6 +140,7 @@ namespace ScreenMap
 		{
 			// Do not even resolve private picker IDs on an unverified runtime.
 			if(!g_verifiedRuntime) {if(log) REX::INFO("native pick {} unavailable: unsupported runtime",menuName);return Result::unavailable;}
+			if(!RuntimePicker::Enabled()) {if(log) REX::INFO("native pick {} disabled by strict Runtime Database cross-check",menuName);return Result::unavailable;}
 			static Native n;
 			static const bool verified=n.Valid();
 			static bool reported=false;
@@ -223,7 +226,7 @@ namespace ScreenMap
 
 	bool Map(const std::string& menu,float fx,float fy,float cw,float ch,float& x,float& y,bool log)
 	{
-		if(!Is3DMenu(menu)||!std::isfinite(fx)||!std::isfinite(fy)||cw<=0||ch<=0||
+		if(!Is3DMenu(menu)||!std::isfinite(fx)||!std::isfinite(fy)||!std::isfinite(cw)||!std::isfinite(ch)||cw<=0||ch<=0||
 			fx<0||fy<0||fx>=cw||fy>=ch) return false;
 		auto result=Config::Get().nativePicking?NativeMap(menu,fx,fy,cw,ch,x,y,log):Result::unavailable;
 		if(result==Result::hit) return true;

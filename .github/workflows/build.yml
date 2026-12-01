@@ -78,6 +78,28 @@ jobs:
           xmake build -P . -y FO4TouchBoy
           xmake install -P . -y FO4TouchBoy
 
+      - name: Build isolated CommonLibF4RD resolver
+        run: |
+          git clone --recurse-submodules https://github.com/Zzyxz/CommonLibF4RD lib/commonlibf4rd
+          if ($LASTEXITCODE -ne 0) { throw 'CommonLibF4RD clone failed' }
+          git -C lib/commonlibf4rd checkout b092bcc70f690b2c51b980c0b251fa56bf2d3460
+          if ($LASTEXITCODE -ne 0) { throw 'CommonLibF4RD checkout failed' }
+          git -C lib/commonlibf4rd submodule update --init --recursive
+          if ($LASTEXITCODE -ne 0) { throw 'CommonLibF4RD submodule checkout failed' }
+          if (-not $env:VCPKG_INSTALLATION_ROOT) { throw 'vcpkg unavailable on runner' }
+          cmake -S rd -B rd-build -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static-md
+          if ($LASTEXITCODE -ne 0) { throw 'RD configure failed' }
+          cmake --build rd-build --config Release --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw 'RD compile failed' }
+          $helper = (Resolve-Path 'rd-build/Release/FO4TouchBoyRD.dll').Path
+          & 'rd-build/Release/rd_smoke_test.exe' $helper
+          if ($LASTEXITCODE -ne 0) { throw "RD smoke test failed ($LASTEXITCODE)" }
+          $root = Get-ChildItem dist -Directory | Select-Object -First 1
+          $destination = Join-Path $root.FullName 'F4SE/Plugins/FO4TouchBoy'
+          New-Item -ItemType Directory -Force $destination | Out-Null
+          Copy-Item $helper $destination
+          Copy-Item 'lib/commonlibf4rd/LICENSE' (Join-Path $destination 'CommonLibF4RD-LICENSE.txt')
+
       - name: Package (Data folder layout)
         run: |
           $root = Get-ChildItem dist -Directory | Select-Object -First 1

@@ -2,6 +2,7 @@
 #include "ScreenProjection.h"
 #include "PromptInput.h"
 #include "NativeScreenMath.h"
+#include "RuntimePicker.h"
 #include <limits>
 
 #include <cstdio>
@@ -190,8 +191,27 @@ static void NativeMapping()
 	CHECK(!ViewportPoint(438,350,876,700,876,700,32,0,std::numeric_limits<float>::quiet_NaN(),700,x,y));
 }
 
+static void RuntimeBackendSelection()
+{
+	using namespace RuntimePicker;
+	Addresses baseline{},rd{};
+	for(std::size_t i=0;i<ids.size();++i) baseline[i]=rd[i]=100+i;
+	CHECK(Select(0,baseline,rd)==Decision::baseline);
+	CHECK(Select(1,baseline,rd)==Decision::verifiedRD);
+	CHECK(Select(2,baseline,rd)==Decision::verifiedRD);
+	rd[5]=0;
+	CHECK(Select(1,baseline,rd)==Decision::baseline);
+	CHECK(Select(2,baseline,rd)==Decision::disabled);
+	rd[5]=baseline[5]+1;
+	CHECK(Select(1,baseline,rd)==Decision::baseline);
+	CHECK(Select(2,baseline,rd)==Decision::disabled);
+	baseline[5]=rd[5]=0;
+	CHECK(Select(2,baseline,rd)==Decision::disabled);
+}
+
 int main()
 {
+	RuntimeBackendSelection();
 	NativeMapping();
 	CompositePrompts();
 	TriangleMapping();

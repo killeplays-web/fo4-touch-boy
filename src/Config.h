@@ -64,6 +64,8 @@ namespace Config
 		bool                  examineModelTouch{ true };
 		bool                  inventoryModelTouch{ false }; // experimental, explicit opt-in
 		bool                  screenDiagnostics{ false }; // detailed native mapping diagnostics
+		int                   runtimeDatabaseMode{ 1 }; // 0 baseline, 1 auto, 2 strict
+		bool                  runtimeDatabasePatterns{ false }; // opt-in pattern scan
 		bool                  nativePicking{ true };
 		bool                  legacyMapping{ false };
 		bool                  logInput{ true };       // verbose input diagnostics (first builds)

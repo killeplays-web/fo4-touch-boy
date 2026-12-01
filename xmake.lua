@@ -3,7 +3,7 @@
 includes("lib/commonlibf4")
 
 set_project("FO4TouchBoy")
-set_version("0.4.0")
+set_version("0.5.0")
 set_languages("c++23")
 add_rules("mode.debug", "mode.releasedbg")
 set_defaultmode("releasedbg")
@@ -14,7 +14,7 @@ target("FO4TouchBoy")
         author = "killeplays",
         description = "Touchscreen support for Pip-Boy, terminals, barter, containers and other menus"
     })
-    add_files("src/main.cpp", "src/Config.cpp", "src/TouchInput.cpp", "src/Menus.cpp", "src/Bridge.cpp", "src/InputBlock.cpp", "src/ScreenMap.cpp", "src/LegacyScreenMap.cpp", "src/Pad.cpp")
+    add_files("src/main.cpp", "src/Config.cpp", "src/TouchInput.cpp", "src/Menus.cpp", "src/Bridge.cpp", "src/InputBlock.cpp", "src/ScreenMap.cpp", "src/RuntimePicker.cpp", "src/LegacyScreenMap.cpp", "src/Pad.cpp")
     add_headerfiles("src/*.h")
     add_syslinks("user32")
     add_installfiles("bridge/TouchBoyBridge.swf", { prefixdir = "Interface" })

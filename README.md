@@ -5,13 +5,14 @@ terminals, barter, containers, notes and books, dialogue, message boxes and lock
 During normal gameplay the mod does nothing except keep finger taps from firing your weapon or turning the
 camera.
 
-**Status: 0.4.0 test candidate for Fallout 4 1.11.240 / F4SE 0.7.9.** Native picker and menu interaction changes require Steam Deck runtime verification. Install DLL, INI and SWF together. See docs/v0.4.0.md.
+**Status: 0.5.0 framework-integration test candidate for Fallout 4 1.11.240 / F4SE 0.7.9.** Includes optional isolated CommonLibF4RD picker resolution; retains tested libxse menu ABI. See docs/v0.5.0.md.
 
 ## Requirements
 
 - Fallout 4 1.11.240
 - F4SE 0.7.9
 - Address Library for F4SE Plugins
+- Optional: CommonLibF4RD Runtime Database at `Data/F4SE/Plugins/f4rd-runtime.bin` (not bundled)
 
 ## Install
 
@@ -21,6 +22,7 @@ from a release. Install it with your mod manager. It contains:
 - `F4SE/Plugins/FO4TouchBoy.dll`
 - `F4SE/Plugins/FO4TouchBoy.ini`
 - `Interface/TouchBoyBridge.swf`
+- `F4SE/Plugins/FO4TouchBoy/FO4TouchBoyRD.dll` (optional resolver helper, not a standalone F4SE plugin)
 
 Log: `Documents/My Games/Fallout4/F4SE/FO4TouchBoy.log`. On the Deck it is inside the Proton prefix:
 `steamapps/compatdata/377160/pfx/drive_c/users/steamuser/Documents/My Games/Fallout4/F4SE/`.
