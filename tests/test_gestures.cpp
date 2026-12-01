@@ -1,5 +1,6 @@
 #include "Gestures.h"
 #include "LoadingMotion.h"
+#include "MeshPicking.h"
 #include "ScreenProjection.h"
 #include "PromptInput.h"
 #include "NativeScreenMath.h"
@@ -244,8 +245,48 @@ static void RuntimeBackendSelection()
 	CHECK(Select(2,baseline,rd)==Decision::disabled);
 }
 
+static void RealMeshPicking()
+{
+    using namespace MeshPicking;
+    const Vertex a{{0,0,2},0,0}, b{{2,0,2},1,0}, c{{0,2,2},0,1};
+    Hit h{};
+    CHECK(Triangle({0,0,0},{.25f,.25f,1},a,b,c,h));
+    CHECK(std::abs(h.u-.25f)<1e-5f && std::abs(h.v-.25f)<1e-5f);
+    // Narrower FOV/closer view: a new ray aims at the same local triangle point.
+    Hit closer{};
+    CHECK(Triangle({0,0,1},{.5f,.5f,1},a,b,c,closer));
+    CHECK(std::abs(closer.u-h.u)<1e-5f && std::abs(closer.v-h.v)<1e-5f);
+    Hit miss{};
+    CHECK(!Triangle({0,0,0},{2,2,1},a,b,c,miss));
+    CHECK(!Triangle({0,0,0},{0,0,-1},a,b,c,miss));
+    CHECK(!Triangle({0,0,0},{0,0,1},a,a,a,miss));
+    const Vertex t1{{0,0,4},.2f,.2f},t2{{4,0,4},.9f,.2f},t3{{0,4,4},.2f,.9f};
+    Hit nearest{};
+    CHECK(Triangle({0,0,0},{.25f,.25f,1},t1,t2,t3,nearest));
+    CHECK(Triangle({0,0,0},{.25f,.25f,1},a,b,c,nearest));
+    CHECK(std::abs(nearest.depth-2)<1e-5f);
+    CHECK(!Triangle({0,0,0},{.25f,.25f,1},t1,t2,t3,nearest));
+    CHECK(Half(0x3c00)==1.f && Half(0x3800)==.5f && Half(0xbc00)==-1.f);
+    CHECK(!std::isfinite(Half(0x7c00)));
+    std::uint8_t raw[20]{};
+    float pos[3]{1,2,3};std::memcpy(raw,pos,12);
+    std::uint16_t uv[2]{0x3800,0x3c00};std::memcpy(raw+16,uv,4);
+    std::vector<Vertex> decoded;
+    CHECK(Decode(raw,sizeof(raw),20,16,true,1,decoded));
+    CHECK(decoded.size()==1 && decoded[0].p.z==3 && decoded[0].u==.5f && decoded[0].v==1.f);
+    CHECK(!Decode(raw,19,20,16,true,1,decoded));
+    CHECK(!Decode(raw,sizeof(raw),20,19,true,1,decoded));
+    CHECK(!Decode(raw,sizeof(raw),20,16,true,2,decoded));
+    std::uint16_t packed[6]{0x3c00,0x4000,0x4200,0,0x3800,0x3c00};
+    CHECK(Decode(reinterpret_cast<const std::uint8_t*>(packed),sizeof(packed),12,8,false,1,decoded));
+    CHECK(decoded.size()==1 && decoded[0].p.z==3 && decoded[0].u==.5f);
+    packed[4]=0x7e00;
+    CHECK(!Decode(reinterpret_cast<const std::uint8_t*>(packed),sizeof(packed),12,8,false,1,decoded));
+}
+
 int main()
 {
+	RealMeshPicking();
 	LoadingDragOnly();
 	RuntimeBackendSelection();
 	NativeMapping();

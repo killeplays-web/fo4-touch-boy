@@ -24,6 +24,8 @@
 // these four functions. Never call them from the WndProc or render thread.
 namespace LegacyScreenMap
 {
+	void BeginFrame();
+	int MeshMap(float,float,float,float,float&,float&,bool);
 	bool Map(const std::string&,float,float,float,float,float&,float&,bool);
 }
 
@@ -36,6 +38,9 @@ namespace ScreenMap
 		struct CachedPick { bool valid{},hit{}; bool pipboy{};float fx{},fy{},cw{},ch{},x{},y{}; };
 		thread_local std::array<CachedPick,8> g_pickCache{};
 		thread_local std::size_t g_pickIndex=0;
+		enum class Route { undecided, mesh, native, projection, rejected };
+		thread_local Route g_route=Route::undecided;
+		thread_local bool g_gesture=false;
 
 		using TargetFn = void (*)(RE::NiAVObject*);
 		using PickFn = bool (*)(RE::NiCamera*, bool, float, float);
@@ -228,7 +233,9 @@ namespace ScreenMap
 		return false;
 	}
 
-void BeginFrame() {for(auto& c:g_pickCache)c.valid=false;g_pickIndex=0;}
+void BeginFrame() {for(auto& c:g_pickCache)c.valid=false;g_pickIndex=0;LegacyScreenMap::BeginFrame();}
+	void BeginGesture() {g_route=Route::undecided;g_gesture=true;BeginFrame();}
+	void EndGesture() {g_route=Route::undecided;g_gesture=false;BeginFrame();}
 
 	bool Map(const std::string& menu,float fx,float fy,float cw,float ch,float& x,float& y,bool log)
 	{
@@ -246,13 +253,30 @@ void BeginFrame() {for(auto& c:g_pickCache)c.valid=false;g_pickIndex=0;}
 			ok=std::isfinite(x)&&std::isfinite(y);
 			if(log) REX::INFO("pipboy flat viewport: ({},{}) -> ({},{})",fx,fy,x,y);
 		} else {
-			auto result=cfg.nativePicking?NativeMap(menu,fx,fy,cw,ch,x,y,log):Result::unavailable;
-			ok=result==Result::hit;
-			if(!ok && ((result==Result::miss && pip && cfg.pipboyProjectionOnMiss) ||
-				(result==Result::unavailable && cfg.legacyMapping && cfg.runtimeDatabaseMode!=2))) {
-				ok=LegacyScreenMap::Map(menu,fx,fy,cw,ch,x,y,log);
-				if(log) REX::INFO("screen projection fallback {}: {} at ({},{}) -> ({},{})",menu,ok,fx,fy,x,y);
+			const auto* player=RE::PlayerCharacter::GetSingleton();
+			const bool wrist=pip && player && !RE::PowerArmor::ActorInPowerArmor(*const_cast<RE::PlayerCharacter*>(player));
+			const auto route=pip&&g_gesture?g_route:Route::undecided;
+			auto choose=[&](Route r){if(pip&&g_gesture&&g_route==Route::undecided) g_route=r;};
+			bool handled=route==Route::rejected;
+			if(route==Route::mesh || (route==Route::undecided && wrist && cfg.pipboyMeshPicking && g_verifiedRuntime &&
+				(cfg.runtimeDatabaseMode!=2 || RuntimePicker::Enabled()))) {
+				auto* main=RE::Main::GetSingleton();
+				const int mesh=wrist&&main&&main->threadID==::GetCurrentThreadId()?LegacyScreenMap::MeshMap(fx,fy,cw,ch,x,y,log):0;
+				if(mesh || route==Route::mesh) {handled=true;ok=mesh==2;choose(mesh==2?Route::mesh:Route::rejected);}
 			}
+			if(!handled && route!=Route::projection) {
+				auto result=cfg.nativePicking?NativeMap(menu,fx,fy,cw,ch,x,y,log):Result::unavailable;
+				ok=result==Result::hit;
+				if(ok) {choose(Route::native);handled=true;}
+				else if(route==Route::native) handled=true;
+				else if(!((wrist && cfg.pipboyProjectionOnMiss && g_verifiedRuntime && cfg.runtimeDatabaseMode!=2) ||
+					(result==Result::unavailable && cfg.legacyMapping && cfg.runtimeDatabaseMode!=2))) handled=true;
+			}
+			if(!handled) {
+				ok=LegacyScreenMap::Map(menu,fx,fy,cw,ch,x,y,log);
+				choose(ok?Route::projection:Route::rejected);
+				if(log) REX::INFO("screen projection fallback {}: {} at ({},{}) -> ({},{})",menu,ok,fx,fy,x,y);
+			} else if(!ok) choose(Route::rejected);
 		}
 		g_pickCache[g_pickIndex++%g_pickCache.size()]={true,ok,pip,fx,fy,cw,ch,x,y};
 		return ok;

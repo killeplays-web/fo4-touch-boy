@@ -120,6 +120,7 @@ namespace Config
 		s.runtimeDatabasePatterns = Int(L"RuntimeDatabase", L"bResolvePatterns", 0) != 0;
 		s.nativePicking = Int(L"ScreenMapping", L"bUseNativePicking", 1) != 0;
 		s.legacyMapping = Int(L"ScreenMapping", L"bFallbackToLegacyMapping", 0) != 0;
+		s.pipboyMeshPicking = Int(L"Pipboy", L"bMeshPicking", 1) != 0;
 		s.pipboyProjectionOnMiss = Int(L"Pipboy", L"bProjectionOnMiss", 1) != 0;
 		s.pipboyFlatMapping = Int(L"Pipboy", L"bFlatViewport", 0) != 0;
 

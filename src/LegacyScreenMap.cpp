@@ -2,6 +2,18 @@
 
 #include "Config.h"
 #include "ScreenProjection.h"
+#include "MeshPicking.h"
+#include <RE/B/BSTriShape.h>
+#include <RE/B/BSShaderProperty.h>
+#include <RE/N/NiProperty.h>
+#include <RE/RTTI.h>
+#include <array>
+#include <vector>
+#include <cstddef>
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#define NOGDI
+#include <Windows.h>
 
 #include <RE/B/BSSceneGraph.h>
 #include <RE/B/BSGeometry.h>
@@ -304,8 +316,156 @@ namespace LegacyScreenMap
 			return true;
 		}
 
+        // The pinned CommonLibF4 definitions describe the renderer's static
+        // triangle buffers, including whether CPU data is still valid. Never
+        // map a GPU resource, follow an unbounded pointer or read an active
+        // streaming buffer. ReadProcessMemory safely fails on inaccessible pages.
+        bool CopyBytes(const void* src,void* dst,std::size_t n)
+        {
+            SIZE_T got=0;
+            return src && dst && n && ::ReadProcessMemory(::GetCurrentProcess(),src,dst,n,&got) && got==n;
+        }
+        struct BufferInfo {
+            void* data{};
+            std::uint32_t size{},maxSize{},offset{},requests{};
+            bool invalid{},pending{};
+            bool operator==(const BufferInfo&) const = default;
+        };
+        bool BufferState(const RE::BSGraphics::Buffer* b,BufferInfo& o)
+        {
+            // offsetof comes from the exact pinned headers, not magic addresses.
+            if(!b) return false;
+            const auto* p=reinterpret_cast<const std::uint8_t*>(b);
+            return CopyBytes(p+offsetof(RE::BSGraphics::Buffer,data),&o.data,sizeof(o.data)) &&
+                CopyBytes(p+offsetof(RE::BSGraphics::Buffer,dataSize),&o.size,sizeof(o.size)) &&
+                CopyBytes(p+offsetof(RE::BSGraphics::Buffer,maxDataSize),&o.maxSize,sizeof(o.maxSize)) &&
+                CopyBytes(p+offsetof(RE::BSGraphics::Buffer,dataOffset),&o.offset,sizeof(o.offset)) &&
+                CopyBytes(p+offsetof(RE::BSGraphics::Buffer,pendingRequests),&o.requests,sizeof(o.requests)) &&
+                CopyBytes(p+offsetof(RE::BSGraphics::Buffer,invalidCpuData),&o.invalid,sizeof(o.invalid)) &&
+                CopyBytes(p+offsetof(RE::BSGraphics::Buffer,pendingCopy),&o.pending,sizeof(o.pending)) &&
+                o.data && !o.invalid && !o.pending && !o.requests && !o.offset &&
+                o.size && o.size<=o.maxSize;
+        }
+        bool ShaderScreen(RE::BSGeometry* g)
+        {
+            for(auto& p:g->properties) {
+                if(!p) continue;
+                auto* shader=RE::fallout_cast<RE::BSShaderProperty*>(p.get());
+                if(shader && shader->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kPipboyScreen)) return true;
+            }
+            return false;
+        }
+        struct Selection { RE::BSTriShape* mesh{};int score=0;bool ambiguous=false;unsigned visited=0; };
+        void FindMesh(RE::NiAVObject* obj,Selection& s,unsigned depth=0)
+        {
+            if(!obj||depth>48||++s.visited>4096) return;
+            if(auto* g=obj->IsGeometry();g && !g->GetAppCulled()) {
+                // Dynamic/skinned shapes are not supported by this CPU path.
+                auto* tri=obj->IsTriShape();
+                if(!tri||!tri->GetRTTI()||std::string_view(tri->GetRTTI()->GetName())!="BSTriShape") return;
+                const std::string name=obj->GetName().c_str();
+                const bool flagged=ShaderScreen(g);
+                const int score=flagged?(name=="Screen:0"?4:3):name=="Screen:0"?2:IsScreenName(name)?1:0;
+                if(score>s.score) {s.mesh=tri;s.score=score;s.ambiguous=false;}
+                else if(score && score==s.score && s.mesh!=tri) s.ambiguous=true;
+            }
+            if(auto* node=obj->IsNode()) for(auto& child:node->children) FindMesh(child.get(),s,depth+1);
+        }
+        struct MeshSnapshot {
+            bool tried=false,available=false;
+            RE::NiAVObject* root{};
+            View view{};
+            std::vector<MeshPicking::Vertex> vertices;
+            std::vector<std::uint16_t> indices;
+        };
+        thread_local MeshSnapshot g_mesh;
+        bool Snapshot(RE::NiAVObject* root,bool log)
+        {
+            g_mesh.tried=true;g_mesh.available=false;g_mesh.root=root;
+            g_mesh.vertices.clear();g_mesh.indices.clear();
+            if(!root||!FirstPersonView(root,g_mesh.view,log)) return false;
+            const auto& view=g_mesh.view;
+            if(!std::isfinite(view.l)||!std::isfinite(view.r)||!std::isfinite(view.t)||!std::isfinite(view.b)||
+                view.r<=view.l||view.t<=view.b) return false;
+            Selection sel{};FindMesh(root,sel);
+            auto* tri=sel.mesh;
+            if(!tri||sel.ambiguous||sel.visited>4096) {
+                if(log) REX::INFO("mesh picker unavailable: screen selection absent or ambiguous");
+                return false;
+            }
+            auto fail=[&](const char* why){if(log) REX::INFO("mesh picker unavailable: '{}' {}",tri->GetName().c_str(),why);return false;};
+            if(tri->skinInstance||tri->vertexDesc.HasFlag(RE::BSGraphics::Vertex::VF_SKINNED) ||
+                !tri->numVertices||tri->numVertices>8192||!tri->numTriangles||tri->numTriangles>16384)
+                return fail("unsupported shape");
+            RE::BSGraphics::TriShape rd{};
+            const auto* renderer=tri->rendererData;
+            if(!CopyBytes(renderer,&rd,sizeof(rd))||rd.vertexDesc.desc!=tri->vertexDesc.desc)
+                return fail("renderer descriptor mismatch");
+            auto desc=rd.vertexDesc;
+            if(!desc.HasFlag(RE::BSGraphics::Vertex::VF_VERTEX)||!desc.HasFlag(RE::BSGraphics::Vertex::VF_UV))
+                return fail("no position/UV0");
+            const auto stride=desc.GetSize();
+            const auto uv=desc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_TEXCOORD0);
+            const auto count=tri->numVertices;
+            const auto indexCount=std::size_t(tri->numTriangles)*3;
+            const auto bytes=std::size_t(stride)*count;
+            const auto indexBytes=indexCount*sizeof(std::uint16_t);
+            BufferInfo vb{},ib{},vbAfter{},ibAfter{};
+            if(!stride||stride>64||!BufferState(rd.vertexBuffer,vb)||!BufferState(rd.indexBuffer,ib)||
+                vb.size<bytes||ib.size<indexBytes) return fail("CPU data unavailable or streaming");
+            std::vector<std::uint8_t> raw(bytes);
+            g_mesh.indices.resize(indexCount);
+            if(!CopyBytes(vb.data,raw.data(),bytes)||!CopyBytes(ib.data,g_mesh.indices.data(),indexBytes)||
+                !BufferState(rd.vertexBuffer,vbAfter)||!BufferState(rd.indexBuffer,ibAfter)||!(vb==vbAfter)||!(ib==ibAfter)||
+                renderer!=tri->rendererData||count!=tri->numVertices||indexCount!=std::size_t(tri->numTriangles)*3)
+                return fail("buffer changed during snapshot");
+            if(!MeshPicking::Decode(raw.data(),raw.size(),stride,uv,desc.HasFlag(RE::BSGraphics::Vertex::VF_FULLPREC),count,g_mesh.vertices))
+                return fail("unsupported vertex layout");
+            for(auto i:g_mesh.indices) if(i>=count) return fail("invalid index");
+            const auto& bound=tri->modelBound;
+            if(!std::isfinite(bound.fRadius)||bound.fRadius<=0) return fail("invalid bound");
+            const auto world=tri->world;
+            for(auto& v:g_mesh.vertices) {
+                RE::NiPoint3 local{v.p.x,v.p.y,v.p.z};
+                // An independent consistency check catches wrong position formats.
+                if((local-bound.center).SqrLength()>std::pow(bound.fRadius*1.10f+.05f,2.f))
+                    return fail("decoded vertex outside model bound");
+                const auto p=ToWorld(world,local);
+                v.p={p.x,p.y,p.z};
+                if(!MeshPicking::Finite(v.p)) return fail("nonfinite world vertex");
+            }
+            g_mesh.available=true;
+            if(log) REX::INFO("mesh picker: '{}' score={} vertices={} triangles={} stride={} uvOffset={} fullPrecision={} fov={}",
+                tri->GetName().c_str(),sel.score,count,tri->numTriangles,stride,uv,desc.HasFlag(RE::BSGraphics::Vertex::VF_FULLPREC),FirstPersonFOV());
+            return true;
+        }
+    }
 
-	}
+    void BeginFrame() { g_mesh.tried=false;g_mesh.available=false;g_mesh.root=nullptr; }
+    // 0 unavailable, 1 genuine mesh miss, 2 hit. A genuine miss must not
+    // turn into an approximate rectangle hit.
+    int MeshMap(float fx,float fy,float cw,float ch,float& x,float& y,bool log)
+    {
+        auto* player=RE::PlayerCharacter::GetSingleton();
+        auto* root=player?player->Get3D(true):nullptr;
+        if(!g_mesh.tried||root!=g_mesh.root) Snapshot(root,log);
+        if(!g_mesh.available) return 0;
+        const auto& v=g_mesh.view;
+        const float a=v.l+(v.r-v.l)*fx/cw;
+        const float b=v.t-(v.t-v.b)*fy/ch;
+        const auto direction=v.dir+v.right*a+v.up*b;
+        MeshPicking::Vec eye{v.eye.x,v.eye.y,v.eye.z},dir{direction.x,direction.y,direction.z};
+        MeshPicking::Hit hit{};
+        bool found=false;
+        for(std::size_t i=0;i<g_mesh.indices.size();i+=3)
+            if(MeshPicking::Triangle(eye,dir,g_mesh.vertices[g_mesh.indices[i]],g_mesh.vertices[g_mesh.indices[i+1]],
+                g_mesh.vertices[g_mesh.indices[i+2]],hit)) found=true;
+        if(!found) {if(log) REX::INFO("mesh picker miss at ({},{})",fx,fy);return 1;}
+        const auto& tune=Config::Get().pipboy;
+        x=hit.u*tune.menuW;y=hit.v*tune.menuH;
+        if(log) REX::INFO("mesh picker hit at ({},{}) UV ({:.5f},{:.5f}) -> ({:.1f},{:.1f})",fx,fy,hit.u,hit.v,x,y);
+        return 2;
+    }
 
 	bool Map(const std::string& a_menu, float a_fingerX, float a_fingerY, float a_clientW, float a_clientH, float& a_menuX,
 		float& a_menuY, bool a_log)

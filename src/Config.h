@@ -68,6 +68,7 @@ namespace Config
 		bool                  runtimeDatabasePatterns{ false }; // opt-in pattern scan
 		bool                  nativePicking{ true };
 		bool                  legacyMapping{ false };
+		bool                  pipboyMeshPicking{ true };
 		bool                  pipboyProjectionOnMiss{ true };
 		bool                  pipboyFlatMapping{ false };
 		bool                  logInput{ true };       // verbose input diagnostics (first builds)

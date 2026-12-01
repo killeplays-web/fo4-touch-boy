@@ -41,7 +41,7 @@ package
 		private var pendingScroll:Number=0;
 		private var flingUntil:int=0;
 		private var flingRemaining:Number=0;
-		private var tradeAtDown:Boolean=false;
+		private var tradeAtDown:Object=null;
 		private var headerButton:Object;
 		private var verbose:Boolean = true;
 
@@ -328,14 +328,47 @@ package
 			return gap.width>=40 && gap.height>=40?gap:null;
 		}
 
-		// Native barter X/Accept Trade callback, not the per-item A/Accept callback.
-		private function tradePreviewHit(p:Point):Boolean
+		// Identify Bethesda's actual trade-price widget, including a nested
+		// BarterMenu behind a modded SWF wrapper. Never use a guessed preview area.
+		private function tradeOwner(c:DisplayObjectContainer,depth:int=0):Object
+		{
+			if(!c || depth>MAX_DEPTH || !c.visible || c.alpha<=0 || c==this) return null;
+			var o:Object=c;
+			if("CapsTransferInfo_mc" in o && "onAcceptTrade" in o && o.onAcceptTrade is Function &&
+				("isValidTrade" in o || "bIsValidTrade" in o)) return o;
+			for(var i:int=0;i<c.numChildren;++i) {
+				var child:DisplayObjectContainer=c.getChildAt(i) as DisplayObjectContainer;
+				if(child) {
+					var match:Object=tradeOwner(child,depth+1);
+					if(match) return match;
+				}
+			}
+			return null;
+		}
+		private function tradeCounterHit(p:Point):Object
 		{
 			var root:Object=menuRoot();
-			if(!root || !("onAcceptTrade" in root) || !(root.onAcceptTrade is Function) ||
-				!("isValidTrade" in root) || !root.isValidTrade) return false;
-			var r:Rectangle=previewRegion(null,root);
-			return r && r.contains(p.x,p.y);
+			var owner:Object=tradeOwner(root as DisplayObjectContainer);
+			if(!owner) return null;
+			var box:DisplayObject=childNamed(owner,"CapsTransferInfo_mc");
+			if(!box || !box.stage) return null;
+			for(var n:DisplayObject=box;n;n=n.parent) if(!n.visible || n.alpha<=0) return null;
+			var r:Rectangle=null;
+			for each(var name:String in ["TransferCaps_tf","TransferCapsIcon_mc","TotalCost_tf"]) {
+				var d:DisplayObject=childNamed(box,name);
+				if(!d || !d.visible || d.alpha<=0) continue;
+				var bounds:Rectangle=d.getBounds(stage);
+				if(bounds.width<=0 || bounds.height<=0) continue;
+				r=r?r.union(bounds):bounds;
+			}
+			if(!r) return null;
+			r.inflate(8,6);
+			return r.contains(p.x,p.y)?{owner:owner,box:box,bounds:r}:null;
+		}
+		private function validTrade(owner:Object):Boolean
+		{
+			if(!owner || ("MessageBoxIsActive" in owner && owner.MessageBoxIsActive)) return false;
+			return "isValidTrade" in owner?Boolean(owner.isValidTrade):Boolean(owner.bIsValidTrade);
 		}
 
 		// Bethesda ContainerMenu/BarterMenu header arrows use a dedicated
@@ -490,6 +523,15 @@ package
 		{
 			try {
 				var p:Point=toStage(a_x,a_y,a_clientW,a_clientH);
+				if(tradeAtDown) {
+					var counter:Object=tradeCounterHit(p);
+					var started:Object=tradeAtDown;tradeAtDown=null;
+					if(counter && counter.box==started.box && counter.owner==started.owner && validTrade(counter.owner)) {
+						log("trade: price counter tap -> native accept trade");
+						counter.owner.onAcceptTrade();
+					} else log("trade: counter tap rejected (moved, hidden or invalid)");
+					return 3;
+				}
 				var prompt:Object=promptAt(host as DisplayObjectContainer,p);
 				if(!prompt) return 0;
 				return invokePrompt(prompt,p);
@@ -650,7 +692,7 @@ package
 					case "begin":
 						var wasFlinging:Boolean = velocity != 0;
 						clearPromptCapture();
-						velocity = 0;pendingScroll=0;flingRemaining=0;tradeAtDown=false;headerButton=null;
+						velocity = 0;pendingScroll=0;flingRemaining=0;tradeAtDown=null;headerButton=null;
 						target=null;targetObj=null;targetKind=0;
 						swallowClick = wasFlinging;  // a touch that stops momentum is not a click
 						quantityGesture=activeQuantity();
@@ -668,8 +710,8 @@ package
 						if(capturePrompt(p)) return true;
 						headerButton=hitHeader(menuRoot(),p);
 						if(headerButton) return true;
-						tradeAtDown=tradePreviewHit(p);
-						if(tradeAtDown) return true;
+						tradeAtDown=tradeCounterHit(p);
+						if(tradeAtDown) {log("trade: captured counter "+tradeAtDown.bounds);return true;}
 						pick(p);
 						log("begin at stage (" + int(p.x) + ", " + int(p.y) + "), mouse (" + int(stage.mouseX) + ", "
 							+ int(stage.mouseY) + "), " + candidates + " scrollable(s), target " + describe());
@@ -678,7 +720,7 @@ package
 						clearMap();
 						clearPromptCapture();
 						headerKind=0;quantityDrag=null;quantityGesture=null;quantitySliderCaptured=false;
-						velocity = 0;pendingScroll=0;flingRemaining=0;tradeAtDown=false;headerButton=null;
+						velocity = 0;pendingScroll=0;flingRemaining=0;tradeAtDown=null;headerButton=null;
 						accum = 0;
 						target = null;
 						targetObj = null;
@@ -769,13 +811,6 @@ package
 					hit = entryAt(DisplayObjectContainer(root), p, 0);
 				}
 				if (!hit) {
-					if(tradeAtDown && tradePreviewHit(p)) {
-						tradeAtDown=false;
-						log("trade: preview tap -> native accept trade");
-						root.onAcceptTrade();
-						return 3;
-					}
-					tradeAtDown=false;
 					log("tap at stage (" + int(p.x) + ", " + int(p.y) + "): no list entry");
 					return 0;
 				}

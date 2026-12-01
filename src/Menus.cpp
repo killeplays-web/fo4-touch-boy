@@ -659,6 +659,7 @@ namespace Menus
 					g_gestures = Gestures::Recognizer(Config::Get().gestures);
 				}
 				g_gestureMenu = top.menu ? top.name : std::string{};
+				ScreenMap::EndGesture();
 				g_mapCapture=false;g_mapContacts.clear();g_mapCanceled=false;g_screenGestureValid=false;
 				ResetInventory(true);
 				Pad::ClearPrompt();
@@ -675,6 +676,7 @@ namespace Menus
 					continue;  // real mouse / trackpad: the game handles it as always
 				}
 				if(top.name=="LoadingMenu") continue;
+				if(top.name=="PipboyMenu" && ControllerStyle() && e.primary && e.type==TouchInput::Type::kDown && !g_mapCapture) ScreenMap::BeginGesture();
 				if (top.menu && top.name == "LockpickingMenu" && Config::Get().lockpickTouch && Config::Get().enabled) {
 					if(e.type==TouchInput::Type::kCancel) {g_lockFingers.clear();g_turning=false;continue;}
 					LockpickFinger(top.menu, e);  // every finger, each on its own
@@ -706,7 +708,7 @@ namespace Menus
 						if(g_mapCanceled) Bridge::Send(top.menu,"cancel",0,0,0,0,0,0,0,0);
 						if(e.type==TouchInput::Type::kUp) g_mapContacts.erase(e.id);
 						if(e.type==TouchInput::Type::kCancel) g_mapContacts.clear();
-						if(g_mapContacts.empty()) {g_mapCapture=false;g_mapCanceled=false;}
+						if(g_mapContacts.empty()) {g_mapCapture=false;g_mapCanceled=false;ScreenMap::EndGesture();}
 						continue;
 					}
 					if(mapped && e.primary && e.type==TouchInput::Type::kDown &&
@@ -718,6 +720,7 @@ namespace Menus
 					}
 				}
 				if (e.type == TouchInput::Type::kCancel) {
+					ScreenMap::EndGesture();
 					Pad::ClearPrompt();
 					g_lockFingers.clear();g_turning=false;
 					g_gestures = Gestures::Recognizer(Config::Get().gestures);
@@ -763,9 +766,11 @@ namespace Menus
 				if(e.type==TouchInput::Type::kUp && TouchInput::NowMs()-e.ms>100)
 					for(auto& a:actions) if(a.kind==Gestures::Kind::End) a.vx=a.vy=0;
 				Dispatch(top, actions);
+				if(e.type==TouchInput::Type::kUp) ScreenMap::EndGesture();
 				const auto current=TopTouchMenu();
 				if(current.menu!=top.menu) {
 					g_gestures=Gestures::Recognizer(Config::Get().gestures);
+					ScreenMap::EndGesture();
 					g_mapCapture=false;g_mapContacts.clear();g_mapCanceled=false;g_screenGestureValid=false;Pad::ClearPrompt();
 					return;
 				}
