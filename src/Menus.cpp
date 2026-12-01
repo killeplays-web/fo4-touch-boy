@@ -244,7 +244,6 @@ namespace Menus
 			}
 			it->second={nx,ny};return true;
 		}
-		float g_beginX = 0, g_beginY = 0;  // where the current gesture started (client pixels)
 
 		bool ControllerStyle()
 		{
@@ -293,21 +292,12 @@ namespace Menus
 			}
 			const bool log = Config::Get().logInput && g_overrideLogs < 60;
 			std::int32_t x, y;
-			if (ScreenMap::Is3DMenu(a_menu)) {
-				// Pip-Boy and terminals are drawn on a 3D screen; their cursor works in menu coordinates
-				// (e.g. Pip-Boy centre 437,350 of 876x700).
-				float mx, my;
-				if (!ScreenMap::Map(a_menu, fx, fy, size.w, size.h, mx, my, log)) {
-					return;  // finger is not on the screen: leave the cursor where it is
-				}
-				x = static_cast<std::int32_t>(std::lround(mx));
-				y = static_cast<std::int32_t>(std::lround(my));
-			} else {
-				const auto spanX = static_cast<float>(a_cursor->maxCursorX - a_cursor->minCursorX);
-				const auto spanY = static_cast<float>(a_cursor->maxCursorY - a_cursor->minCursorY);
-				x = a_cursor->minCursorX + static_cast<std::int32_t>(fx / size.w * spanX);
-				y = a_cursor->minCursorY + static_cast<std::int32_t>(fy / size.h * spanY);
-			}
+			// MenuCursor is in physical screen pixels. The native menu converts it
+			// to screen UV itself; pre-mapping here used to apply the transform twice.
+			const auto spanX=static_cast<float>(a_cursor->maxCursorX-a_cursor->minCursorX);
+			const auto spanY=static_cast<float>(a_cursor->maxCursorY-a_cursor->minCursorY);
+			x=a_cursor->minCursorX+static_cast<std::int32_t>(fx/size.w*spanX);
+			y=a_cursor->minCursorY+static_cast<std::int32_t>(fy/size.h*spanY);
 			if (log) {
 				++g_overrideLogs;
 				REX::INFO("cursor: finger ({}, {}) of {}x{} -> cursor ({}, {}) in {} [was ({}, {}), range x {}..{} y {}..{}]",
@@ -568,38 +558,20 @@ namespace Menus
 			}
 		}
 
-		// Horizontal swipe: tabs. Pip-Boy: on the top strip LB/RB (pages), elsewhere left/right (sub-tabs).
-		// Other menus: left/right (e.g. barter's two sides). Finger moving left = next.
-		void ControllerSwipe(const Top& a_top, float a_dx, float a_dy)
-		{
-			const auto size = TouchInput::GetClientSize();
-			if (std::abs(a_dx) < Config::Get().swipeMinFrac * size.w || std::abs(a_dx) < 2.0f * std::abs(a_dy)) {
-				return;  // not a horizontal swipe (vertical drags scroll)
-			}
-			const bool next = a_dx < 0;
-			if (a_top.name == "PipboyMenu" && g_beginY < 0.18f * size.h) {
-				Pad::Press(next ? Pad::kRB : Pad::kLB, next ? "swipe: next Pip-Boy page" : "swipe: previous Pip-Boy page");
-			} else {
-				Pad::Press(next ? Pad::kDpadRight : Pad::kDpadLeft, next ? "swipe: next tab" : "swipe: previous tab");
-			}
-		}
-
 		void Dispatch(const Top& a_top, const std::vector<Gestures::Action>& a_actions)
 		{
 			static const char* kNames[] = { "begin", "dragStart", "drag", "end", "tap", "longPress" };
 			const auto size = TouchInput::GetClientSize();
 			for (const auto& a : a_actions) {
 				const auto* kind = kNames[static_cast<int>(a.kind)];
-				if (a.kind == Gestures::Kind::Begin && a_top.name == "PipboyMenu") {
-					Probe::OnPipboyTap(a.x, a.y, size.w, size.h);
-				}
 				bool ok = false;
 				float mx, my, px, py;
 				if (a.kind == Gestures::Kind::Begin) { g_screenGestureValid = true; }
 				const bool on3D = ScreenMap::Is3DMenu(a_top.name);
 				if (on3D && g_screenGestureValid &&
 					ScreenMap::Map(a_top.name, a.x, a.y, size.w, size.h, mx, my, false) &&
-					ScreenMap::Map(a_top.name, a.x - a.dx, a.y - a.dy, size.w, size.h, px, py, false) &&
+					((a.dx==0 && a.dy==0) ? (px=mx,py=my,true) :
+					 ScreenMap::Map(a_top.name, a.x - a.dx, a.y - a.dy, size.w, size.h, px, py, false)) &&
 					Bridge::ToStage(a_top.menu, TuneFor(a_top.name).menuW, TuneFor(a_top.name).menuH, mx, my) &&
 					Bridge::ToStage(a_top.menu, TuneFor(a_top.name).menuW, TuneFor(a_top.name).menuH, px, py)) {
 					// 3D screen: the bridge gets stage coordinates (size 0x0: nothing left to convert)
@@ -623,10 +595,6 @@ namespace Menus
 				if (Config::Get().logInput && a.kind != Gestures::Kind::Drag) {
 					REX::INFO("gesture: {} in {} at ({}, {}) v=({}, {}){}", kind, a_top.name, a.x, a.y, a.vx, a.vy,
 						ok ? "" : " [no bridge in this menu]");
-				}
-				if (a.kind == Gestures::Kind::Begin) {
-					g_beginX = a.x;
-					g_beginY = a.y;
 				}
 				if (ControllerStyle() && a_top.name != "LockpickingMenu") {
 					if (a.kind == Gestures::Kind::Tap) {
@@ -694,7 +662,8 @@ namespace Menus
 					continue;
 				}
 				// Give the map viewport first refusal on every contact, including secondary fingers.
-				if(top.menu && top.name=="PipboyMenu" && ControllerStyle()) {
+				if(top.menu && top.name=="PipboyMenu" && ControllerStyle() &&
+					(g_mapCapture || (e.primary && e.type==TouchInput::Type::kDown))) {
 					const auto size=TouchInput::GetClientSize();
 					float x=0,y=0;
 					const auto& tune=TuneFor(top.name);
@@ -758,6 +727,12 @@ namespace Menus
 					break;
 				}
 				Dispatch(top, actions);
+				const auto current=TopTouchMenu();
+				if(current.menu!=top.menu) {
+					g_gestures=Gestures::Recognizer(Config::Get().gestures);
+					g_mapCapture=false;Pad::ClearPrompt();
+					return;
+				}
 			}
 			if (top.menu) {
 				Dispatch(top, g_gestures.OnTick(now));

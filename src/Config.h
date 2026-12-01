@@ -33,7 +33,6 @@ namespace Config
 		bool                  enabled{ true };
 		InputStyle            inputStyle{ InputStyle::kController };
 		bool                  tapSelectsFirst{ true };  // controller style: first tap selects, tap again activates
-		float                 swipeMinFrac{ 0.12f };    // horizontal swipe: fraction of screen width
 		bool                  lockFollowsFinger{ true }; // the lock's angle follows a rotating finger (not just on/off)
 		float                 lockOpenAngle{ 90.0f };    // lock angle when fully turned (open)
 		CursorMode            cursorMode{ CursorMode::kOverride };
@@ -64,7 +63,9 @@ namespace Config
 		bool                  loadingModelTouch{ true };
 		bool                  examineModelTouch{ true };
 		bool                  inventoryModelTouch{ false }; // experimental, explicit opt-in
-		bool                  screenDiagnostics{ false };
+		bool                  screenDiagnostics{ false }; // legacy diagnostic only
+		bool                  nativePicking{ true };
+		bool                  legacyMapping{ false };
 		bool                  logInput{ true };       // verbose input diagnostics (first builds)
 		std::set<std::string> menus;                  // menus that take touch
 	};

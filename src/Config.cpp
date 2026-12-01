@@ -79,7 +79,6 @@ namespace Config
 		s.enabled = Int(L"General", L"bEnabled", 1) != 0;
 		s.inputStyle = static_cast<InputStyle>(std::clamp(Int(L"General", L"iInputStyle", 1), 0, 1));
 		s.tapSelectsFirst = Int(L"General", L"bTapSelectsFirst", 1) != 0;
-		s.swipeMinFrac = Float(L"Touch", L"fSwipeMinFraction", s.swipeMinFrac);
 		s.lockFollowsFinger = Int(L"Lockpick", L"bLockFollowsFinger", 1) != 0;
 		s.lockOpenAngle = Float(L"Lockpick", L"fLockOpenAngle", s.lockOpenAngle);
 		s.cursorMode = static_cast<CursorMode>(std::clamp(Int(L"General", L"iCursorMode", 2), 0, 2));
@@ -117,6 +116,8 @@ namespace Config
 		s.examineModelTouch = Int(L"ModelPreview", L"bExamineTouch", 1) != 0;
 		s.inventoryModelTouch = Int(L"ModelPreview", L"bInventoryTouch", 0) != 0;
 		s.screenDiagnostics = Int(L"Debug", L"bScreenDiagnostics", 0) != 0;
+		s.nativePicking = Int(L"ScreenMapping", L"bUseNativePicking", 1) != 0;
+		s.legacyMapping = Int(L"ScreenMapping", L"bFallbackToLegacyMapping", 0) != 0;
 
 		std::stringstream list(String("General", "sMenus", kDefaultMenus));
 		for (std::string item; std::getline(list, item, ',');) {

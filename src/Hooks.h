@@ -65,11 +65,6 @@ namespace ScreenMap
 		float& a_menuX, float& a_menuY, bool a_log);
 }
 
-namespace Probe
-{
-	void OnPipboyTap(float a_fingerX, float a_fingerY, float a_clientW, float a_clientH);  // diagnostics
-}
-
 namespace InputBlock
 {
 	using Receiver_t = void (*)(RE::BSInputEventReceiver*, const RE::InputEvent*);
