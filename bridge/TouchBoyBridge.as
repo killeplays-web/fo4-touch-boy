@@ -4,7 +4,6 @@ package
 	import flash.display.DisplayObjectContainer;
 	import flash.display.MovieClip;
 	import flash.display.Sprite;
-	import flash.text.TextFormat;
 	import flash.events.Event;
 	import flash.events.MouseEvent;
 	import flash.geom.Point;
@@ -72,6 +71,7 @@ package
 		private var probe:Sprite;
 		private var probeUntil:int=0;
 		private var quantityGesture:Object;
+		private var quantitySliderCaptured:Boolean=false;
 		private var lastQuantity:Object;
 		private var quantityPreview:Rectangle;
 
@@ -578,11 +578,12 @@ package
 						quantityGesture=activeQuantity();
 						noteQuantity(quantityGesture);
 						quantityDrag=null;
+						quantitySliderCaptured=false;
 						headerKind=quantityGesture?0:headerHit(p,false);
 						headerStart=p.clone();
 						if(quantityGesture) {
 							swallowClick=false;
-							if(quantityAt(quantityGesture,p)) quantityDrag=quantityGesture;
+							if(quantityAt(quantityGesture,p)) {quantityDrag=quantityGesture;quantitySliderCaptured=true;}
 							return true;
 						}
 						if(headerKind) return true;
@@ -594,7 +595,7 @@ package
 					case "cancel":
 						clearMap();
 						clearPromptCapture();
-						headerKind=0;quantityDrag=null;quantityGesture=null;
+						headerKind=0;quantityDrag=null;quantityGesture=null;quantitySliderCaptured=false;
 						velocity = 0;
 						accum = 0;
 						target = null;
@@ -658,7 +659,7 @@ package
 				noteQuantity(quantity);
 				if(quantity) {
 					// A touch beginning before this modal opened cannot commit it.
-					if(quantityGesture==quantity) quantityTap(quantity,p);
+					if(quantityGesture==quantity && !quantitySliderCaptured) quantityTap(quantity,p);
 					quantityGesture=null;
 					return 3;
 				}
@@ -703,7 +704,9 @@ package
 						if("QuantityMenu_mc" in transfer && "ContainerList_mc" in transfer &&
 							"onAccept" in transfer && transfer.onAccept is Function && stage.focus==list) {
 							transfer.onAccept();
-							noteQuantity(activeQuantity());
+							var opened:Object=activeQuantity();
+							noteQuantity(opened);
+							if(!opened) log("transfer accept: no quantity dialog detected; focus="+(stage.focus?stage.focus.name+" "+getQualifiedClassName(stage.focus):"none"));
 							return 3;
 						}
 					}
