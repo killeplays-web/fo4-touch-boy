@@ -63,6 +63,7 @@ package
 		private var navAxis:int=0;
 		private var navDX:Number=0,navDY:Number=0;
 		private var navStartMs:int=0;
+		private var navCommitted:Boolean=false;
 		private var bookStart:Object;
 		private var bookOutside:Boolean=false;
 		private var newAtDown:Object;
@@ -74,9 +75,9 @@ package
 		private var mapPinchBefore:Point;
 		private var mapPinchAfter:Point;
 		private var mapPinchDelta:Number=0;
-		private var mapZoomSoundPlayed:Boolean=false;
+		private var mapZoomChanged:Boolean=false;
 		private var mapSoundGuardFailed:Boolean=false;
-		private var mapLastZoomSound:int=-10000;
+		
 		private var mapLastNativeZoom:int=-10000;
 		private var mapMoved:Boolean=false;
 		private var mapStart:int=0;
@@ -136,6 +137,13 @@ package
 				stage.removeEventListener(MouseEvent.CLICK, guardClick, true);
 				stage.removeEventListener("BSScrollingList::itemPress", guardClick, true);
 			}
+			removeEventListener(Event.REMOVED_FROM_STAGE,dispose);
+			clearMap();clearPromptCapture();
+			velocity=pendingScroll=0;target=null;targetObj=null;quantityDrag=null;quantityGesture=null;
+			lastQuantity=null;quantityPreview=null;headerButton=null;headerStart=null;tradeAtDown=null;
+			navStart=null;navPage=null;bookStart=null;newAtDown=null;
+			if(probe && probe.parent==this) removeChild(probe);
+			probe=null;host=null;helper=null;
 		}
 
 		private function log(a_text:String):void
@@ -187,6 +195,31 @@ package
 			return r.width>0 && r.height>0?r:null;
 		}
 
+		private function isNewLabel(o:TextField):Boolean
+		{
+			return o && o.text.replace(/^\s+|\s+$/g,"").toUpperCase().replace(/^\$/,"")=="NEW";
+		}
+		private function collectNewHeader(c:DisplayObjectContainer,out:Array,depth:int=0):void
+		{
+			if(!c || !c.visible || c.alpha<=0 || depth>8) return;
+			for(var j:int=0;j<c.numChildren;++j) {
+				var d:DisplayObject=c.getChildAt(j),tf:TextField=d as TextField;
+				if(tf && isNewLabel(tf)) {
+					var r:Rectangle=headerLabelBounds(tf),found:Boolean=false;
+					for each(var e:Object in out) if(e.field==tf) {found=true;break;}
+					if(r && !found) out.push({kind:2,index:-1,field:tf,bounds:r,isNew:true});
+				} else if(d is DisplayObjectContainer) collectNewHeader(d as DisplayObjectContainer,out,depth+1);
+			}
+		}
+		private function nativeNewIndex(root:Object):int
+		{
+			var page:Object=currentPipboyPage();
+			if(page && "TabNames" in page && page.TabNames)
+				for(var j:int=0;j<page.TabNames.length;++j)
+					if(String(page.TabNames[j]).replace(/^\s+|\s+$/g,"").toUpperCase().replace(/^\$/,"")=="NEW") return j;
+			return -1;
+		}
+
 		private function headerHit(p:Point,activate:Boolean):int
 		{
 			var root:Object=menuRoot();
@@ -209,9 +242,11 @@ package
 					var holder:Object=DisplayObjectContainer(hdr.TabHeader_mc.AlphaHolder).getChildByName(names[i]);
 					o=holder && "textField_tf" in holder?holder.textField_tf as TextField:null;
 					r=headerLabelBounds(o);
-					if(r) sub.push({kind:2,index:i,field:o,bounds:r});
+					if(r) sub.push({kind:2,index:i,field:o,bounds:r,isNew:pipboyTabsCompatibility && isNewLabel(o) && "DataObj" in root && root.DataObj && int(root.DataObj.CurrentPage)==1});
 				}
 			}
+			if(pipboyTabsCompatibility && "DataObj" in root && root.DataObj && int(root.DataObj.CurrentPage)==1)
+				collectNewHeader(hdr as DisplayObjectContainer,sub);
 			var best:Object=null,bestScore:Number=Number.POSITIVE_INFINITY;
 			for each(var c:Object in main.concat(sub)) {
 				r=c.bounds;
@@ -243,7 +278,8 @@ package
 						if(!pipboyTabsCompatibility) root.TryToSetPage(best.index);
 						else if(!dispatchHeaderTab(hdr,best.index,true) && o.hasEventListener(MouseEvent.CLICK)) o.dispatchEvent(new MouseEvent(MouseEvent.CLICK,true,true));
 					} else if("DataObj" in root && root.DataObj) {
-						var index:int=int(root.DataObj.CurrentTab)+int(best.index)-2;
+						var index:int=best.isNew?nativeNewIndex(root):int(root.DataObj.CurrentTab)+int(best.index)-2;
+						if(best.isNew) log("NEW: padded header hit, native index "+index);
 						if(pipboyTabsCompatibility) {
 							if(!(index>=-1 && dispatchHeaderTab(hdr,index)) && o.hasEventListener(MouseEvent.CLICK)) o.dispatchEvent(new MouseEvent(MouseEvent.CLICK,true,true));
 						} else if(index>=0) root.TryToSetTab(index);
@@ -283,7 +319,7 @@ package
 			// pre-clamp against the native tab array in compatibility mode.
 			if(pipboyTabsCompatibility) {
 				var glyph:String=main?(direction>0?"N":"I"):(direction>0?"U":"T");
-				if(helper && "PressPrompt" in helper && helper.PressPrompt(glyph)) {
+				if(helper && "PressPrompt" in helper && helper.PressPrompt(glyph,true)) {
 					log("PipboyTabs compatibility: native "+(main?"trigger":"D-pad")+" "+direction);
 					return true;
 				}
@@ -815,7 +851,7 @@ package
 		private function resetMapPinch():void
 		{
 			mapPinchBefore=null;mapPinchAfter=null;mapPinchDelta=0;
-			mapZoomSoundPlayed=false;mapSoundGuardFailed=false;
+			mapZoomChanged=false;mapSoundGuardFailed=false;
 		}
 
 		// Preserve the actual engine zoom method (bounds, marker refresh,
@@ -831,11 +867,8 @@ package
 					original=code?code["PlaySound"] as Function:null;
 					if(original) {
 						proxy=function(...args):* {
-							if(active && args.length && String(args[0])=="UIPipBoyMapZoom") {
-								if(mapZoomSoundPlayed || getTimer()-mapLastZoomSound<250) return undefined;
-								mapZoomSoundPlayed=true;mapLastZoomSound=getTimer();
-							}
-							return original.apply(null,args);
+							if(active && args.length && String(args[0])=="UIPipBoyMapZoom") return undefined;
+							return original.apply(code,args);
 						};
 						code["PlaySound"]=proxy;
 						installed=code["PlaySound"]===proxy;
@@ -852,7 +885,10 @@ package
 				// native behavior in that case, but coalesce calls to <=5/s.
 				if(installed || now-mapLastNativeZoom>=220) {
 					mapLastNativeZoom=now;
+					var before:Number=Number(mapTarget.mapScale);
 					mapTarget.ZoomMap(amount);
+					var after:Number=Number(mapTarget.mapScale);
+					if(installed && isFinite(before) && isFinite(after) && Math.abs(after-before)>0.00001) mapZoomChanged=true;
 					applied=true;
 				}
 			} finally {
@@ -949,10 +985,20 @@ package
 				}
 			}
 			if(kind=="contactUp") {
-				if(mapCount==2 && mapPeak==2) flushMapPinch();
-				resetMapPinch();
+				if(mapCount==2 && mapPeak==2) {
+					if(!mapBlocked && mapMoved) queueMapPinch(before,after,dist,mapDistance());
+					flushMapPinch();
+				}
+				// Retain the sound flag until the last finger lifts.
+				mapPinchBefore=null;mapPinchAfter=null;mapPinchDelta=0;
 				delete mapPoints[id];--mapCount;
 				if(!mapCount) {
+					if(mapPeak==2 && mapZoomChanged && !mapBlocked && mapTarget && !mapTarget.disableInput) {
+						try {
+							var soundObj:Object=mapTarget.codeObj;
+							if(soundObj && soundObj.PlaySound is Function) {soundObj.PlaySound("UIPipBoyMapZoom");log("map: pinch release sound");}
+						} catch(soundError:Error) {log("map: release sound unavailable");}
+					}
 					if(mapPeak==1 && !mapMoved && !mapBlocked && getTimer()-mapStart<=350 && helper && helper.MoveMouse(p.x,p.y)) {
 						// A plain map tap may select/activate a discovered location, but never
 						// place a custom marker. The explicit three-finger gesture owns placement.
@@ -1007,7 +1053,7 @@ package
 						quantitySliderCaptured=false;
 						headerKind=quantityGesture?0:headerHit(p,false);
 						headerStart=p.clone();
-						navStart=null;navPage=null;navAxis=0;navDX=navDY=0;navStartMs=getTimer();
+						navStart=null;navPage=null;navAxis=0;navDX=navDY=0;navStartMs=getTimer();navCommitted=false;
 						bookStart=null;bookOutside=false;newAtDown=null;
 						if(quantityGesture) {
 							swallowClick=false;
@@ -1015,7 +1061,7 @@ package
 							return true;
 						}
 						// Explicit controls win before a general navigation gesture.
-						newAtDown=(pipboyTabsCompatibility && headerKind==2)?null:newTabAt(p);
+						newAtDown=(pipboyTabsCompatibility && headerKind!=0)?null:newTabAt(p);
 						if(newAtDown) return true;
 						if(capturePrompt(p)) return true;
 						bookStart=bookRoot();
@@ -1038,7 +1084,7 @@ package
 						clearMap();
 						clearPromptCapture();
 						headerKind=0;quantityDrag=null;quantityGesture=null;quantitySliderCaptured=false;
-						navStart=null;navPage=null;navAxis=0;navDX=navDY=0;bookStart=null;bookOutside=false;newAtDown=null;
+						navStart=null;navPage=null;navAxis=0;navDX=navDY=0;navCommitted=false;bookStart=null;bookOutside=false;newAtDown=null;
 						velocity = 0;pendingScroll=0;flingRemaining=0;tradeAtDown=null;headerButton=null;
 						accum = 0;
 						target = null;
@@ -1058,6 +1104,7 @@ package
 							}
 							break;
 						}
+						if(navCommitted) break;
 						if(navStart) {
 							// Lock one axis per gesture. Buffer the initial vertical delta
 							// until intent is clear, so a horizontal swipe cannot scroll a list.
@@ -1072,11 +1119,19 @@ package
 									}
 								}
 							} else if(navAxis==2 && target && !headerKind && !bookStart) pendingScroll+=-a_dy/scale;
+							// Commit an unambiguous Pip-Boy swipe as soon as it crosses
+							// the threshold; one navigation per contact. Books stay release-driven.
+							if(!bookStart && navPage && currentPipboyPage()==navPage && navAxis==1 &&
+								Math.abs(navDX)>=Math.max(44,stage.stageWidth*.055) && Math.abs(navDX)>=1.6*Math.abs(navDY)) {
+								navCommitted=changeTab(navDX<0?1:-1,false);
+								if(navCommitted) {velocity=0;pendingScroll=0;swallowClick=true;log("navigation: committed during drag");}
+							}
 							break;
 						}
 						if(!headerKind && target) pendingScroll += -a_dy / scale;
 						break;
 					case "end":
+						if(navCommitted) {pendingScroll=0;velocity=0;break;}
 						if(promptCapture) {clearPromptCapture();break;}
 						if(quantityDrag) { quantityAt(quantityDrag,p,true);quantityDrag=null;break; }
 						if(quantityGesture || activeQuantity()) {pendingScroll=0;break;}

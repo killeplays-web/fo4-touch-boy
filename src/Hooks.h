@@ -29,6 +29,7 @@ namespace Menus
 	{
 		RE::IMenu*  menu{ nullptr };
 		std::string name;
+		Scaleform::Ptr<RE::IMenu> keepAlive;
 	};
 
 	void Install();                 // UI frame hook + MenuCursor hooks

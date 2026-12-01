@@ -58,12 +58,14 @@ namespace InputBlock
 			RE::InputEvent* next;
 		};
 		std::vector<Link> saved;
+		struct Restore {const std::vector<Link>& links;~Restore(){for(const auto& l:links) l.event->next=l.next;}};
 		RE::InputEvent* head = nullptr;
 		RE::InputEvent* tail = nullptr;
 		std::uint32_t   removed = 0;
 		for (auto* e = const_cast<RE::InputEvent*>(a_queue); e; e = e->next) {
 			saved.push_back({ e, e->next });
 		}
+		Restore restore{saved};
 		for (const auto& link : saved) {
 			if (*link.event->device == RE::INPUT_DEVICE::kMouse) {
 				++removed;
@@ -80,9 +82,6 @@ namespace InputBlock
 			tail->next = nullptr;
 		}
 		a_fn(a_this, head);  // null when everything was mouse, as for an empty frame
-		for (const auto& link : saved) {
-			link.event->next = link.next;
-		}
 		return removed;
 	}
 

@@ -17,7 +17,7 @@
 #include <mutex>
 #include <string>
 
-namespace Menus { bool LoadingPreviewActive(); }
+namespace Menus { bool LoadingPreviewActive(); bool AnyTouchMenuOpen(); }
 
 namespace Pad
 {
@@ -49,6 +49,7 @@ namespace Pad
 			std::uint32_t upUntil = 0;
 			bool          started = false;
 			BYTE lt=0,rt=0;
+			std::uint32_t holdMs=70;
 		};
 		std::mutex        g_lock;
 		std::deque<Pulse> g_pulses;
@@ -65,31 +66,29 @@ namespace Pad
 		
 		Axes CurrentAxes()
 		{
-			std::scoped_lock l{g_lock};
 			const auto now=TouchInput::NowMs();
 			if(Menus::LoadingPreviewActive()) return now-g_axesTime<=45?g_loadingAxes:Axes{};
-			if(TouchInput::FingerActive(0) && now-g_promptTime<=65) return g_promptAxes;
+			if(Menus::AnyTouchMenuOpen() && TouchInput::FingerActive(0) && now-g_promptTime<=65) return g_promptAxes;
 			return {};
 		}
 
-		constexpr std::uint32_t kHoldMs = 70;  // long enough for a few game polls
-		constexpr std::uint32_t kGapMs = 50;   // released before the next press, so presses don't merge
+		constexpr std::uint32_t kGapMs = 50;   // preserve normal prompt timing
 
 		Pulse Current()
 		{
-			std::scoped_lock l{ g_lock };
 			const auto now = TouchInput::NowMs();
+			if(!Menus::AnyTouchMenuOpen()) {g_pulses.clear();return {};}
 			while (!g_pulses.empty()) {
 				auto& p = g_pulses.front();
 				if (!p.started) {
 					p.started = true;
-					p.downUntil = now + kHoldMs;
-					p.upUntil = p.downUntil + kGapMs;
+					p.downUntil = now + p.holdMs;
+					p.upUntil = p.downUntil + (p.holdMs<70?30:kGapMs);
 				}
-				if (now < p.downUntil) {
+				if (static_cast<std::int32_t>(now-p.downUntil)<0) {
 					return p;
 				}
-				if (now < p.upUntil) {
+				if (static_cast<std::int32_t>(now-p.upUntil)<0) {
 					return {};
 				}
 				g_pulses.pop_front();
@@ -102,6 +101,7 @@ namespace Pad
 			if (a_result != ERROR_SUCCESS || !a_state) {
 				return a_result;
 			}
+			std::scoped_lock l{g_lock};
 			const auto pulse = Current();
 			const auto add=pulse.buttons;
 			auto axes=CurrentAxes();
@@ -246,17 +246,17 @@ namespace Pad
 		g_pulses.clear();
 		g_promptAxes={};g_promptTime=0;
 	}
-	void PressTrigger(bool right,const char* why)
+	void PressTrigger(bool right,const char* why,std::uint32_t holdMs)
 	{
-		if(!g_installed) return;
+		if(!g_installed || !Menus::AnyTouchMenuOpen()) return;
 		std::scoped_lock l{g_lock};
 		if(g_pulses.size()<16) {
-			Pulse p{};p.lt=right?0:255;p.rt=right?255:0;g_pulses.push_back(p);
+			Pulse p{};p.lt=right?0:255;p.rt=right?255:0;p.holdMs=std::clamp(holdMs,45u,70u);g_pulses.push_back(p);
 		}
 		if(Config::Get().logInput) REX::INFO("pad: {} trigger ({})",right?"right":"left",why);
 	}
 
-	void Press(std::uint16_t a_buttons, const char* a_why)
+	void Press(std::uint16_t a_buttons, const char* a_why,std::uint32_t holdMs)
 	{
 		if (!g_installed) {
 			REX::WARN("pad: can't press {:04X} for {} (not hooked)", a_buttons, a_why);
@@ -265,7 +265,7 @@ namespace Pad
 		{
 			std::scoped_lock l{ g_lock };
 			if (g_pulses.size() < 16) {
-				g_pulses.push_back({ a_buttons });
+				if(Menus::AnyTouchMenuOpen()) {Pulse p{};p.buttons=a_buttons;p.holdMs=std::clamp(holdMs,45u,70u);g_pulses.push_back(p);}
 			}
 		}
 		if (Config::Get().logInput) {

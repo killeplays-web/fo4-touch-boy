@@ -8,6 +8,7 @@
 #include <Windows.h>
 
 #include <algorithm>
+#include <cmath>
 #include <sstream>
 #include <string>
 
@@ -56,7 +57,8 @@ namespace Config
 				return a_default;
 			}
 			try {
-				return std::stof(buf);
+				const float value=std::stof(buf);
+			return std::isfinite(value)?value:a_default;
 			} catch (...) {
 				return a_default;
 			}

@@ -73,8 +73,7 @@ namespace Menus
 		float     g_lockTarget = 0;   // how far the turning finger(s) say the lock should be turned (deg)
 
 		// controller style
-		bool  g_ignoringKBM = false;  // ControlMap::ignoreKeyboardMouse is set by us while a finger is down
-		bool  g_savedIgnoreKBM = false;
+// No persistent ControlMap flags: only filter the actual mouse events.
 		bool g_screenGestureValid = false;
 		bool g_mapCapture = false;
 		std::set<std::uint32_t> g_mapContacts;
@@ -587,6 +586,7 @@ namespace Menus
 			static const char* kNames[] = { "begin", "dragStart", "drag", "end", "tap", "longPress" };
 			const auto size = TouchInput::GetClientSize();
 			for (const auto& a : a_actions) {
+				if(!a_top.menu || !a_top.menu->OnStack() || TopTouchMenu().menu!=a_top.menu) break;
 				const auto* kind = kNames[static_cast<int>(a.kind)];
 				bool ok = false;
 				float mx, my, px, py;
@@ -707,20 +707,21 @@ namespace Menus
         }
 
 		// Once per frame on the game thread, before the UI processes input.
+		std::atomic_flag g_processing=ATOMIC_FLAG_INIT;
+		struct ProcessingScope {
+			bool owned=!g_processing.test_and_set(std::memory_order_acquire);
+			~ProcessingScope(){if(owned) g_processing.clear(std::memory_order_release);}
+		};
 		void ProcessTouch()
 		{
+			ProcessingScope guard;if(!guard.owned) return;
 			ScreenMap::BeginFrame();
 			g_events.clear();
 			TouchInput::Drain(g_events);
 			const auto top = TopTouchMenu();
 			const auto now = TouchInput::NowMs();
 			UpdateMenuState(top);
-			if (g_ignoringKBM && !TouchInput::FingerActive(Config::Get().touchHoldMs)) {
-				if (auto* map = RE::ControlMap::GetSingleton()) {
-					map->ignoreKeyboardMouse = g_savedIgnoreKBM;
-				}
-				g_ignoringKBM = false;
-			}
+
 
 			// Put the game's cursor under the finger before this frame's input (the click) is processed. In Gaming
 			// Mode the game gets the click but no mouse motion, so waiting for a mouse-move event is not enough.
@@ -735,6 +736,7 @@ namespace Menus
 					g_gestures = Gestures::Recognizer(Config::Get().gestures);
 				}
 				g_gestureMenu = top.menu ? top.name : std::string{};
+				g_turning=false;g_lockFingers.clear();
 				ScreenMap::EndGesture();
 				ResetNavigation();
 				g_mapCapture=false;g_mapContacts.clear();g_mapCanceled=false;g_screenGestureValid=false;
@@ -749,6 +751,7 @@ namespace Menus
 			}
 
 			for (const auto& e : g_events) {
+				if(top.menu && (!top.menu->OnStack() || TopTouchMenu().menu!=top.menu)) {Pad::ClearPulses();break;}
 				if (!e.touch) {
 					continue;  // real mouse / trackpad: the game handles it as always
 				}
@@ -854,13 +857,14 @@ namespace Menus
 					return;
 				}
 			}
-			if (top.menu) {
+			if (top.menu && top.menu->OnStack() && TopTouchMenu().menu==top.menu) {
 				Dispatch(top, g_gestures.OnTick(now));
 			}
 		}
 
 		void TickGestures()
 		{
+			ProcessingScope guard;if(!guard.owned) return;
 			ScreenMap::BeginFrame();
 			const auto top = TopTouchMenu();
 			if (top.menu && top.name == g_gestureMenu) {
@@ -975,8 +979,8 @@ namespace Menus
 				g_openCount = count;
 				if (count == 0) {
 					g_inject = false;
-					g_turning = false;
-					g_lockFingers.clear();
+					Pad::ClearPulses();
+					Pad::ClearLoading();
 				} else if (a_event.opening) {
 					// ready for the very first tap, before the next input frame updates it
 					const auto& cfg = Config::Get();
@@ -1013,7 +1017,7 @@ namespace Menus
 			}
 			std::string name{ menu->menuName.c_str() };
 			if (Config::IsTouchMenu(name)) {
-				return { menu, std::move(name) };
+				return { menu, std::move(name), ui->menuStack[i] };
 			}
 			if (name == "Console" || name == "PauseMenu") {
 				return {};  // something not touch-enabled is above: leave it alone
@@ -1024,15 +1028,8 @@ namespace Menus
 
 	void FingerDown()
 	{
-		if (!ControllerStyle() || !Config::Get().enabled) {
-			return;
-		}
-		auto* map = RE::ControlMap::GetSingleton();
-		if (map && !g_ignoringKBM) {
-			g_savedIgnoreKBM = map->ignoreKeyboardMouse;
-			map->ignoreKeyboardMouse = true;  // the touch's mouse click must not switch the prompts
-			g_ignoringKBM = true;
-		}
+		// Window callbacks never change ControlMap flags. The input receivers
+		// already discard promoted mouse events when a touch owns them.
 	}
 
 	bool InjectClicks()
@@ -1060,7 +1057,8 @@ namespace Menus
 			g_uiInput = Hooks::PatchVfunc<UIInput_t>(ui, 0, &HookedUIInput);
 		}
 		auto* cursor = RE::MenuCursor::GetSingleton();
-		if (cursor) {
+		if (cursor && !ControllerStyle()) {
+			// Cursor hooks are only needed for explicit mouse-style mode.
 			// BSInputEventUser slots: 05 OnCursorMoveEvent, 06 OnMouseMoveEvent
 			g_cursorMove = Hooks::PatchVfunc<CursorMove_t>(cursor, 5, &HookedCursorMove);
 			g_mouseMove = Hooks::PatchVfunc<MouseMove_t>(cursor, 6, &HookedMouseMove);

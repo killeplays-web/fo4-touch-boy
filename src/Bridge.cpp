@@ -86,7 +86,8 @@ namespace Bridge
 			{
 				if(!p.retVal) return;
 				*p.retVal=Scaleform::GFx::Value(false);
-				if(Config::Get().inputStyle!=Config::InputStyle::kController || !Pad::Installed() || (p.argCount!=1 && p.argCount!=3) || !p.args[0].IsString()) return;
+				if(!Config::Get().enabled || !Menus::AnyTouchMenuOpen() || Config::Get().inputStyle!=Config::InputStyle::kController || !Pad::Installed() || (p.argCount!=1 && p.argCount!=2 && p.argCount!=3) || !p.args[0].IsString()) return;
+				const auto holdMs=p.argCount==2 && p.args[1].IsBoolean() && p.args[1].GetBoolean()?45u:70u;
 				const std::string glyph=p.args[0].GetString();
 				if(glyph.size()!=1) return;
 				char code=glyph[0];
@@ -108,11 +109,11 @@ namespace Bridge
 					case 'U':case 'u':key=Pad::kDpadRight;break;
 					case 'V':case 'v':key=Pad::kDpadDown;break;
 					case 'W':case 'w':key=Pad::kDpadUp;break;
-					case 'I':case 'Y':case 'j':case 'y':Pad::PressTrigger(false,"visible prompt");break;
-					case 'N':case 'X':case 'o':case 'x':Pad::PressTrigger(true,"visible prompt");break;
+					case 'I':case 'Y':case 'j':case 'y':Pad::PressTrigger(false,"visible prompt",holdMs);break;
+					case 'N':case 'X':case 'o':case 'x':Pad::PressTrigger(true,"visible prompt",holdMs);break;
 					default:return;
 				}
-				if(key) Pad::Press(key,"visible prompt");
+				if(key) Pad::Press(key,"visible prompt",holdMs);
 				*p.retVal=Scaleform::GFx::Value(true);
 			}
 		};
@@ -124,7 +125,7 @@ namespace Bridge
 				if(!p.retVal) return;
 				*p.retVal=Scaleform::GFx::Value(false);
 				if(p.argCount==0) {Pad::ClearPrompt();return;}
-				if(!Config::Get().enabled || Config::Get().inputStyle!=Config::InputStyle::kController ||
+				if(!Config::Get().enabled || !Menus::AnyTouchMenuOpen() || Config::Get().inputStyle!=Config::InputStyle::kController ||
 					!Pad::Installed() || !TouchInput::FingerActive(0) || p.argCount!=3 ||
 					!p.args[0].IsString() || !p.args[1].IsNumber() || !p.args[2].IsNumber()) return;
 				const std::string glyph=p.args[0].GetString();
@@ -168,6 +169,8 @@ namespace Bridge
 				REX::WARN("bridge: {} has no root to load into", a_name);
 				return;
 			}
+			Scaleform::GFx::Value existing,name(kLoaderName);
+			if(root.Invoke("getChildByName",&existing,&name,1)&&existing.IsObject()) return;
 			Scaleform::GFx::Value url(kBridgeUrl);
 			Scaleform::GFx::Value request;
 			a_movie->CreateObject(&request, "flash.net.URLRequest", &url, 1);
@@ -179,7 +182,8 @@ namespace Bridge
 			}
 			loader.SetMember("name", Scaleform::GFx::Value(kLoaderName));
 			const bool added = root.Invoke("addChild", nullptr, &loader, 1);
-			const bool loading = loader.Invoke("load", nullptr, &request, 1);
+			const bool loading = added && loader.Invoke("load", nullptr, &request, 1);
+			if(added&&!loading) root.Invoke("removeChild",nullptr,&loader,1);
 			REX::INFO("bridge: loading {} into {} (addChild={}, load={})", kBridgeUrl, a_name, added, loading);
 		}
 
@@ -282,7 +286,8 @@ namespace Bridge
 			Scaleform::GFx::Value(static_cast<double>(a_clientW)),
 			Scaleform::GFx::Value(static_cast<double>(a_clientH)),
 		};
-		return SafeTap(a_menu->uiMovie.get(), args, "tapAt");
+		auto movie=a_menu->uiMovie;
+		return SafeTap(movie.get(), args, "tapAt");
 	}
 
 	bool TapPrompt(RE::IMenu* a_menu,float x,float y,float w,float h)
@@ -290,7 +295,8 @@ namespace Bridge
 		if(!a_menu || !a_menu->uiMovie || !ToStage(a_menu,w,h,x,y)) return false;
 		const Scaleform::GFx::Value args[]{Scaleform::GFx::Value(double(x)),Scaleform::GFx::Value(double(y)),
 			Scaleform::GFx::Value(0.0),Scaleform::GFx::Value(0.0)};
-		return SafeTap(a_menu->uiMovie.get(),args,"promptTap")==3;
+		auto movie=a_menu->uiMovie;
+		return SafeTap(movie.get(),args,"promptTap")==3;
 	}
 
 	// 3D menus: position on the image the menu is drawn into (a_w x a_h, what the screen mesh shows) -> Flash
@@ -301,7 +307,8 @@ namespace Bridge
 		if (!a_menu || !a_menu->uiMovie || a_w <= 0 || a_h <= 0) {
 			return false;
 		}
-		auto* movie = a_menu->uiMovie.get();
+		auto movieRef=a_menu->uiMovie;
+		auto* movie = movieRef.get();
 		Scaleform::GFx::Viewport vp{};
 		movie->GetViewport(&vp);
 		const auto vis = movie->GetVisibleFrameRect();  // the part of the stage shown across the viewport
@@ -328,7 +335,8 @@ namespace Bridge
 		if (!a_menu || !a_menu->uiMovie || a_w <= 0 || a_h <= 0) {
 			return;
 		}
-		auto* movie = a_menu->uiMovie.get();
+		auto movieRef=a_menu->uiMovie;
+		auto* movie = movieRef.get();
 		Scaleform::GFx::Viewport vp{};
 		movie->GetViewport(&vp);
 		// NotifyMouseState counts from the viewport's corner, not the image's (the Pip-Boy viewport starts at x 32)
@@ -374,6 +382,7 @@ namespace Bridge
 			Scaleform::GFx::Value(static_cast<double>(a_clientW)),
 			Scaleform::GFx::Value(static_cast<double>(a_clientH)),
 		};
-		return SafeSend(a_menu->uiMovie.get(), args, std::size(args));
+		auto movie=a_menu->uiMovie;
+		return SafeSend(movie.get(), args, std::size(args));
 	}
 }
