@@ -49,6 +49,19 @@ package
 		private var lastFrame:int = 0;
 		private var scale:Number = 1;
 		private var candidates:int = 0;
+		private var headerKind:int=0;
+		private var headerStart:Point;
+		private var quantityDrag:Object;
+		private var mapTarget:Object;
+		private var mapPoints:Object={};
+		private var mapCount:int=0;
+		private var mapPeak:int=0;
+		private var mapMoved:Boolean=false;
+		private var mapStart:int=0;
+		private var mapMarker:Point;
+		private var mapEligible:Boolean=false;
+		private var mapMask:DisplayObject;
+		private var mapBlocked:Boolean=false;
 
 		public function TouchBoyBridge()
 		{
@@ -100,6 +113,195 @@ package
 			}
 		}
 
+		private function menuRoot():Object
+		{
+			try { if(host && "Menu_mc" in host && host.Menu_mc) return host.Menu_mc; } catch(e:Error) {}
+			return host;
+		}
+
+		private function visibleHit(o:DisplayObject,p:Point):Boolean
+		{
+			if(!o || !o.stage || !o.getBounds(stage).contains(p.x,p.y)) return false;
+			for(var q:DisplayObject=o;q;q=q.parent) if(!q.visible || q.alpha<=0) return false;
+			return true;
+		}
+
+		private function headerHit(p:Point,activate:Boolean):int
+		{
+			var root:Object=menuRoot();
+			if(!root || !("Header_mc" in root) || !("TryToSetPage" in root) || !("TryToSetTab" in root)) return 0;
+			var hdr:Object=root.Header_mc;
+			if(!hdr) return 0;
+			var names:Array=["STAT_tf","INV_tf","DATA_tf","MAP_tf","RADIO_tf"];
+			var o:TextField;
+			var i:int;
+			if("PageHeader_mc" in hdr && hdr.PageHeader_mc) {
+				for(i=0;i<names.length;++i) {
+					o=hdr.PageHeader_mc[names[i]] as TextField;
+					if(o && o.text.length && visibleHit(o,p)) {
+						if(activate) root.TryToSetPage(i);
+						return 1;
+					}
+				}
+				if(!activate && visibleHit(hdr.PageHeader_mc as DisplayObject,p)) return 1;
+			}
+			if("TabHeader_mc" in hdr && hdr.TabHeader_mc && hdr.TabHeader_mc.AlphaHolder) {
+				names=["LeftTwo","LeftOne","Selected","RightOne","RightTwo"];
+				for(i=0;i<names.length;++i) {
+					var holder:Object=hdr.TabHeader_mc.AlphaHolder[names[i]];
+					o=holder ? holder.textField_tf as TextField : null;
+					if(o && o.text.length && visibleHit(o,p)) {
+						if(activate && root.DataObj) {
+							var index:int=int(root.DataObj.CurrentTab)+i-2;
+							if(index>=0) root.TryToSetTab(index);
+						}
+						return 2;
+					}
+				}
+				if(!activate && visibleHit(hdr.TabHeader_mc as DisplayObject,p)) return 2;
+			}
+			return 0;
+		}
+
+		private function activeQuantity():Object
+		{
+			var root:Object=menuRoot();
+			var page:Object=currentPipboyPage();
+			for each(var parentObj:Object in [root,page]) {
+				if(parentObj && "QuantityMenu_mc" in parentObj) {
+					var q:Object=parentObj.QuantityMenu_mc;
+					if(q && "opened" in q && q.opened) return q;
+				}
+			}
+			return null;
+		}
+
+		private function quantityAt(q:Object,p:Point,allowOutside:Boolean=false):Boolean
+		{
+			if(!q || !q.opened || !("QuantityScrollbar_mc" in q)) return false;
+			var bar:Object=q.QuantityScrollbar_mc;
+			if(!bar || !("Track_mc" in bar) || !("MinValue" in bar) || !("MaxValue" in bar) || !("value" in bar)) return false;
+			var track:DisplayObject=bar.Track_mc as DisplayObject;
+			if(!track || (!allowOutside && !visibleHit(track,p))) return false;
+			var bounds:Rectangle=track.getBounds(stage);
+			if(bounds.width<=0 || !isFinite(Number(bar.MaxValue))) return false;
+			var value:int=Math.round(Math.max(0,Math.min(1,(p.x-bounds.left)/bounds.width))*(Number(bar.MaxValue)-Number(bar.MinValue))+Number(bar.MinValue));
+			value=Math.max(1,Math.min(int(bar.MaxValue),value));
+			if(value!=int(bar.value)) {
+				bar.value=value;
+				bar.dispatchEvent(new Event("Option_Scrollbar::VALUE_CHANGE",true,true));
+				log("quantity: "+value);
+			}
+			return true;
+		}
+
+		private function promptAt(parentObj:DisplayObjectContainer,p:Point,depth:int=0):Object
+		{
+			if(!parentObj || depth>MAX_DEPTH) return null;
+			for(var i:int=parentObj.numChildren-1;i>=0;--i) {
+				var child:DisplayObject=parentObj.getChildAt(i);
+				if(!child || !child.visible || child.alpha<=0 || child==this || child==parent) continue;
+				var o:Object=child;
+				if("ButtonVisible" in o && "ButtonDisabled" in o && "onTextClick" in o && visibleHit(child,p)) {
+					return o;
+				}
+				if(child is DisplayObjectContainer) {
+					var hit:Object=promptAt(child as DisplayObjectContainer,p,depth+1);
+					if(hit) return hit;
+				}
+			}
+			return null;
+		}
+
+		private function currentMap(p:Point):Object
+		{
+			var page:Object=currentPipboyPage(), root:Object=menuRoot();
+			if(!page || !root || !("DataObj" in root) || !root.DataObj || !("WorldMapHolder_mc" in page) || !("LocalMapHolder_mc" in page)) return null;
+			var local:Boolean=int(root.DataObj.CurrentTab)==1;
+			var holder:Object=local?page.LocalMapHolder_mc:page.WorldMapHolder_mc;
+			var mask:DisplayObject=(local?page.LocalMapMask_mc:page.WorldMapMask_mc) as DisplayObject;
+			if(!holder || !mask || !holder.mapLoaded || holder.disableInput || !mask.getBounds(stage).contains(p.x,p.y)) return null;
+			if(!(holder.MoveMap is Function) || !(holder.ZoomMap is Function)) return null;
+			mapMask=mask;
+			return holder;
+		}
+
+		private function clearMap():void
+		{
+			mapTarget=null;mapMask=null;mapPoints={};mapCount=mapPeak=0;mapMoved=false;mapMarker=null;mapEligible=false;mapBlocked=false;
+		}
+
+		private function mapCenter():Point
+		{
+			var p:Point=new Point();
+			for each(var f:Object in mapPoints) {p.x+=f.p.x;p.y+=f.p.y;}
+			if(mapCount) {p.x/=mapCount;p.y/=mapCount;}
+			return p;
+		}
+
+		private function mapDistance():Number
+		{
+			var a:Array=[];
+			for each(var f:Object in mapPoints) a.push(f.p);
+			return a.length==2?Point.distance(a[0],a[1]):0;
+		}
+
+		private function mapContact(kind:String,p:Point,id:String):Boolean
+		{
+			if(kind=="contactDown") {
+				if(!mapCount) {
+					mapTarget=currentMap(p);
+					if(!mapTarget) return false;
+					mapStart=getTimer();mapMoved=false;mapPeak=0;mapEligible=true;mapBlocked=false;mapMarker=null;
+					velocity=0;target=null;targetObj=null;swallowClick=false;
+				}
+				if(mapPoints[id]) return true;
+				if(!mapMask || !mapMask.getBounds(stage).contains(p.x,p.y)) {mapEligible=false;mapBlocked=true;}
+				mapPoints[id]={p:p,start:p.clone()};++mapCount;
+				mapPeak=Math.max(mapPeak,mapCount);
+				if(mapCount==3) {
+					mapMarker=mapCenter();
+					mapEligible=mapEligible && !mapMoved && getTimer()-mapStart<=220;
+				}
+				if(mapCount>3) {mapEligible=false;mapBlocked=true;}
+				return true;
+			}
+			if(!mapCount || !mapPoints[id]) return false;
+			if(!mapTarget || mapTarget.disableInput) mapBlocked=true;
+			var before:Point=mapCenter();
+			var dist:Number=mapDistance();
+			var f:Object=mapPoints[id];
+			if(Point.distance(f.start,p)>12) {mapMoved=true;mapEligible=false;}
+			f.p=p;
+			var after:Point=mapCenter();
+			if(kind=="contactMove" && !mapBlocked && mapPeak<3 && mapMoved) {
+				var display:DisplayObject=mapTarget as DisplayObject;
+				if(display && display.parent) {
+					var parentDisplay:DisplayObject=display.parent;
+					var oldParent:Point=parentDisplay.globalToLocal(before), newParent:Point=parentDisplay.globalToLocal(after);
+					if(mapCount==2 && dist>5) {
+						var anchor:Point=display.globalToLocal(before);
+						var nextDist:Number=mapDistance();
+						if(nextDist>5) mapTarget.ZoomMap(Math.max(-0.15,Math.min(0.15,Math.log(nextDist/dist)*0.5)));
+						var moved:Point=parentDisplay.globalToLocal(display.localToGlobal(anchor));
+						mapTarget.MoveMap(newParent.x-moved.x,newParent.y-moved.y);
+					} else if(mapCount==1) mapTarget.MoveMap(newParent.x-oldParent.x,newParent.y-oldParent.y);
+				}
+			}
+			if(kind=="contactUp") {
+				delete mapPoints[id];--mapCount;
+				if(!mapCount) {
+					if(mapPeak==3 && mapEligible && !mapBlocked && getTimer()-mapStart<=400 && mapMarker && mapTarget.bCanPlaceMarker &&
+						helper && helper.MoveMouse(mapMarker.x,mapMarker.y)) {
+						mapTarget.dispatchEvent(new Event("MapHolder:set_custom_marker",true,true));
+						log("map: three-finger marker");
+					}
+					clearMap();
+				}
+			}
+			return true;
+		}
+
 		// ---- native entry point --------------------------------------------------------------------
 
 		public function onTouch(a_kind:String, a_x:Number, a_y:Number, a_dx:Number, a_dy:Number,
@@ -107,16 +309,25 @@ package
 		{
 			try {
 				var p:Point = toStage(a_x, a_y, a_clientW, a_clientH);
+				if(a_kind.indexOf("contact")==0) return mapContact(a_kind,p,String(uint(a_dx)));
 				switch (a_kind) {
 					case "begin":
 						var wasFlinging:Boolean = velocity != 0;
 						velocity = 0;
+						target=null;targetObj=null;targetKind=0;
 						swallowClick = wasFlinging;  // a touch that stops momentum is not a click
+						quantityDrag=activeQuantity();
+						headerKind=quantityDrag?0:headerHit(p,false);
+						headerStart=p.clone();
+						if(quantityDrag) { if(!quantityAt(quantityDrag,p)) quantityDrag=null; return true; }
+						if(headerKind) return true;
 						pick(p);
 						log("begin at stage (" + int(p.x) + ", " + int(p.y) + "), mouse (" + int(stage.mouseX) + ", "
 							+ int(stage.mouseY) + "), " + candidates + " scrollable(s), target " + describe());
 						break;
 					case "cancel":
+						clearMap();
+						headerKind=0;quantityDrag=null;
 						velocity = 0;
 						accum = 0;
 						target = null;
@@ -128,9 +339,22 @@ package
 						swallowClick = true;
 						break;
 					case "drag":
+						if(quantityDrag) { quantityAt(quantityDrag,p,true); break; }
+						if(activeQuantity() || headerKind) break;
 						scrollBy(-a_dy / scale);
 						break;
 					case "end":
+						if(quantityDrag) { quantityDrag=null;break; }
+						if(activeQuantity()) break;
+						if(headerKind && headerStart) {
+							var dx:Number=p.x-headerStart.x,dy:Number=p.y-headerStart.y;
+							if(Math.abs(dx)>80 && Math.abs(dx)>2*Math.abs(dy)) {
+								var root:Object=menuRoot();
+								var name:String=headerKind==1?(dx<0?"gotoNextPage":"gotoPrevPage"):(dx<0?"gotoNextTab":"gotoPrevTab");
+								if(root && root[name] is Function) root[name]();
+							}
+							break;
+						}
 						if (Math.abs(a_vy / scale) >= MIN_FLING && target) {
 							velocity = -a_vy / scale;
 							lastFrame = getTimer();
@@ -154,14 +378,26 @@ package
 		{
 			try {
 				var p:Point = toStage(a_x, a_y, a_clientW, a_clientH);
+				// Modal, header and button prompts outrank item lists.
+				if(swallowClick) { swallowClick=false; return 3; }
+				var quantity:Object=activeQuantity();
+				if(quantity && quantityAt(quantity,p)) return 3;
+				var root:Object=menuRoot();
+				if(!quantity && headerHit(p,true)) return 3;
+				var prompt:Object=promptAt(root as DisplayObjectContainer,p);
+				if(prompt) {
+					if(prompt.ButtonVisible && !prompt.ButtonDisabled) prompt.onTextClick(new MouseEvent(MouseEvent.CLICK));
+					return 3;
+				}
+				if(quantity) return 3; // never click a background list while a quantity dialog is open
 				// every list counts here, also one too short to scroll
 				var hit:Object = null;
 				var page:DisplayObjectContainer = currentPipboyPage();
 				if (page) {
 					hit = entryAt(page, p, 0);
 				}
-				if (!page && host is DisplayObjectContainer) {
-					hit = entryAt(DisplayObjectContainer(host), p, 0);
+				if (!page && root is DisplayObjectContainer) {
+					hit = entryAt(DisplayObjectContainer(root), p, 0);
 				}
 				if (!hit) {
 					log("tap at stage (" + int(p.x) + ", " + int(p.y) + "): no list entry");
@@ -304,9 +540,8 @@ package
 		private function currentPipboyPage():DisplayObjectContainer
 		{
 			try {
-				if (host && ("Menu_mc" in host) && host.Menu_mc && host.Menu_mc.CurrentPage) {
-					return host.Menu_mc.CurrentPage as DisplayObjectContainer;
-				}
+				var root:Object=menuRoot();
+				if(root && "CurrentPage" in root && root.CurrentPage) return root.CurrentPage as DisplayObjectContainer;
 			} catch (e:Error) {
 			}
 			return null;

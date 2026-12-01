@@ -4,6 +4,27 @@
 namespace ScreenProjection
 {
 	struct Point { float x, y; };
+	// Perspective-correct UV interpolation inside one projected triangle.
+	struct Vertex { Point screen, uv; float depth; };
+	inline bool Triangle(const Vertex (&a)[3], Point p, float& u, float& v)
+	{
+		const auto x=a[1].screen.x-a[0].screen.x, y=a[1].screen.y-a[0].screen.y;
+		const auto X=a[2].screen.x-a[0].screen.x, Y=a[2].screen.y-a[0].screen.y;
+		const auto dx=p.x-a[0].screen.x, dy=p.y-a[0].screen.y;
+		const auto d=x*Y-X*y;
+		if (std::abs(d)<1e-10f) return false;
+		float w[3]{0,(dx*Y-X*dy)/d,(x*dy-dx*y)/d};
+		w[0]=1-w[1]-w[2];
+		float sum=0; u=v=0;
+		for(int i=0;i<3;++i) {
+			if(w[i]<-1e-5f || a[i].depth<=0 || !std::isfinite(a[i].depth)) return false;
+			w[i]/=a[i].depth;
+			sum+=w[i]; u+=w[i]*a[i].uv.x; v+=w[i]*a[i].uv.y;
+		}
+		if(sum<=0) return false;
+		u/=sum; v/=sum;
+		return std::isfinite(u)&&std::isfinite(v);
+	}
 	// Invert a planar projective quad. Corners are TL, TR, BR, BL.
 	inline bool Inverse(const Point (&q)[4], Point p, float& u, float& v)
 	{

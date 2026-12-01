@@ -145,8 +145,19 @@ static void PerspectiveMapping()
 	CHECK(!Inverse(bad,{0,0},u,v));
 }
 
+static void TriangleMapping()
+{
+	using namespace ScreenProjection;
+	const Vertex tri[3]{{{0,0},{0,0},1},{{1,0},{1,0},2},{{0,1},{0,1},1}};
+	float u=0,v=0;
+	CHECK(Triangle(tri,{0.25f,0.25f},u,v));
+	CHECK(std::abs(u-1.0f/7)<1e-5f && std::abs(v-2.0f/7)<1e-5f);
+	CHECK(!Triangle(tri,{0.9f,0.9f},u,v));
+}
+
 int main()
 {
+	TriangleMapping();
 	PerspectiveMapping();
 	Tap();
 	SlowPressIsNotTap();

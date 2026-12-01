@@ -61,6 +61,7 @@ namespace Menus
 		bool  g_ignoringKBM = false;  // ControlMap::ignoreKeyboardMouse is set by us while a finger is down
 		bool  g_savedIgnoreKBM = false;
 		bool g_screenGestureValid = false;
+		bool g_mapCapture = false;
 		float g_beginX = 0, g_beginY = 0;  // where the current gesture started (client pixels)
 
 		bool ControllerStyle()
@@ -360,8 +361,11 @@ namespace Menus
 				}
 				w = h = 0;
 			}
+			if (w>0 && h>0 && Bridge::ToStage(a_top.menu,w,h,x,y)) { w=h=0; }
 			const int result = Bridge::Tap(a_top.menu, x, y, w, h);
 			switch (result) {
+			case 3: // bridge invoked a native header, prompt, modal control, or consumed the tap
+				break;
 			case 2:
 				Pad::Press(Pad::kA, "tap on the selected entry");
 				break;
@@ -419,7 +423,14 @@ namespace Menus
 					g_screenGestureValid = false;
 					continue; // never send desktop coordinates to a wrist/terminal movie
 				} else {
-					ok = Bridge::Send(a_top.menu, kind, a.x, a.y, a.dx, a.dy, a.vx, a.vy, size.w, size.h);
+					mx=a.x;my=a.y;px=a.x-a.dx;py=a.y-a.dy;
+					if(Bridge::ToStage(a_top.menu,size.w,size.h,mx,my) && Bridge::ToStage(a_top.menu,size.w,size.h,px,py)) {
+						const float moved=std::hypot(a.dx,a.dy);
+						const float ratio=moved>0.5f?std::hypot(mx-px,my-py)/moved:1.0f;
+						ok=Bridge::Send(a_top.menu,kind,mx,my,mx-px,my-py,a.vx*ratio,a.vy*ratio,0,0);
+					} else {
+						ok=Bridge::Send(a_top.menu,kind,a.x,a.y,a.dx,a.dy,a.vx,a.vy,size.w,size.h);
+					}
 				}
 				if (Config::Get().logInput && a.kind != Gestures::Kind::Drag) {
 					REX::INFO("gesture: {} in {} at ({}, {}) v=({}, {}){}", kind, a_top.name, a.x, a.y, a.vx, a.vy,
@@ -432,9 +443,7 @@ namespace Menus
 				if (ControllerStyle() && a_top.name != "LockpickingMenu") {
 					if (a.kind == Gestures::Kind::Tap) {
 						ControllerTap(a_top, a.x, a.y);
-					} else if (a.kind == Gestures::Kind::End && a.dragged) {
-						ControllerSwipe(a_top, a.x - g_beginX, a.y - g_beginY);
-					}
+					} // Header swipes are handled by the bridge in their actual hit regions.
 				}
 			}
 		}
@@ -467,6 +476,7 @@ namespace Menus
 					g_gestures = Gestures::Recognizer(Config::Get().gestures);
 				}
 				g_gestureMenu = top.menu ? top.name : std::string{};
+				g_mapCapture=false;
 			}
 
 			for (const auto& e : g_events) {
@@ -476,6 +486,29 @@ namespace Menus
 				if (top.menu && top.name == "LockpickingMenu" && Config::Get().lockpickTouch && Config::Get().enabled) {
 					LockpickFinger(top.menu, e);  // every finger, each on its own
 					continue;
+				}
+				// Give the map viewport first refusal on every contact, including secondary fingers.
+				if(top.menu && top.name=="PipboyMenu" && ControllerStyle()) {
+					const auto size=TouchInput::GetClientSize();
+					float x=0,y=0;
+					const auto& tune=TuneFor(top.name);
+					const bool mapped=e.type!=TouchInput::Type::kCancel &&
+						ScreenMap::Map(top.name,e.x,e.y,size.w,size.h,x,y,false) &&
+						Bridge::ToStage(top.menu,tune.menuW,tune.menuH,x,y);
+					if(mapped) {
+						const char* kind=e.type==TouchInput::Type::kDown?"contactDown":e.type==TouchInput::Type::kMove?"contactMove":"contactUp";
+						if(Bridge::Send(top.menu,kind,x,y,static_cast<float>(e.id),0,0,0,0,0)) {
+							g_mapCapture=true;
+							g_gestures=Gestures::Recognizer(Config::Get().gestures);
+							continue;
+						}
+					}
+					if(g_mapCapture) {
+						if(!mapped) Bridge::Send(top.menu,"cancel",0,0,0,0,0,0,0,0);
+						// Never turn a remaining map contact into an inventory click.
+						if(e.type!=TouchInput::Type::kDown || !e.primary) continue;
+						g_mapCapture=false;
+					}
 				}
 				if (e.type == TouchInput::Type::kCancel) {
 					g_gestures = Gestures::Recognizer(Config::Get().gestures);

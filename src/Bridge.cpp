@@ -52,6 +52,24 @@ namespace Bridge
 			}
 		};
 
+		// Map marker handler needs the movie's real mouse coordinates, but no click.
+		class MoveMouseFn : public Scaleform::GFx::FunctionHandler
+		{
+		public:
+			void Call(const Params& a_params) override
+			{
+				if(a_params.argCount!=2 || !a_params.args[0].IsNumber() || !a_params.args[1].IsNumber()) return;
+				auto* movie=a_params.movie;
+				Scaleform::GFx::Viewport vp{};
+				movie->GetViewport(&vp);
+				const auto vis=movie->GetVisibleFrameRect();
+				const float w=vis.x2-vis.x1,h=vis.y2-vis.y1;
+				const float x=static_cast<float>(a_params.args[0].GetNumber()), y=static_cast<float>(a_params.args[1].GetNumber());
+				if(w<=0||h<=0||x<vis.x1||x>vis.x2||y<vis.y1||y>vis.y2) return;
+				movie->NotifyMouseState((x-vis.x1)/w*vp.width,(y-vis.y1)/h*vp.height,0);
+				*a_params.retVal=Scaleform::GFx::Value(true);
+			}
+		};
 		template <class T>
 		void AddFunction(Scaleform::GFx::Movie* a_movie, Scaleform::GFx::Value* a_target, const char* a_name)
 		{
@@ -109,6 +127,7 @@ namespace Bridge
 			}
 			AddFunction<LogFn>(a_movie, a_f4seObj, "Log");
 			AddFunction<GetSettingsFn>(a_movie, a_f4seObj, "GetSettings");
+			AddFunction<MoveMouseFn>(a_movie, a_f4seObj, "MoveMouse");
 			const auto name = MovieName(a_movie);
 			if (Config::Get().logInput) {
 				REX::INFO("movie loaded: {}", name);
@@ -139,7 +158,9 @@ namespace Bridge
 			if (!GetBridge(a_movie, &bridge)) {
 				return false;
 			}
-			return bridge.Invoke("onTouch", nullptr, a_args, a_count);
+			Scaleform::GFx::Value result;
+			if (!bridge.Invoke("onTouch", &result, a_args, a_count)) return false;
+			return result.IsBoolean() && result.GetBoolean();
 		}
 
 		// Menus can be torn down while input is still arriving; never let a bad movie pointer crash the game.
