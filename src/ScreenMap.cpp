@@ -1,5 +1,7 @@
 #include "Hooks.h"
 #include "Config.h"
+#include "NativeScreenMath.h"
+#include <RE/B/BSUtilities.h>
 
 #include <RE/I/Interface3D.h>
 #include <RE/P/PowerArmor.h>
@@ -103,7 +105,7 @@ namespace ScreenMap
 				if(renderer) c.camera=renderer->nativeAspect.get();
 				c.thickness=*n.paGlass;c.refraction=*n.paStrength;
 			}
-			if(root) c.screen=root->GetObjectByName(name);
+			if(root) c.screen=RE::BSUtilities::GetObjectByName(root,name,true,true);
 			return c;
 		}
 
@@ -130,6 +132,8 @@ namespace ScreenMap
 
 		Result NativeMap(const std::string& menuName,float fx,float fy,float cw,float ch,float& x,float& y,bool log)
 		{
+			// Do not even resolve private picker IDs on an unverified runtime.
+			if(REL::Module::get().version()!=REL::Version{1,11,240,0}) return Result::unavailable;
 			static Native n;
 			static const bool verified=n.Valid();
 			static bool reported=false;
@@ -141,7 +145,10 @@ namespace ScreenMap
 			auto* main=RE::Main::GetSingleton();
 			// UI input is processed on the game thread. Never run native picking
 			// from a worker, even when a movie is created there.
-			if(!main || main->threadID!=::GetCurrentThreadId()) return Result::unavailable;
+			if(!main || main->threadID!=::GetCurrentThreadId()) {
+				if(log) REX::INFO("native pick {} unavailable: main thread {} current {}",menuName,main?main->threadID:0,::GetCurrentThreadId());
+				return Result::unavailable;
+			}
 			auto* cursor=RE::MenuCursor::GetSingleton();
 			auto* ui=RE::UI::GetSingleton();
 			if(!cursor || !ui || !cursor->registeredCursors || !*n.width || !*n.height) {
@@ -165,14 +172,15 @@ namespace ScreenMap
 			}
 			float u=0,v=0,du=0,dv=0;
 			if(!n.uv(&u,&v) || !n.refract(&du,&dv)) return Result::miss;
-			u+=du;v+=dv;
-			if(!std::isfinite(u)||!std::isfinite(v)||u<0||u>1||v<0||v>1) return Result::miss;
 			const auto& tune=menuName=="PipboyMenu"?Config::Get().pipboy:Config::Get().terminal;
 			// Existing Bridge expects coordinates normalized to its supplied
 			// image size; it uses the movie's actual buffer size/viewport.
-			x=u*tune.menuW;y=v*tune.menuH;
+			if(!NativeScreenMath::ImagePoint(u,v,du,dv,tune.menuW,tune.menuH,x,y)) return Result::miss;
 			if(log) REX::INFO("native pick {} hit UV ({:.5f},{:.5f}) refraction ({:.5f},{:.5f}) firstPerson={} -> ({:.1f},{:.1f})",
 				menuName,u,v,du,dv,c.firstPerson,x,y);
+			if(log && Config::Get().screenDiagnostics)
+				REX::INFO("native pick diagnostics: screen '{}' renderer '{}' screen {}x{} cursor registrations={} glass={} strength={}",
+					c.screen->GetName().c_str(),menu->customRendererName.c_str(),*n.width,*n.height,cursor->registeredCursors,c.thickness,c.refraction);
 			return Result::hit;
 		}
 	}

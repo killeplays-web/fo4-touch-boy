@@ -1,6 +1,8 @@
 #include "Gestures.h"
 #include "ScreenProjection.h"
 #include "PromptInput.h"
+#include "NativeScreenMath.h"
+#include <limits>
 
 #include <cstdio>
 #include <cstdlib>
@@ -171,8 +173,24 @@ static void CompositePrompts()
 	CHECK(Stick('F')==1 && Stick('n')==2 && Stick('A')==0);
 }
 
+static void NativeMapping()
+{
+	using namespace NativeScreenMath;
+	float x=0,y=0;
+	CHECK(ImagePoint(0.5f,0.25f,0.05f,-0.05f,876,700,x,y));
+	CHECK(std::abs(x-481.8f)<0.001f && std::abs(y-140)<0.001f);
+	CHECK(!ImagePoint(0.99f,0.5f,0.02f,0,876,700,x,y));
+	CHECK(!ImagePoint(std::numeric_limits<float>::quiet_NaN(),0.5f,0,0,876,700,x,y));
+	CHECK(!ImagePoint(0.5f,0.5f,0,0,0,700,x,y));
+	CHECK(ViewportPoint(438,350,876,700,876,700,32,0,810,700,x,y));
+	CHECK(std::abs(x-406)<0.001f && std::abs(y-350)<0.001f);
+	CHECK(!ViewportPoint(10,350,876,700,876,700,32,0,810,700,x,y));
+	CHECK(!ViewportPoint(875,350,876,700,876,700,32,0,810,700,x,y));
+}
+
 int main()
 {
+	NativeMapping();
 	CompositePrompts();
 	TriangleMapping();
 	PerspectiveMapping();

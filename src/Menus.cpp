@@ -533,7 +533,10 @@ namespace Menus
 				}
 				w = h = 0;
 			}
-			if (w>0 && h>0 && Bridge::ToStage(a_top.menu,w,h,x,y)) { w=h=0; }
+			if(w>0 && h>0) {
+				if(!Bridge::ToStage(a_top.menu,w,h,x,y)) return;
+				w=h=0;
+			}
 			const int result = Bridge::Tap(a_top.menu, x, y, w, h);
 			switch (result) {
 			case 3: // bridge invoked a native header, prompt, modal control, or consumed the tap
@@ -568,6 +571,12 @@ namespace Menus
 				float mx, my, px, py;
 				if (a.kind == Gestures::Kind::Begin) { g_screenGestureValid = true; }
 				const bool on3D = ScreenMap::Is3DMenu(a_top.name);
+				// A tap is handled once, by ControllerTap, not by a second
+				// redundant native hit test plus the no-op bridge "tap" event.
+				if(ControllerStyle() && a.kind==Gestures::Kind::Tap) {
+					if(!on3D || g_screenGestureValid) ControllerTap(a_top,a.x,a.y);
+					continue;
+				}
 				if (on3D && g_screenGestureValid &&
 					ScreenMap::Map(a_top.name, a.x, a.y, size.w, size.h, mx, my, false) &&
 					((a.dx==0 && a.dy==0) ? (px=mx,py=my,true) :
@@ -589,18 +598,15 @@ namespace Menus
 						const float ratio=moved>0.5f?std::hypot(mx-px,my-py)/moved:1.0f;
 						ok=Bridge::Send(a_top.menu,kind,mx,my,mx-px,my-py,a.vx*ratio,a.vy*ratio,0,0);
 					} else {
-						ok=Bridge::Send(a_top.menu,kind,a.x,a.y,a.dx,a.dy,a.vx,a.vy,size.w,size.h);
+						Bridge::Send(a_top.menu,"cancel",0,0,0,0,0,0,0,0);
+						continue;
 					}
 				}
 				if (Config::Get().logInput && a.kind != Gestures::Kind::Drag) {
 					REX::INFO("gesture: {} in {} at ({}, {}) v=({}, {}){}", kind, a_top.name, a.x, a.y, a.vx, a.vy,
 						ok ? "" : " [no bridge in this menu]");
 				}
-				if (ControllerStyle() && a_top.name != "LockpickingMenu") {
-					if (a.kind == Gestures::Kind::Tap) {
-						ControllerTap(a_top, a.x, a.y);
-					} // Header swipes are handled by the bridge in their actual hit regions.
-				}
+				// Header swipes are handled by the bridge in their actual hit regions.
 			}
 		}
 

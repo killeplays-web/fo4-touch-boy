@@ -5,9 +5,6 @@
 
 #include <RE/B/BSSceneGraph.h>
 #include <RE/B/BSGeometry.h>
-#include <RE/B/BSTriShape.h>
-#include <excpt.h>
-#include <cstring>
 #include <algorithm>
 
 #include <cctype>
@@ -15,7 +12,7 @@
 #include <numbers>
 #include <string>
 
-// Finger on the display -> position on a menu that the game draws onto a 3D screen.
+// Explicit opt-in legacy fallback only. NativeScreenMap is preferred.
 //
 //   PipboyMenu   - the wrist model's "Screen:0" mesh (876x700). The first-person body lives in its own scene
 //                  graph with its own camera, so the screen is projected with that camera.
@@ -307,104 +304,7 @@ namespace LegacyScreenMap
 			return true;
 		}
 
-		// CPU-side mesh data is optional (the renderer may discard it or skin/morph on GPU).
-		// Never map a skinned or dynamic buffer as if it were a static screen.
-		struct MeshVertex { RE::NiPoint3 local; float u,v; };
-		struct MeshData { MeshVertex vertices[512]; std::uint16_t indices[3072]; unsigned count, tris; };
-		float Half(std::uint16_t x)
-		{
-			const int e=(x>>10)&31, m=x&1023;
-			if(e==31) return 1e30f;
-			const float f=e ? std::ldexp(1.0f+m/1024.0f,e-15) : std::ldexp(float(m),-24);
-			return x&0x8000 ? -f:f;
-		}
-		bool ReadMesh(RE::BSGeometry* screen, MeshData* out)
-		{
-			auto* tri=screen->IsTriShape();
-			if(!tri || screen->skinInstance || !screen->rendererData || !tri->numVertices || tri->numVertices>512 ||
-				!tri->numTriangles || tri->numTriangles>1024) return false;
-			auto* data=static_cast<RE::BSGraphics::TriShape*>(screen->rendererData);
-			auto* vb=data->vertexBuffer;
-			auto* ib=data->indexBuffer;
-			auto desc=screen->vertexDesc;
-			using V=RE::BSGraphics::Vertex;
-			if(!desc.HasFlag(V::VF_VERTEX)||!desc.HasFlag(V::VF_UV)||desc.HasFlag(V::VF_SKINNED) ||
-				data->vertexDesc.desc!=desc.desc || !vb || !ib || !vb->data || !ib->data ||
-				vb->invalidCpuData || ib->invalidCpuData || vb->dataOffset || ib->dataOffset) return false;
-			const auto stride=desc.GetSize(), uv=desc.GetAttributeOffset(V::VA_TEXCOORD0);
-			const bool full=desc.HasFlag(V::VF_FULLPREC);
-			if(stride<(full?12u:6u) || uv+4>stride || uv<(full?12u:6u) ||
-				vb->dataSize<stride*tri->numVertices || ib->dataSize<6*tri->numTriangles) return false;
-			out->count=tri->numVertices; out->tris=tri->numTriangles;
-			auto* bytes=static_cast<const std::uint8_t*>(vb->data);
-			for(unsigned i=0;i<out->count;++i) {
-				const auto* p=bytes+i*stride;
-				auto& v=out->vertices[i];
-				if(full) { float xyz[3]; std::memcpy(xyz,p,12); v.local={xyz[0],xyz[1],xyz[2]}; }
-				else { std::uint16_t xyz[3]; std::memcpy(xyz,p,6); v.local={Half(xyz[0]),Half(xyz[1]),Half(xyz[2])}; }
-				std::uint16_t tex[2]; std::memcpy(tex,p+uv,4); v.u=Half(tex[0]); v.v=Half(tex[1]);
-				const RE::NiPoint3 d{v.local.x-screen->modelBound.center.x,v.local.y-screen->modelBound.center.y,v.local.z-screen->modelBound.center.z};
-				const float radius=screen->modelBound.fRadius;
-				if(!std::isfinite(d.x)||!std::isfinite(d.y)||!std::isfinite(d.z) ||
-					Dot(d,d)>(radius+0.1f)*(radius+0.1f)*1.2f ||
-					v.u < -0.05f || v.u>1.05f || v.v < -0.05f || v.v>1.05f) return false;
-			}
-			std::memcpy(out->indices,ib->data,out->tris*6);
-			for(unsigned i=0;i<out->tris*3;++i) if(out->indices[i]>=out->count) return false;
-			return true;
-		}
-		void ScreenDiagnostics(RE::BSGeometry* screen,RE::NiCamera* scene)
-		{
-			static unsigned logged=0;
-			if(logged++>=24) return;
-			auto* tri=screen->IsTriShape();
-			auto desc=screen->vertexDesc;
-			REX::INFO("screen diagnostics: mesh '{}' skin={} flags={:X} stride={} vertices={} tris={}",
-				screen->GetName().c_str(),bool(screen->skinInstance),static_cast<unsigned>(desc.GetFlags()),desc.GetSize(),
-				tri?tri->numVertices:0,tri?tri->numTriangles:0);
-			if(tri && !screen->skinInstance && screen->rendererData) {
-				auto* data=static_cast<RE::BSGraphics::TriShape*>(screen->rendererData);
-				for(auto* buffer:{static_cast<RE::BSGraphics::Buffer*>(data->vertexBuffer),static_cast<RE::BSGraphics::Buffer*>(data->indexBuffer)}) {
-					if(buffer) REX::INFO("screen diagnostics: buffer cpu={} gpu={} invalid={} size={} offset={}",
-						buffer->data!=nullptr,buffer->buffer!=nullptr,buffer->invalidCpuData,buffer->dataSize,buffer->dataOffset);
-				}
-			}
-			auto* graphics=RE::BSGraphics::State::GetSingleton();
-			if(graphics) {
-				auto& state=graphics->cameraState;
-				auto* ref=state.referenceCamera;
-				float projection[16]{},inverseFP[16]{};
-				std::memcpy(projection,state.camViewData.projMat,sizeof(projection));
-				std::memcpy(inverseFP,state.camViewData.inv1stPersonProjMat,sizeof(inverseFP));
-				REX::INFO("screen diagnostics: renderer frame={} buffer={}x{} camera={} scene={} world={} jitter={} cached={} proj diag ({},{},{},{}) invFP diag ({},{},{},{})",
-					graphics->frameID,graphics->backBufferWidth,graphics->backBufferHeight,static_cast<const void*>(ref),
-					static_cast<void*>(scene),static_cast<void*>(RE::Main::WorldRootCamera()),state.useJitter,
-					graphics->cameraDataCache.size(),projection[0],projection[5],projection[10],projection[15],
-					inverseFP[0],inverseFP[5],inverseFP[10],inverseFP[15]);
-			}
-		}
-		void SafeScreenDiagnostics(RE::BSGeometry* screen,RE::NiCamera* scene)
-		{
-			__try {ScreenDiagnostics(screen,scene);}
-			__except(EXCEPTION_EXECUTE_HANDLER) {}
-		}
-		bool SafeReadMesh(RE::BSGeometry* screen, MeshData* out)
-		{
-			__try { return ReadMesh(screen,out); }
-			__except(EXCEPTION_EXECUTE_HANDLER) { return false; }
-		}
-	}
 
-	bool ProjectObject(RE::NiAVObject* a_obj, float& a_x, float& a_y)
-	{
-		auto* cam = a_obj ? SceneCamera(a_obj) : nullptr;
-		Screen2D p{};
-		if (!cam || !Project(cam, a_obj->world.translate, p)) {
-			return false;
-		}
-		a_x = p.x;
-		a_y = p.y;
-		return true;
 	}
 
 	bool Map(const std::string& a_menu, float a_fingerX, float a_fingerY, float a_clientW, float a_clientH, float& a_menuX,
@@ -441,53 +341,8 @@ namespace LegacyScreenMap
 			return false;
 		}
 
-		if(a_log && cfg.screenDiagnostics) SafeScreenDiagnostics(screen,cam);
+		if(a_log) REX::INFO("legacy map ({}): opt-in estimated corners",a_menu);
 		const auto& world = screen->world;
-		MeshData mesh{};
-		if (SafeReadMesh(screen,&mesh)) {
-			View depthView=fpView;
-			bool haveDepth=useView;
-			if(!useView && cam) {
-				const int convention=FindConvention(cam);
-				if(convention>=0) {
-					depthView.eye=cam->world.translate;
-					CameraAxes(cam,convention,depthView.dir,depthView.up,depthView.right);
-					haveDepth=true;
-				}
-			}
-			if(haveDepth) {
-				ScreenProjection::Vertex projected[512]{};
-				bool valid=true;
-				float minU=1,minV=1,maxU=0,maxV=0;
-				for(unsigned i=0;i<mesh.count;++i) {
-					const auto& v=mesh.vertices[i];
-					const auto p=ToWorld(world,v.local);
-					Screen2D q{};
-					const float depth=Dot({p.x-depthView.eye.x,p.y-depthView.eye.y,p.z-depthView.eye.z},depthView.dir);
-					if(depth<=0 || !project(p,q)) { valid=false;break; }
-					projected[i]={{q.x,q.y},{v.u,v.v},depth};
-					minU=std::min(minU,v.u);maxU=std::max(maxU,v.u);
-					minV=std::min(minV,v.v);maxV=std::max(maxV,v.v);
-				}
-				// Accept only a mesh that actually spans the screen texture.
-				if(valid && maxU-minU>0.8f && maxV-minV>0.8f) {
-					const ScreenProjection::Point finger{a_fingerX/a_clientW,a_fingerY/a_clientH};
-					for(unsigned i=0;i<mesh.tris;++i) {
-						const ScreenProjection::Vertex tri[3]{projected[mesh.indices[3*i]],projected[mesh.indices[3*i+1]],projected[mesh.indices[3*i+2]]};
-						float u=0,v=0;
-						if(!ScreenProjection::Triangle(tri,finger,u,v)) continue;
-						// UVs address the actual render texture. Do not apply old heuristic calibration.
-						a_menuX=u*tune.menuW;
-						a_menuY=v*tune.menuH;
-						if(a_log) REX::INFO("screen map ({}): mesh UV ({:.4f}, {:.4f}) -> ({:.1f}, {:.1f}) {} verts {} tris",a_menu,u,v,a_menuX,a_menuY,mesh.count,mesh.tris);
-						return a_menuX>=0 && a_menuX<=tune.menuW && a_menuY>=0 && a_menuY<=tune.menuH;
-					}
-					if(a_log) REX::INFO("screen map ({}): outside actual screen mesh",a_menu);
-					return false;
-				}
-			}
-		}
-		if(a_log) REX::INFO("screen map ({}): CPU UV unavailable; using estimated corners",a_menu);
 		const auto& bound = screen->modelBound;
 		const float r = bound.fRadius > 0 ? bound.fRadius : 1.0f;
 		const RE::NiPoint3 centre = ToWorld(world, bound.center);

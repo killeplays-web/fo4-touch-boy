@@ -63,7 +63,7 @@ namespace Config
 		bool                  loadingModelTouch{ true };
 		bool                  examineModelTouch{ true };
 		bool                  inventoryModelTouch{ false }; // experimental, explicit opt-in
-		bool                  screenDiagnostics{ false }; // legacy diagnostic only
+		bool                  screenDiagnostics{ false }; // detailed native mapping diagnostics
 		bool                  nativePicking{ true };
 		bool                  legacyMapping{ false };
 		bool                  logInput{ true };       // verbose input diagnostics (first builds)

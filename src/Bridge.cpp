@@ -3,6 +3,7 @@
 #include "Config.h"
 #include "Pad.h"
 #include "PromptInput.h"
+#include "NativeScreenMath.h"
 #include "TouchInput.h"
 
 #include <F4SE/F4SE.h>
@@ -307,8 +308,11 @@ namespace Bridge
 		if (vw <= 0 || vh <= 0 || vp.width <= 0 || vp.height <= 0) {
 			return false;
 		}
-		a_x = vis.x1 + (a_x / a_w * vp.bufferWidth - vp.left) / vp.width * vw;
-		a_y = vis.y1 + (a_y / a_h * vp.bufferHeight - vp.top) / vp.height * vh;
+		float vx=0,vy=0;
+		if(!NativeScreenMath::ViewportPoint(a_x,a_y,a_w,a_h,float(vp.bufferWidth),float(vp.bufferHeight),
+			float(vp.left),float(vp.top),float(vp.width),float(vp.height),vx,vy)) return false;
+		a_x=vis.x1+vx/vp.width*vw;
+		a_y=vis.y1+vy/vp.height*vh;
 		return true;
 	}
 
@@ -324,8 +328,9 @@ namespace Bridge
 		Scaleform::GFx::Viewport vp{};
 		movie->GetViewport(&vp);
 		// NotifyMouseState counts from the viewport's corner, not the image's (the Pip-Boy viewport starts at x 32)
-		const float vx = a_x / a_w * vp.bufferWidth - vp.left;
-		const float vy = a_y / a_h * vp.bufferHeight - vp.top;
+		float vx=0,vy=0;
+		if(!NativeScreenMath::ViewportPoint(a_x,a_y,a_w,a_h,float(vp.bufferWidth),float(vp.bufferHeight),
+			float(vp.left),float(vp.top),float(vp.width),float(vp.height),vx,vy)) return;
 		static int logged = 0;
 		if (Config::Get().logInput && logged < 60) {
 			++logged;
