@@ -749,8 +749,55 @@ package
 			}
 		}
 
+		// Exact DEF_UI icon strips verified in the supplied BarterMenu and
+		// ContainerMenu ABC: my_head/my_head_c, m_* children, MOUSE_UP.
+		private function defInventoryOwner(c:DisplayObjectContainer,depth:int=0):Object
+		{
+			if(!c || depth>6 || !c.visible || c.alpha<=0 || c==this) return null;
+			var o:Object=c;
+			if("PlayerInventory_mc" in o && "ContainerInventory_mc" in o &&
+				"ContainerList_mc" in o && "my_tab" in o && "my_tab_c" in o) return o;
+			for(var i:int=0;i<Math.min(c.numChildren,64);++i) {
+				var child:DisplayObjectContainer=c.getChildAt(i) as DisplayObjectContainer;
+				if(child) {var found:Object=defInventoryOwner(child,depth+1);if(found) return found;}
+			}
+			return null;
+		}
+		private function inventoryCategoryOwner():Object
+		{
+			var root:DisplayObjectContainer=menuRoot() as DisplayObjectContainer;
+			var exact:Object=defInventoryOwner(root);
+			return exact?exact:tradeOwner(root);
+		}
+		private function defStrip(owner:Object,side:Object):DisplayObjectContainer
+		{
+			var player:Boolean=side==owner.PlayerInventory_mc;
+			var strip:DisplayObjectContainer=childNamed(side,player?"my_head":"my_head_c") as DisplayObjectContainer;
+			if(!strip || !strip.stage || !strip.numChildren || strip.numChildren>128) return null;
+			for(var n:DisplayObject=strip;n;n=n.parent) if(!n.visible || n.alpha<=0) return null;
+			return strip;
+		}
+		private function defTabs(owner:Object,side:Object):Array
+		{
+			var strip:DisplayObjectContainer=defStrip(owner,side),out:Array=[];
+			if(!strip || !("my_tab" in owner) || !("my_tab_c" in owner)) return out;
+			var key:String=side==owner.PlayerInventory_mc?"my_tab":"my_tab_c";
+			var selected:int=int(owner[key]);
+			for(var i:int=0;i<strip.numChildren;++i) {
+				var d:DisplayObject=strip.getChildAt(i),o:Object=d;
+				if(!d.visible || d.alpha<=0 || d.name.indexOf("m_")!=0 || !d.hasEventListener(MouseEvent.MOUSE_UP)) continue;
+				var r:Rectangle=d.getBounds(stage);
+				if(r.width<1 || r.height<1) continue;
+				out.push({obj:d,event:MouseEvent.MOUSE_UP,bounds:r,owner:owner,side:side,direct:true,
+					defTab:true,selectionKey:key,slot:i,selected:i==selected,label:("__text" in o?String(o.__text):d.name)});
+			}
+			return out;
+		}
+
 		private function barterTabs(owner:Object,side:Object):Array
 		{
+			var exact:Array=defTabs(owner,side);
+			if(exact.length) return exact;
 			var player:Boolean=side==owner.PlayerInventory_mc;
 			var list:DisplayObject=player?childNamed(side,"PlayerList_mc"):owner.ContainerList_mc as DisplayObject;
 			var hdr:DisplayObject=childNamed(side,player?"PlayerListHeader":"ContainerListHeader");
@@ -773,7 +820,10 @@ package
 
 		private function barterDirectStep(owner:Object,side:Object,direction:int,p:Point):Boolean
 		{
-			var tabs:Array=barterTabs(owner,side),selectedIndex:int=-1;
+			var tabs:Array=defTabs(owner,side),selectedIndex:int=-1;
+			// With synchronized tabs, the SWF creates only the player strip.
+			if(!tabs.length && side==owner.ContainerInventory_mc && !defStrip(owner,side)) tabs=defTabs(owner,owner.PlayerInventory_mc);
+			if(!tabs.length) tabs=barterTabs(owner,side);
 			if(tabs.length<2) return false;
 			for(var i:int=0;i<tabs.length;++i) if(tabs[i].selected) {
 				if(selectedIndex>=0) return false;
@@ -784,6 +834,7 @@ package
 				var idx:int=(selectedIndex+direction*step+tabs.length)%tabs.length;
 				var tab:Object=tabs[idx],obj:Object=tab.obj;
 				if(!tab.event || tab.disabled || ("enabled" in obj && !obj.enabled)) continue;
+				tab.soundDirection=direction;
 				activateHeader(tab,new Point(tab.bounds.x+tab.bounds.width*.5,tab.bounds.y+tab.bounds.height*.5));
 				log("barter: live strip "+tabs[selectedIndex].label+" -> "+tab.label);
 				return true;
@@ -796,24 +847,25 @@ package
 			if(!owner || !side || activeQuantity() || ("MessageBoxIsActive" in owner && owner.MessageBoxIsActive)) return null;
 			var hdr:DisplayObject=childNamed(side,side==owner.PlayerInventory_mc?"PlayerListHeader":"ContainerListHeader");
 			var hit:DisplayObject=childNamed(side,direction<0?"LeftHitBox_tf":"RightHitBox_tf");
-			if(hit && hit.stage && hit.parent==side && hit.hasEventListener(MouseEvent.MOUSE_UP))
+			if(hit && hit.stage && hit.visible && hit.parent==side && hit.hasEventListener(MouseEvent.MOUSE_UP))
 				return {owner:owner,side:side,obj:hit,event:MouseEvent.MOUSE_UP,dir:direction};
 			var arrow:DisplayObject=childNamed(hdr,direction<0?"LeftArrow":"RightArrow");
-			if(arrow && arrow.stage && arrow.parent==hdr)
+			if(arrow && arrow.stage && arrow.visible && hdr && hdr.visible && arrow.parent==hdr)
 				return {owner:owner,side:side,obj:arrow,event:arrow.hasEventListener(MouseEvent.MOUSE_UP)?MouseEvent.MOUSE_UP:"HeaderArrow::mouse_up",dir:direction};
 			return null;
 		}
 
 		private function barterHeader(owner:Object,p:Point):Object
 		{
+			if(!owner || activeQuantity() || ("MessageBoxIsActive" in owner && owner.MessageBoxIsActive)) return null;
 			var best:Object=null,bestScore:Number=Number.POSITIVE_INFINITY;
 			for each(var side:Object in [owner.PlayerInventory_mc,owner.ContainerInventory_mc]) {
 				if(!side) continue;
 				var isPlayer:Boolean=side==owner.PlayerInventory_mc;
 				var hdr:DisplayObject=childNamed(side,isPlayer?"PlayerListHeader":"ContainerListHeader");
 				var list:DisplayObject=isPlayer?childNamed(side,"PlayerList_mc"):owner.ContainerList_mc as DisplayObject;
-				if(!hdr || !hdr.stage || !hdr.visible || !list || !list.stage) continue;
-				var hr:Rectangle=hdr.getBounds(stage),lr:Rectangle=list.getBounds(stage);
+				if(!list || !list.stage) continue;
+				var lr:Rectangle=list.getBounds(stage);
 				var tabs:Array=barterTabs(owner,side);
 				for each(var tab:Object in tabs) {
 					var tb:Rectangle=Rectangle(tab.bounds).clone();
@@ -823,7 +875,8 @@ package
 					var ts:Number=(tab.bounds.contains(p.x,p.y)?0:1000)+(tab.selected?80:0)+Math.abs(p.x-(tab.bounds.x+tab.bounds.width*.5));
 					if(ts<bestScore) {best=tab;bestScore=ts;}
 				}
-				if(tabs.length>=2) continue;
+				if(tabs.length>=2 || !hdr || !hdr.stage || !hdr.visible) continue;
+				var hr:Rectangle=hdr.getBounds(stage);
 				for each(var dir:int in [-1,1]) {
 					var action:Object=barterAction(owner,side,dir);
 					if(!action) continue;
@@ -848,7 +901,7 @@ package
 
 		private function barterInventory(p:Point):Object
 		{
-			var owner:Object=tradeOwner(menuRoot() as DisplayObjectContainer);
+			var owner:Object=inventoryCategoryOwner();
 			if(!owner || activeQuantity() || ("MessageBoxIsActive" in owner && owner.MessageBoxIsActive)) return null;
 			for each(var side:Object in [owner.PlayerInventory_mc,owner.ContainerInventory_mc]) {
 				var list:DisplayObject=side==owner.PlayerInventory_mc?childNamed(side,"PlayerList_mc"):owner.ContainerList_mc as DisplayObject;
@@ -859,7 +912,7 @@ package
 
 		private function barterStep(direction:int,p:Point):Boolean
 		{
-			if(!barterSwipe || tradeOwner(menuRoot() as DisplayObjectContainer)!=barterSwipe.owner) return false;
+			if(!barterSwipe || inventoryCategoryOwner()!=barterSwipe.owner || activeQuantity() || ("MessageBoxIsActive" in barterSwipe.owner && barterSwipe.owner.MessageBoxIsActive)) return false;
 			if(barterDirectStep(barterSwipe.owner,barterSwipe.side,direction,p)) return true;
 			var action:Object=barterAction(barterSwipe.owner,barterSwipe.side,direction);
 			if(!action) return false;
@@ -870,7 +923,7 @@ package
 
 		private function hitHeader(root:Object,p:Point):Object
 		{
-			var barter:Object=tradeOwner(root as DisplayObjectContainer);
+			var barter:Object=inventoryCategoryOwner();
 			if(barter) {
 				var bh:Object=barterHeader(barter,p);
 				return bh?bh:customTab(barter as DisplayObjectContainer,p,0);
@@ -924,11 +977,21 @@ package
 			// Intentional navigation click must pass our own drag click guard,
 			// but restore it for any subsequent synthetic item click.
 			var oldSwallow:Boolean=swallowClick;
+			var prior:int=hit.defTab?int(hit.owner[hit.selectionKey]):-1;
 			swallowClick=false;
 			try {
 				if(hit.event=="HeaderArrow::mouse_up") obj.dispatchEvent(new Event(hit.event,true,true));
 				else obj.dispatchEvent(new MouseEvent(hit.event,true,true,local.x,local.y));
-				log("category: "+obj.name+" "+hit.event+(hit.direct?" (live tab)":""));
+				if(hit.defTab) {
+					var now:int=int(hit.owner[hit.selectionKey]);
+					// The installed onMyHeaderClick does not play audio, unlike
+					// its onKeyUp. Only emit once on an actual selection change.
+					if(now!=prior && hit.owner.BGSCodeObj && hit.owner.BGSCodeObj.PlaySound is Function) {
+						var dir:int="soundDirection" in hit?int(hit.soundDirection):(now>prior?1:-1);
+						hit.owner.BGSCodeObj.PlaySound(dir<0?"UIBarterHorizontalLeft":"UIBarterHorizontalRight");
+					}
+					log("DEF_UI: "+hit.selectionKey+" "+prior+" -> "+now+" "+hit.label);
+				} else log("category: "+obj.name+" "+hit.event+(hit.direct?" (live tab)":""));
 			} finally {swallowClick=oldSwallow;}
 		}
 
@@ -1067,11 +1130,19 @@ package
 			}
 			return null;
 		}
+		private function isInspect(root:Object):Boolean
+		{
+			var clip:MovieClip=root as MovieClip;
+			return root && (("inspectMode" in root && root.inspectMode===true) ||
+				("_inspectMode" in root && root._inspectMode===true) ||
+				(clip && clip.currentFrameLabel=="InspectMode"));
+		}
 		private function examineHit(p:Point):Boolean
 		{
 			var root:Object=examineRoot(menuRoot() as DisplayObjectContainer);
 			if(!root || !root.AllowRotate()) return false;
-			var inspect:Boolean=("inspectMode" in root && root.inspectMode===true) || ("_inspectMode" in root && root._inspectMode===true);
+			var inspect:Boolean=isInspect(root);
+			if("enteringText" in root && root.enteringText) return false;
 			var catcher:DisplayObject=root.ItemCatcher as DisplayObject;
 			if(promptAt(root as DisplayObjectContainer,p) || entryAt(root as DisplayObjectContainer,p,0)) return false;
 			var inCatcher:Boolean=catcher && catcher.stage && catcher.getBounds(stage).contains(p.x,p.y);
@@ -1352,7 +1423,7 @@ package
 				if(a_kind=="previewZoomIn" || a_kind=="previewZoomOut") {
 					var obj:Object=examineRoot(menuRoot() as DisplayObjectContainer);
 					var fn:String=a_kind=="previewZoomIn"?"ZoomIn":"ZoomOut";
-					if(obj && obj.BGSCodeObj && obj.BGSCodeObj[fn] is Function) {obj.BGSCodeObj[fn]();return true;}
+					if(isInspect(obj) && obj.BGSCodeObj && obj.BGSCodeObj[fn] is Function) {obj.BGSCodeObj[fn]();return true;}
 					return false;
 				}
 				if(a_kind=="begin") drawProbe(p);

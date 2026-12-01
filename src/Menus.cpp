@@ -143,7 +143,7 @@ namespace Menus
 					menu->SetMouseRotation(true);g_previewRotating=true;
 				}
 				PreviewCursor(menu,e.x,e.y);
-			} else if(g_previewPoints.size()==2 && g_previewPeak==2 && menu->inspectMode) {
+			} else if(g_previewPoints.size()==2 && g_previewPeak==2) {
 				auto other=g_previewPoints.begin();if(other==it) ++other;
 				const float before=std::hypot(old.x-other->second.x,old.y-other->second.y);
 				const float after=std::hypot(e.x-other->second.x,e.y-other->second.y);
