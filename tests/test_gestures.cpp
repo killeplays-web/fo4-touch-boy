@@ -123,7 +123,8 @@ static void MissedReleaseIsClosed()
 	Recognizer r;
 	r.OnDown(0, 0, 0);
 	auto a = r.OnDown(300, 300, 50);
-	CHECK(Has(a, Kind::End));
+	CHECK(!Has(a, Kind::End));
+	CHECK(!Has(a, Kind::Tap));
 	CHECK(Has(a, Kind::Begin));
 	CHECK(r.Down());
 }
@@ -186,6 +187,7 @@ static void NativeMapping()
 	CHECK(std::abs(x-406)<0.001f && std::abs(y-350)<0.001f);
 	CHECK(!ViewportPoint(10,350,876,700,876,700,32,0,810,700,x,y));
 	CHECK(!ViewportPoint(875,350,876,700,876,700,32,0,810,700,x,y));
+	CHECK(!ViewportPoint(438,350,876,700,876,700,32,0,std::numeric_limits<float>::quiet_NaN(),700,x,y));
 }
 
 int main()

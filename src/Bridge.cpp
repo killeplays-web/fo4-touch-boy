@@ -257,7 +257,7 @@ namespace Bridge
 			if (result.IsUInt()) {
 				return static_cast<int>(result.GetUInt());
 			}
-			return result.IsNumber() ? static_cast<int>(result.GetNumber()) : 0;
+			return result.IsNumber() && std::isfinite(result.GetNumber()) && result.GetNumber()>=0 && result.GetNumber()<=3 ? static_cast<int>(result.GetNumber()) : -1;
 		}
 
 		int SafeTap(Scaleform::GFx::Movie* a_movie, const Scaleform::GFx::Value* a_args, const char* a_method)
@@ -305,12 +305,15 @@ namespace Bridge
 		movie->GetViewport(&vp);
 		const auto vis = movie->GetVisibleFrameRect();  // the part of the stage shown across the viewport
 		const float vw = vis.x2 - vis.x1, vh = vis.y2 - vis.y1;
-		if (vw <= 0 || vh <= 0 || vp.width <= 0 || vp.height <= 0) {
+		if (!std::isfinite(vis.x1) || !std::isfinite(vis.y1) || !std::isfinite(vw) || !std::isfinite(vh) || vw <= 0 || vh <= 0 || vp.width <= 0 || vp.height <= 0) {
 			return false;
 		}
 		float vx=0,vy=0;
 		if(!NativeScreenMath::ViewportPoint(a_x,a_y,a_w,a_h,float(vp.bufferWidth),float(vp.bufferHeight),
-			float(vp.left),float(vp.top),float(vp.width),float(vp.height),vx,vy)) return false;
+			float(vp.left),float(vp.top),float(vp.width),float(vp.height),vx,vy)) {
+			if(Config::Get().screenDiagnostics) REX::INFO("stage mapping rejected {} image ({},{}) size {}x{} buffer {}x{} viewport {},{} {}x{}",a_menu->menuName.c_str(),a_x,a_y,a_w,a_h,vp.bufferWidth,vp.bufferHeight,vp.left,vp.top,vp.width,vp.height);
+			return false;
+		}
 		a_x=vis.x1+vx/vp.width*vw;
 		a_y=vis.y1+vy/vp.height*vh;
 		return true;

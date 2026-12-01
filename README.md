@@ -5,9 +5,7 @@ terminals, barter, containers, notes and books, dialogue, message boxes and lock
 During normal gameplay the mod does nothing except keep finger taps from firing your weapon or turning the
 camera.
 
-**Status: 0.2.2 diagnostic build.** Drag scrolling with momentum, cursor placement under the finger and
-gameplay blocking are implemented. The log is deliberately verbose so touch can be calibrated on real
-hardware.
+**Status: 0.4.0 test candidate for Fallout 4 1.11.240 / F4SE 0.7.9.** Native picker and menu interaction changes require Steam Deck runtime verification. Install DLL, INI and SWF together. See docs/v0.4.0.md.
 
 ## Requirements
 

@@ -202,7 +202,7 @@ package
 		private function findQuantity(c:DisplayObjectContainer,depth:int=0):Object
 		{
 			if(!c || depth>MAX_DEPTH || !c.visible || c.alpha<=0 || c==this || c==parent) return null;
-			if(isQuantity(c) && "opened" in c) return c;
+			if(isQuantity(c) && ("opened" in c || (stage.focus && c.contains(stage.focus)))) return c;
 			var o:Object=c;
 			if("QuantityMenu_mc" in o && isQuantity(o.QuantityMenu_mc) && "opened" in o.QuantityMenu_mc) return o.QuantityMenu_mc;
 			for(var i:int=c.numChildren-1;i>=0;--i) {
@@ -249,7 +249,7 @@ package
 			var bar:Object=modern?q.Slider_mc:("QuantityScrollbar_mc" in q?q.QuantityScrollbar_mc:null);
 			if(!bar) return null;
 			var track:DisplayObject=childNamed(bar,modern?"SliderBackground_mc":"Track_mc");
-			if(!track) track=childNamed(bar,modern?"SliderBackground_mc":"BarCatcher_mc");
+			if(!track) track=childNamed(bar,modern?"Track_mc":"BarCatcher_mc");
 			var low:String=modern?"minValue":"MinValue",high:String=modern?"maxValue":"MaxValue";
 			if(!track || !(low in bar) || !(high in bar) || !("value" in bar)) return null;
 			var min:Number=Number(bar[low]),max:Number=Number(bar[high]);
@@ -272,6 +272,7 @@ package
 			if(!isQuantity(q)) return false;
 			var parts:Object=sliderParts(q);
 			if(!parts || (!allowOutside && !sliderHit(parts,p))) return false;
+			if(allowOutside && activeQuantity()!=q) return false;
 			var track:DisplayObject=parts.track as DisplayObject;
 			var bounds:Rectangle=track.getBounds(track),pt:Point=track.globalToLocal(p);
 			if(bounds.width<=0) return false;
@@ -718,9 +719,9 @@ package
 				log("tap: selected entry " + hit.index + " in " + where);
 				return 1;
 			} catch (e:Error) {
-				log("tapAt failed: " + e.toString());
+				log("tapAt failed (consumed safely): " + e.toString());
 			}
-			return 0;
+			return 3;
 		}
 
 		// The visible list entry under a_p: { list, index }, or null. Front-most children are searched first.
@@ -960,6 +961,7 @@ package
 			if (velocity == 0) {
 				return;
 			}
+			if(activeQuantity() || !targetObj || !targetObj.stage || !targetObj.visible) {velocity=0;return;}
 			var now:int = getTimer();
 			var dt:Number = Math.min(0.1, (now - lastFrame) / 1000);
 			lastFrame = now;

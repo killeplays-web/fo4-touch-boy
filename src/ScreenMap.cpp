@@ -137,7 +137,7 @@ namespace ScreenMap
 		Result NativeMap(const std::string& menuName,float fx,float fy,float cw,float ch,float& x,float& y,bool log)
 		{
 			// Do not even resolve private picker IDs on an unverified runtime.
-			if(!g_verifiedRuntime) return Result::unavailable;
+			if(!g_verifiedRuntime) {if(log) REX::INFO("native pick {} unavailable: unsupported runtime",menuName);return Result::unavailable;}
 			static Native n;
 			static const bool verified=n.Valid();
 			static bool reported=false;
@@ -145,7 +145,7 @@ namespace ScreenMap
 				reported=true;
 				REX::INFO("native screen picker: verified 1.11.240 call sites = {}",verified);
 			}
-			if(!verified) return Result::unavailable;
+			if(!verified) {if(log) REX::INFO("native pick {} unavailable: signature validation failed",menuName);return Result::unavailable;}
 			auto* main=RE::Main::GetSingleton();
 			// UI input is processed on the game thread. Never run native picking
 			// from a worker, even when a movie is created there.

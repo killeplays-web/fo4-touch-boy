@@ -63,10 +63,8 @@ namespace Gestures
 		std::vector<Action> OnDown(float a_x, float a_y, std::uint32_t a_ms)
 		{
 			std::vector<Action> out;
-			if (_down) {  // a missed release: finish the old press first
-				auto end = OnUp(_lastX, _lastY, a_ms);
-				out.insert(out.end(), end.begin(), end.end());
-			}
+			// Missing release: do not synthesize a tap or fling.
+			if (_down) { _samples.clear(); }
 			_down = true;
 			_dragging = false;
 			_longFired = false;

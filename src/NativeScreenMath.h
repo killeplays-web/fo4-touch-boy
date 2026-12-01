@@ -21,6 +21,8 @@ namespace NativeScreenMath
 		float left,float top,float viewportW,float viewportH,float& vx,float& vy)
 	{
 		if(!std::isfinite(x)||!std::isfinite(y)||!std::isfinite(w)||!std::isfinite(h)||
+			!std::isfinite(bufferW)||!std::isfinite(bufferH)||!std::isfinite(left)||!std::isfinite(top)||
+			!std::isfinite(viewportW)||!std::isfinite(viewportH)||
 			w<=0||h<=0||bufferW<=0||bufferH<=0||viewportW<=0||viewportH<=0) return false;
 		vx=x/w*bufferW-left;vy=y/h*bufferH-top;
 		return vx>=0&&vy>=0&&vx<=viewportW&&vy<=viewportH;

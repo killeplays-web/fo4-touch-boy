@@ -66,6 +66,8 @@ namespace Menus
 		bool  g_savedIgnoreKBM = false;
 		bool g_screenGestureValid = false;
 		bool g_mapCapture = false;
+		std::set<std::uint32_t> g_mapContacts;
+		bool g_mapCanceled = false;
 		struct PreviewPoint { float x,y; };
 		std::map<std::uint32_t,PreviewPoint> g_previewPoints;
 		bool g_previewRotating=false;
@@ -104,6 +106,7 @@ namespace Menus
 						!Bridge::Send(top.menu,"previewHit",x,y,0,0,0,0,0,0)) return false;
 				}
 				g_previewPoints[e.id]={e.x,e.y};
+				if(Config::Get().logInput) REX::INFO("examine: captured contact {}",e.id);
 				if(g_previewRotating) {menu->SetMouseRotation(false);g_previewRotating=false;}
 				g_previewZoom=0;
 				return true;
@@ -118,6 +121,7 @@ namespace Menus
 			const auto old=it->second;
 			if(g_previewPoints.size()==1) {
 				if(!g_previewRotating) {
+					if(std::hypot(e.x-old.x,e.y-old.y)<0.5f) return true;
 					PreviewCursor(menu,old.x,old.y);
 					menu->SetMouseRotation(true);g_previewRotating=true;
 				}
@@ -539,6 +543,9 @@ namespace Menus
 			}
 			const int result = Bridge::Tap(a_top.menu, x, y, w, h);
 			switch (result) {
+			case -1:
+				REX::WARN("tap ignored: bridge unavailable in {}",a_top.name);
+				break;
 			case 3: // bridge invoked a native header, prompt, modal control, or consumed the tap
 				break;
 			case 2:
@@ -588,7 +595,10 @@ namespace Menus
 					const float ratio = moved > 0.5f ? std::hypot(mx - px, my - py) / moved : 1.0f;
 					ok = Bridge::Send(a_top.menu, kind, mx, my, mx - px, my - py, a.vx * ratio, a.vy * ratio, 0, 0);
 				} else if (on3D) {
-					if (g_screenGestureValid) { Bridge::Send(a_top.menu, "cancel", 0, 0, 0, 0, 0, 0, 0, 0); }
+					if (g_screenGestureValid) {
+						Bridge::Send(a_top.menu, "cancel", 0, 0, 0, 0, 0, 0, 0, 0);
+						if(Config::Get().logInput) REX::INFO("gesture canceled in {} at ({},{}): screen or viewport rejected {}",a_top.name,a.x,a.y,kind);
+					}
 					g_screenGestureValid = false;
 					continue; // never send desktop coordinates to a wrist/terminal movie
 				} else {
@@ -638,7 +648,7 @@ namespace Menus
 					g_gestures = Gestures::Recognizer(Config::Get().gestures);
 				}
 				g_gestureMenu = top.menu ? top.name : std::string{};
-				g_mapCapture=false;
+				g_mapCapture=false;g_mapContacts.clear();g_mapCanceled=false;g_screenGestureValid=false;
 				ResetInventory(true);
 				Pad::ClearPrompt();
 				if(g_previewRotating) {
@@ -676,19 +686,24 @@ namespace Menus
 					const bool mapped=e.type!=TouchInput::Type::kCancel &&
 						ScreenMap::Map(top.name,e.x,e.y,size.w,size.h,x,y,e.type==TouchInput::Type::kDown && Config::Get().logInput) &&
 						Bridge::ToStage(top.menu,tune.menuW,tune.menuH,x,y);
-					if(mapped && (g_mapCapture || (e.primary && e.type==TouchInput::Type::kDown))) {
-						const char* kind=e.type==TouchInput::Type::kDown?"contactDown":e.type==TouchInput::Type::kMove?"contactMove":"contactUp";
-						if(Bridge::Send(top.menu,kind,x,y,static_cast<float>(e.id),e.primary?1.0f:0.0f,0,0,0,0)) {
-							g_mapCapture=true;
-							g_gestures=Gestures::Recognizer(Config::Get().gestures);
-							continue;
-						}
-					}
 					if(g_mapCapture) {
-						if(!mapped) Bridge::Send(top.menu,"cancel",0,0,0,0,0,0,0,0);
-						// Never turn a remaining map contact into an inventory click.
-						if(e.type!=TouchInput::Type::kDown || !e.primary) continue;
-						g_mapCapture=false;
+						if(e.type==TouchInput::Type::kDown) g_mapContacts.insert(e.id);
+						if(!g_mapCanceled && mapped) {
+							const char* kind=e.type==TouchInput::Type::kDown?"contactDown":e.type==TouchInput::Type::kMove?"contactMove":"contactUp";
+							if(!Bridge::Send(top.menu,kind,x,y,static_cast<float>(e.id),e.primary?1.0f:0.0f,0,0,0,0)) g_mapCanceled=true;
+						} else g_mapCanceled=true;
+						if(g_mapCanceled) Bridge::Send(top.menu,"cancel",0,0,0,0,0,0,0,0);
+						if(e.type==TouchInput::Type::kUp) g_mapContacts.erase(e.id);
+						if(e.type==TouchInput::Type::kCancel) g_mapContacts.clear();
+						if(g_mapContacts.empty()) {g_mapCapture=false;g_mapCanceled=false;}
+						continue;
+					}
+					if(mapped && e.primary && e.type==TouchInput::Type::kDown &&
+						Bridge::Send(top.menu,"contactDown",x,y,static_cast<float>(e.id),1,0,0,0,0)) {
+						g_mapCapture=true;g_mapContacts.insert(e.id);g_mapCanceled=false;
+						g_gestures=Gestures::Recognizer(Config::Get().gestures);
+						if(Config::Get().logInput) REX::INFO("map: captured contact {}",e.id);
+						continue;
 					}
 				}
 				if (e.type == TouchInput::Type::kCancel) {
@@ -720,6 +735,7 @@ namespace Menus
 				std::vector<Gestures::Action> actions;
 				switch (e.type) {
 				case TouchInput::Type::kDown:
+					if(g_gestures.Down()) Bridge::Send(top.menu,"cancel",0,0,0,0,0,0,0,0);
 					g_overrideLogs = std::min(g_overrideLogs, 50);  // log the first moves of each touch
 					actions = g_gestures.OnDown(e.x, e.y, e.ms);
 					break;
@@ -736,7 +752,7 @@ namespace Menus
 				const auto current=TopTouchMenu();
 				if(current.menu!=top.menu) {
 					g_gestures=Gestures::Recognizer(Config::Get().gestures);
-					g_mapCapture=false;Pad::ClearPrompt();
+					g_mapCapture=false;g_mapContacts.clear();g_mapCanceled=false;g_screenGestureValid=false;Pad::ClearPrompt();
 					return;
 				}
 			}
