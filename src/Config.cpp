@@ -112,6 +112,9 @@ namespace Config
 		s.flingFriction = Float(L"Touch", L"fFlingFriction", s.flingFriction);
 		s.swallowPointer = Int(L"Touch", L"bSwallowPointerClick", 1) != 0;
 		s.logInput = Int(L"Debug", L"bLogInput", 1) != 0;
+		s.showTouchProbe = Int(L"Debug", L"bShowTouchProbe", 0) != 0;
+		s.loadingModelTouch = Int(L"ModelPreview", L"bLoadingScreenTouch", 1) != 0;
+		s.examineModelTouch = Int(L"ModelPreview", L"bExamineTouch", 1) != 0;
 
 		std::stringstream list(String("General", "sMenus", kDefaultMenus));
 		for (std::string item; std::getline(list, item, ',');) {
@@ -121,6 +124,8 @@ namespace Config
 				s.menus.insert(item);
 			}
 		}
+		// Loading support is separate from normal touch-menu navigation. Keep old INIs working.
+		if(s.loadingModelTouch) s.menus.insert("LoadingMenu");
 		g_settings = std::move(s);
 
 		REX::INFO("config: input style {}", g_settings.inputStyle == InputStyle::kController ? "controller" : "mouse");

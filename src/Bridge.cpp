@@ -49,6 +49,7 @@ namespace Bridge
 				a_params.movie->CreateObject(a_params.retVal);
 				a_params.retVal->SetMember("flingFriction", Scaleform::GFx::Value(static_cast<double>(cfg.flingFriction)));
 				a_params.retVal->SetMember("logInput", Scaleform::GFx::Value(cfg.logInput));
+				a_params.retVal->SetMember("showTouchProbe", Scaleform::GFx::Value(cfg.showTouchProbe));
 			}
 		};
 
@@ -132,7 +133,7 @@ namespace Bridge
 			if (Config::Get().logInput) {
 				REX::INFO("movie loaded: {}", name);
 			}
-			if (Config::Get().enabled && Config::IsTouchMenu(name)) {
+			if (Config::Get().enabled && (Config::IsTouchMenu(name) || name == "ButtonBarMenu") && name != "LoadingMenu") {
 				Inject(a_movie, name);
 			}
 			return true;
@@ -177,14 +178,14 @@ namespace Bridge
 
 	namespace
 	{
-		int TapImpl(Scaleform::GFx::Movie* a_movie, const Scaleform::GFx::Value* a_args)
+		int TapImpl(Scaleform::GFx::Movie* a_movie, const Scaleform::GFx::Value* a_args, const char* a_method)
 		{
 			Scaleform::GFx::Value bridge;
 			if (!GetBridge(a_movie, &bridge)) {
 				return -1;
 			}
 			Scaleform::GFx::Value result;
-			if (!bridge.Invoke("tapAt", &result, a_args, 4)) {
+			if (!bridge.Invoke(a_method, &result, a_args, 4)) {
 				return -1;
 			}
 			if (result.IsInt()) {
@@ -196,10 +197,10 @@ namespace Bridge
 			return result.IsNumber() ? static_cast<int>(result.GetNumber()) : 0;
 		}
 
-		int SafeTap(Scaleform::GFx::Movie* a_movie, const Scaleform::GFx::Value* a_args)
+		int SafeTap(Scaleform::GFx::Movie* a_movie, const Scaleform::GFx::Value* a_args, const char* a_method)
 		{
 			__try {
-				return TapImpl(a_movie, a_args);
+				return TapImpl(a_movie, a_args, a_method);
 			} __except (EXCEPTION_EXECUTE_HANDLER) {
 				return -1;
 			}
@@ -217,7 +218,15 @@ namespace Bridge
 			Scaleform::GFx::Value(static_cast<double>(a_clientW)),
 			Scaleform::GFx::Value(static_cast<double>(a_clientH)),
 		};
-		return SafeTap(a_menu->uiMovie.get(), args);
+		return SafeTap(a_menu->uiMovie.get(), args, "tapAt");
+	}
+
+	bool TapPrompt(RE::IMenu* a_menu,float x,float y,float w,float h)
+	{
+		if(!a_menu || !a_menu->uiMovie || !ToStage(a_menu,w,h,x,y)) return false;
+		const Scaleform::GFx::Value args[]{Scaleform::GFx::Value(double(x)),Scaleform::GFx::Value(double(y)),
+			Scaleform::GFx::Value(0.0),Scaleform::GFx::Value(0.0)};
+		return SafeTap(a_menu->uiMovie.get(),args,"promptTap")==3;
 	}
 
 	// 3D menus: position on the image the menu is drawn into (a_w x a_h, what the screen mesh shows) -> Flash

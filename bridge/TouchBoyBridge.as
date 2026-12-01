@@ -3,6 +3,8 @@ package
 	import flash.display.DisplayObject;
 	import flash.display.DisplayObjectContainer;
 	import flash.display.MovieClip;
+	import flash.display.Sprite;
+	import flash.text.TextFormat;
 	import flash.events.Event;
 	import flash.events.MouseEvent;
 	import flash.geom.Point;
@@ -62,6 +64,12 @@ package
 		private var mapEligible:Boolean=false;
 		private var mapMask:DisplayObject;
 		private var mapBlocked:Boolean=false;
+		private var showTouchProbe:Boolean=false;
+		private var probe:Sprite;
+		private var probeUntil:int=0;
+		private var quantityOverlay:Sprite;
+		private var acceptOverlay:Sprite;
+		private var cancelOverlay:Sprite;
 
 		public function TouchBoyBridge()
 		{
@@ -84,6 +92,7 @@ package
 				var s:Object = helper.GetSettings();
 				friction = Number(s.flingFriction) || friction;
 				verbose = Boolean(s.logInput);
+				showTouchProbe=Boolean(s.showTouchProbe);
 			} catch (e:Error) {
 				helper = null;
 			}
@@ -163,6 +172,58 @@ package
 			return 0;
 		}
 
+		private function overlayButton(label:String):Sprite
+		{
+			var s:Sprite=new Sprite();
+			s.graphics.beginFill(0x101010,0.9);
+			s.graphics.lineStyle(2,0xFFFFFF,0.85);
+			s.graphics.drawRoundRect(0,0,126,42,8,8);
+			s.graphics.endFill();
+			var tf:TextField=new TextField();
+			tf.defaultTextFormat=new TextFormat("_sans",18,0xFFFFFF,true,null,null,null,null,"center");
+			tf.width=126;tf.height=32;tf.y=9;tf.text=label;
+			tf.selectable=false;tf.mouseEnabled=false;
+			s.addChild(tf);s.mouseEnabled=false;s.mouseChildren=false;
+			return s;
+		}
+
+		private function updateQuantityOverlay():void
+		{
+			var q:Object=activeQuantity(),root:Object=menuRoot();
+			if(!q || !root || !(root.onQuantityAccepted is Function) || !(root.onQuantityCanceled is Function)) {
+				if(quantityOverlay) quantityOverlay.visible=false;
+				return;
+			}
+			if(!quantityOverlay) {
+				quantityOverlay=new Sprite();
+				quantityOverlay.mouseEnabled=false;quantityOverlay.mouseChildren=false;
+				acceptOverlay=overlayButton("CONFIRM");
+				cancelOverlay=overlayButton("CANCEL");cancelOverlay.x=138;
+				quantityOverlay.addChild(acceptOverlay);quantityOverlay.addChild(cancelOverlay);addChild(quantityOverlay);
+			}
+			var qd:DisplayObject=q as DisplayObject;
+			if(!qd) {quantityOverlay.visible=false;return;}
+			var r:Rectangle=qd.getBounds(stage);
+			var px:Number=Math.max(8,Math.min(stage.stageWidth-272,r.x+r.width/2-132));
+			var py:Number=r.bottom+8;
+			if(py+42>stage.stageHeight-10) py=r.top-50;
+			if(py<0) {quantityOverlay.visible=false;return;}
+			var pos:Point=globalToLocal(new Point(px,py));
+			quantityOverlay.x=pos.x;quantityOverlay.y=pos.y;quantityOverlay.visible=true;
+		}
+
+		private function drawProbe(p:Point):void
+		{
+			if(!showTouchProbe) return;
+			if(!probe) {probe=new Sprite();probe.mouseEnabled=false;probe.mouseChildren=false;addChild(probe);}
+			probe.graphics.clear();
+			probe.graphics.lineStyle(2,0xFF00FF,1);
+			probe.graphics.drawCircle(0,0,10);
+			probe.graphics.moveTo(-16,0);probe.graphics.lineTo(16,0);
+			probe.graphics.moveTo(0,-16);probe.graphics.lineTo(0,16);
+			var q:Point=globalToLocal(p);probe.x=q.x;probe.y=q.y;probe.visible=true;probeUntil=getTimer()+1800;
+		}
+
 		private function activeQuantity():Object
 		{
 			var root:Object=menuRoot();
@@ -211,6 +272,30 @@ package
 				}
 			}
 			return null;
+		}
+
+		public function promptTap(a_x:Number,a_y:Number,a_clientW:Number,a_clientH:Number):int
+		{
+			try {
+				var p:Point=toStage(a_x,a_y,a_clientW,a_clientH);
+				var prompt:Object=promptAt(host as DisplayObjectContainer,p);
+				if(!prompt) return 0;
+				if(prompt.ButtonVisible && !prompt.ButtonDisabled) prompt.onTextClick(new MouseEvent(MouseEvent.CLICK));
+				return 3;
+			} catch(e:Error) {log("promptTap: "+e.toString());}
+			return 0;
+		}
+
+		private function examineHit(p:Point):Boolean
+		{
+			var root:Object=menuRoot();
+			if(!root || !("ItemCatcher" in root) || !("AllowRotate" in root) || !root.AllowRotate()) return false;
+			if(!visibleHit(root.ItemCatcher as DisplayObject,p)) return false;
+			if(promptAt(root as DisplayObjectContainer,p) || entryAt(root as DisplayObjectContainer,p,0)) return false;
+			var lists:Array=[];
+			collect(root as DisplayObjectContainer,0,lists);
+			for each(var list:Object in lists) if(list.bounds.contains(p.x,p.y)) return false;
+			return true;
 		}
 
 		private function currentMap(p:Point):Object
@@ -310,6 +395,14 @@ package
 			try {
 				var p:Point = toStage(a_x, a_y, a_clientW, a_clientH);
 				if(a_kind.indexOf("contact")==0) return mapContact(a_kind,p,String(uint(a_dx)));
+				if(a_kind=="previewHit") return examineHit(p);
+				if(a_kind=="previewZoomIn" || a_kind=="previewZoomOut") {
+					var obj:Object=menuRoot();
+					var fn:String=a_kind=="previewZoomIn"?"ZoomIn":"ZoomOut";
+					if(obj && obj.BGSCodeObj && obj.BGSCodeObj[fn] is Function) {obj.BGSCodeObj[fn]();return true;}
+					return false;
+				}
+				if(a_kind=="begin") drawProbe(p);
 				switch (a_kind) {
 					case "begin":
 						var wasFlinging:Boolean = velocity != 0;
@@ -381,10 +474,18 @@ package
 				// Modal, header and button prompts outrank item lists.
 				if(swallowClick) { swallowClick=false; return 3; }
 				var quantity:Object=activeQuantity();
-				if(quantity && quantityAt(quantity,p)) return 3;
+				if(quantity) {
+					updateQuantityOverlay();
+					var qr:Object=menuRoot();
+					if(quantityOverlay && quantityOverlay.visible && qr) {
+						if(visibleHit(acceptOverlay,p)) {quantityOverlay.visible=false;qr.onQuantityAccepted();return 3;}
+						if(visibleHit(cancelOverlay,p)) {quantityOverlay.visible=false;qr.onQuantityCanceled();return 3;}
+					}
+					if(quantityAt(quantity,p)) return 3;
+				}
 				var root:Object=menuRoot();
 				if(!quantity && headerHit(p,true)) return 3;
-				var prompt:Object=promptAt(root as DisplayObjectContainer,p);
+				var prompt:Object=promptAt(host as DisplayObjectContainer,p);
 				if(prompt) {
 					if(prompt.ButtonVisible && !prompt.ButtonDisabled) prompt.onTextClick(new MouseEvent(MouseEvent.CLICK));
 					return 3;
@@ -667,6 +768,8 @@ package
 
 		private function onFrame(a_event:Event):void
 		{
+			try {updateQuantityOverlay();} catch(e:Error) {if(quantityOverlay) quantityOverlay.visible=false;}
+			if(probe && getTimer()>probeUntil) probe.visible=false;
 			if (velocity == 0) {
 				return;
 			}

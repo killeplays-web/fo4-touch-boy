@@ -2,6 +2,9 @@
 
 #include "Config.h"
 #include "Gestures.h"
+#include "Pad.h"
+#include <algorithm>
+#include <cmath>
 
 #include <F4SE/F4SE.h>
 
@@ -21,6 +24,7 @@ namespace Menus
 	bool InjectClicks();
 	bool AnyTouchMenuOpen();
 	void FingerDown();
+	bool LoadingPreviewActive();
 }
 
 namespace TouchInput
@@ -124,8 +128,38 @@ namespace TouchInput
 		constexpr std::uint32_t kJumpWindowMs = 80;     // a jump this recent makes the next press a finger
 		constexpr std::uint32_t kPointerWindowMs = 500; // pointer messages this recent own the stream
 
+		// Separate loading-screen contact stream; does not depend on UI input frames.
+		struct LoadPoint { float x,y; };
+		std::map<std::uint32_t,LoadPoint> g_loadingPoints;
+		bool LoadingContact(Type type,float x,float y,bool primary,std::uint32_t id)
+		{
+			if(!Menus::LoadingPreviewActive()) { g_loadingPoints.clear();return false; }
+			if(type==Type::kCancel) {g_loadingPoints.clear();Pad::ClearLoading();return true;}
+			if(type==Type::kDown) {
+				if(primary) g_loadingPoints.clear();
+				g_loadingPoints[id]={x,y};Pad::ClearLoading();return true;
+			}
+			auto it=g_loadingPoints.find(id);
+			if(it==g_loadingPoints.end()) return true;
+			if(type==Type::kUp) {g_loadingPoints.erase(it);Pad::ClearLoading();return true;}
+			const auto old=it->second;
+			if(g_loadingPoints.size()==1) {
+				Pad::DriveLoading(0,0,(x-old.x)/18.0f,0,0,0);
+			} else if(g_loadingPoints.size()==2) {
+				auto other=g_loadingPoints.begin();
+				if(other->first==id) ++other;
+				const float before=std::hypot(old.x-other->second.x,old.y-other->second.y);
+				const float after=std::hypot(x-other->second.x,y-other->second.y);
+				const float zoom=(after-before)/18.0f;
+				Pad::DriveLoading((x-old.x)/32.0f,(old.y-y)/32.0f,0,0,std::max(0.0f,-zoom),std::max(0.0f,zoom));
+			} else Pad::ClearLoading();
+			it->second={x,y};
+			return true;
+		}
+
 		void Push(Type a_type, float a_x, float a_y, bool a_touch, bool a_primary = true, std::uint32_t a_id = 0)
 		{
+			if(a_touch && LoadingContact(a_type,a_x,a_y,a_primary,a_id)) return;
 			std::scoped_lock l{ g_lock };
 			if (g_queue.size() > 512) {  // the game thread stopped draining (loading screen): keep it bounded
 				g_queue.erase(g_queue.begin(), g_queue.begin() + 256);

@@ -12,6 +12,7 @@
 #include <RE/U/UI.h>
 #include <RE/B/ButtonEvent.h>
 #include <RE/L/LockpickingMenu.h>
+#include <RE/E/ExamineMenu.h>
 #include <RE/C/ControlMap.h>
 
 #include <cmath>
@@ -38,6 +39,7 @@ namespace Menus
 		std::mutex            g_openLock;
 		std::set<std::string> g_open;  // touch menus currently open
 		std::atomic<int>      g_openCount{ 0 };
+		std::atomic<bool>     g_loadingPreview{ false };
 
 		Gestures::Recognizer       g_gestures;
 		std::string                g_gestureMenu;  // menu the current gesture started in
@@ -62,6 +64,74 @@ namespace Menus
 		bool  g_savedIgnoreKBM = false;
 		bool g_screenGestureValid = false;
 		bool g_mapCapture = false;
+		struct PreviewPoint { float x,y; };
+		std::map<std::uint32_t,PreviewPoint> g_previewPoints;
+		bool g_previewRotating=false;
+		float g_previewZoom=0;
+		void ClearExamine(RE::ExamineMenu* menu)
+		{
+			if(menu && g_previewRotating) menu->SetMouseRotation(false);
+			g_previewPoints.clear();g_previewRotating=false;g_previewZoom=0;
+		}
+		void PreviewCursor(RE::ExamineMenu* menu,float x,float y)
+		{
+			auto size=TouchInput::GetClientSize();
+			auto* cursor=RE::MenuCursor::GetSingleton();
+			if(!cursor||size.w<=0||size.h<=0) return;
+			RE::CursorMoveEvent ev{};
+			ev.device=RE::INPUT_DEVICE::kMouse;
+			ev.eventType=RE::INPUT_EVENT_TYPE::kCursorMove;
+			ev.cursorPosX=cursor->minCursorX+static_cast<std::int32_t>(x/size.w*(cursor->maxCursorX-cursor->minCursorX));
+			ev.cursorPosY=cursor->minCursorY+static_cast<std::int32_t>(y/size.h*(cursor->maxCursorY-cursor->minCursorY));
+			cursor->cursorPosX=ev.cursorPosX;cursor->cursorPosY=ev.cursorPosY;
+			menu->OnCursorMoveEvent(&ev);
+		}
+		bool ExamineTouch(const Top& top,const TouchInput::Event& e)
+		{
+			auto* menu=static_cast<RE::ExamineMenu*>(top.menu);
+			if(e.type==TouchInput::Type::kCancel) {
+				const bool captured=!g_previewPoints.empty();
+				ClearExamine(menu);return captured;
+			}
+			if(e.type==TouchInput::Type::kDown) {
+				if(g_previewPoints.empty()) {
+					if(!e.primary || menu->textEntry) return false;
+					auto size=TouchInput::GetClientSize();
+					float x=e.x,y=e.y;
+					if(!Bridge::ToStage(top.menu,size.w,size.h,x,y) ||
+						!Bridge::Send(top.menu,"previewHit",x,y,0,0,0,0,0,0)) return false;
+				}
+				g_previewPoints[e.id]={e.x,e.y};
+				if(g_previewRotating) {menu->SetMouseRotation(false);g_previewRotating=false;}
+				g_previewZoom=0;
+				return true;
+			}
+			auto it=g_previewPoints.find(e.id);
+			if(it==g_previewPoints.end()) return false;
+			if(e.type==TouchInput::Type::kUp) {
+				g_previewPoints.erase(it);
+				if(g_previewRotating) {menu->SetMouseRotation(false);g_previewRotating=false;}
+				g_previewZoom=0;return true;
+			}
+			const auto old=it->second;
+			if(g_previewPoints.size()==1) {
+				if(!g_previewRotating) {
+					PreviewCursor(menu,old.x,old.y);
+					menu->SetMouseRotation(true);g_previewRotating=true;
+				}
+				PreviewCursor(menu,e.x,e.y);
+			} else if(g_previewPoints.size()==2 && menu->inspectMode) {
+				auto other=g_previewPoints.begin();if(other==it) ++other;
+				const float before=std::hypot(old.x-other->second.x,old.y-other->second.y);
+				const float after=std::hypot(e.x-other->second.x,e.y-other->second.y);
+				if(before>5 && after>5) g_previewZoom+=std::log(after/before);
+				if(std::abs(g_previewZoom)>=0.08f) {
+					Bridge::Send(top.menu,g_previewZoom>0?"previewZoomIn":"previewZoomOut",0,0,0,0,0,0,0,0);
+					g_previewZoom=0;
+				}
+			}
+			it->second={e.x,e.y};return true;
+		}
 		float g_beginX = 0, g_beginY = 0;  // where the current gesture started (client pixels)
 
 		bool ControllerStyle()
@@ -375,6 +445,12 @@ namespace Menus
 				}
 				break;
 			default:
+				if(result==0 && !ScreenMap::Is3DMenu(a_top.name) && a_top.name!="MessageBoxMenu" && a_top.name!="ExamineConfirmMenu") {
+					if(auto* ui=RE::UI::GetSingleton()) {
+						auto bar=ui->GetMenu("ButtonBarMenu");
+						if(bar && bar->OnStack() && Bridge::TapPrompt(bar.get(),a_x,a_y,size.w,size.h)) break;
+					}
+				}
 				Bridge::FlashClick(a_top.menu, clickX, clickY, clickW, clickH);
 				break;
 			}
@@ -477,14 +553,20 @@ namespace Menus
 				}
 				g_gestureMenu = top.menu ? top.name : std::string{};
 				g_mapCapture=false;
+				ClearExamine(nullptr);
 			}
 
 			for (const auto& e : g_events) {
 				if (!e.touch) {
 					continue;  // real mouse / trackpad: the game handles it as always
 				}
+				if(top.name=="LoadingMenu") continue;
 				if (top.menu && top.name == "LockpickingMenu" && Config::Get().lockpickTouch && Config::Get().enabled) {
 					LockpickFinger(top.menu, e);  // every finger, each on its own
+					continue;
+				}
+				if(top.menu && top.name=="ExamineMenu" && ControllerStyle() && Config::Get().examineModelTouch && ExamineTouch(top,e)) {
+					g_gestures=Gestures::Recognizer(Config::Get().gestures);
 					continue;
 				}
 				// Give the map viewport first refusal on every contact, including secondary fingers.
@@ -567,7 +649,7 @@ namespace Menus
 		void UpdateMenuState(const Top& a_top)
 		{
 			const auto& cfg = Config::Get();
-			g_inject = a_top.menu && cfg.injectClicks && !ControllerStyle() && a_top.name != "LockpickingMenu" &&
+			g_inject = a_top.menu && cfg.injectClicks && !ControllerStyle() && a_top.name != "LockpickingMenu" && a_top.name != "LoadingMenu" &&
 			           (!ScreenMap::Is3DMenu(a_top.name) || cfg.pipboyCursor);
 			if (a_top.menu && a_top.name == "LockpickingMenu" && !g_lockAdvance && cfg.lockpickTouch) {
 				g_lockAdvance = Hooks::PatchVfunc<Advance_t>(a_top.menu, 4, &HookedLockAdvance);  // IMenu::AdvanceMovie
@@ -640,6 +722,10 @@ namespace Menus
 				RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override
 			{
 				const std::string name{ a_event.menuName.c_str() };
+				if(name=="LoadingMenu") {
+					g_loadingPreview=a_event.opening && Config::Get().loadingModelTouch && ControllerStyle();
+					Pad::ClearLoading();
+				}
 				if (!Config::IsTouchMenu(name)) {
 					return RE::BSEventNotifyControl::kContinue;
 				}
@@ -661,7 +747,7 @@ namespace Menus
 				} else if (a_event.opening) {
 					// ready for the very first tap, before the next input frame updates it
 					const auto& cfg = Config::Get();
-					g_inject = cfg.injectClicks && cfg.inputStyle == Config::InputStyle::kMouse && name != "LockpickingMenu" &&
+					g_inject = cfg.injectClicks && cfg.inputStyle == Config::InputStyle::kMouse && name != "LockpickingMenu" && name != "LoadingMenu" &&
 					           (!ScreenMap::Is3DMenu(name) || cfg.pipboyCursor);
 				}
 				ApplyForceOS(count > 0);
@@ -719,6 +805,11 @@ namespace Menus
 	bool InjectClicks()
 	{
 		return g_inject.load();
+	}
+
+	bool LoadingPreviewActive()
+	{
+		return g_loadingPreview.load();
 	}
 
 	bool AnyTouchMenuOpen()

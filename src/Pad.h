@@ -25,5 +25,7 @@ namespace Pad
 
 	bool Install();                           // hook XInputGetState in Fallout4.exe's imports
 	bool Installed();
+	void DriveLoading(float lx,float ly,float rx,float ry,float lt,float rt);
+	void ClearLoading();
 	void Press(std::uint16_t a_buttons, const char* a_why);  // one press: held ~70 ms, then released
 }

@@ -48,7 +48,7 @@ namespace Config
 			float menuW, menuH;  // menu size in its own coordinates
 			float scaleX{ 1 }, scaleY{ 1 }, offsetX{ 0 }, offsetY{ 0 };  // fine tuning of the mapping
 		};
-		ScreenTune            pipboy{ 876, 700, 1, 1, 0, 50 };  // vanilla PipboyMenu.swf; offsetY estimated from a log
+		ScreenTune            pipboy{ 876, 700 };  // no guessed vertical offset
 		ScreenTune            terminal{ 826, 700 };   // vanilla TerminalMenu.swf
 		bool                  injectClicks{ true };   // press the game's mouse button for a finger in menus (Desktop Mode)
 		bool                  menuClicksAreTouch{ true }; // in touch menus every left click is a finger (Gaming Mode)
@@ -60,6 +60,9 @@ namespace Config
 		float                 lockTurnDeg{ 15.0f };   // clockwise rotation of a lock finger that starts the turn
 		bool                  terminalTwoFingerBack{ true };  // second finger in a terminal = back (Tab)
 		bool                  swallowPointer{ true }; // stop Windows' duplicate click promoted from WM_POINTER
+		bool                  showTouchProbe{ false }; // visualize mapped stage coordinate
+		bool                  loadingModelTouch{ true };
+		bool                  examineModelTouch{ true };
 		bool                  logInput{ true };       // verbose input diagnostics (first builds)
 		std::set<std::string> menus;                  // menus that take touch
 	};

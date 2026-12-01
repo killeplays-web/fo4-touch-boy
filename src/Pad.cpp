@@ -11,9 +11,13 @@
 #include <Windows.h>
 
 #include <cctype>
+#include <algorithm>
+#include <cmath>
 #include <deque>
 #include <mutex>
 #include <string>
+
+namespace Menus { bool LoadingPreviewActive(); }
 
 namespace Pad
 {
@@ -48,7 +52,20 @@ namespace Pad
 		std::mutex        g_lock;
 		std::deque<Pulse> g_pulses;
 		DWORD             g_packetBias = 0;
-		std::uint16_t     g_lastAdded = 0;
+			std::uint16_t     g_lastAdded = 0;
+		struct Axes {
+			SHORT lx{},ly{},rx{},ry{};
+			BYTE lt{},rt{};
+			bool operator==(const Axes&) const = default;
+		};
+		Axes g_loadingAxes{},g_lastAxes{};
+		std::uint32_t g_axesTime=0;
+		Axes CurrentAxes()
+		{
+			std::scoped_lock l{g_lock};
+			if(!Menus::LoadingPreviewActive() || TouchInput::NowMs()-g_axesTime>65) return {};
+			return g_loadingAxes;
+		}
 
 		constexpr std::uint32_t kHoldMs = 70;  // long enough for a few game polls
 		constexpr std::uint32_t kGapMs = 50;   // released before the next press, so presses don't merge
@@ -81,10 +98,19 @@ namespace Pad
 				return a_result;
 			}
 			const auto add = Current();
-			if (add != g_lastAdded) {
+			const auto axes=CurrentAxes();
+			if (add != g_lastAdded || !(axes==g_lastAxes)) {
 				++g_packetBias;  // the state changed: the game only re-reads it when the packet number moves
 				g_lastAdded = add;
+				g_lastAxes=axes;
 			}
+			auto blend=[](SHORT real,SHORT touch){ return std::abs(int(touch))>std::abs(int(real))?touch:real; };
+			a_state->pad.sThumbLX=blend(a_state->pad.sThumbLX,axes.lx);
+			a_state->pad.sThumbLY=blend(a_state->pad.sThumbLY,axes.ly);
+			a_state->pad.sThumbRX=blend(a_state->pad.sThumbRX,axes.rx);
+			a_state->pad.sThumbRY=blend(a_state->pad.sThumbRY,axes.ry);
+			a_state->pad.bLeftTrigger=std::max(a_state->pad.bLeftTrigger,axes.lt);
+			a_state->pad.bRightTrigger=std::max(a_state->pad.bRightTrigger,axes.rt);
 			a_state->pad.wButtons |= add;
 			a_state->dwPacketNumber += g_packetBias;
 			return a_result;
@@ -169,6 +195,21 @@ namespace Pad
 			REX::WARN("pad: no XInput import found; controller-style touch can't press buttons");
 		}
 		return g_installed;
+	}
+
+	void DriveLoading(float lx,float ly,float rx,float ry,float lt,float rt)
+	{
+		auto stick=[](float v){return static_cast<SHORT>(std::lround(std::clamp(v,-1.0f,1.0f)*32767));};
+		auto trigger=[](float v){return static_cast<BYTE>(std::lround(std::clamp(v,0.0f,1.0f)*255));};
+		std::scoped_lock l{g_lock};
+		g_loadingAxes={stick(lx),stick(ly),stick(rx),stick(ry),trigger(lt),trigger(rt)};
+		g_axesTime=TouchInput::NowMs();
+	}
+	void ClearLoading()
+	{
+		std::scoped_lock l{g_lock};
+		g_loadingAxes={};
+		g_axesTime=0;
 	}
 
 	bool Installed()

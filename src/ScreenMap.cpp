@@ -444,8 +444,9 @@ namespace ScreenMap
 						const ScreenProjection::Vertex tri[3]{projected[mesh.indices[3*i]],projected[mesh.indices[3*i+1]],projected[mesh.indices[3*i+2]]};
 						float u=0,v=0;
 						if(!ScreenProjection::Triangle(tri,finger,u,v)) continue;
-						a_menuX=(0.5f+(u-0.5f)*tune.scaleX)*tune.menuW+tune.offsetX;
-						a_menuY=(0.5f+(v-0.5f)*tune.scaleY)*tune.menuH+tune.offsetY;
+						// UVs address the actual render texture. Do not apply old heuristic calibration.
+						a_menuX=u*tune.menuW;
+						a_menuY=v*tune.menuH;
 						if(a_log) REX::INFO("screen map ({}): mesh UV ({:.4f}, {:.4f}) -> ({:.1f}, {:.1f}) {} verts {} tris",a_menu,u,v,a_menuX,a_menuY,mesh.count,mesh.tris);
 						return a_menuX>=0 && a_menuX<=tune.menuW && a_menuY>=0 && a_menuY<=tune.menuH;
 					}
