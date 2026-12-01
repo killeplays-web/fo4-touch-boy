@@ -846,13 +846,15 @@ package
 					log("map: zoom sound guard unavailable; using rate-limited native zoom");
 				}
 			}
+			var applied:Boolean=false;
 			try {
 				// Custom SWFs may expose a read-only sound function. Preserve
 				// native behavior in that case, but coalesce calls to <=5/s.
-				if(!installed && now-mapLastNativeZoom<220) return false;
-				mapLastNativeZoom=now;
-				mapTarget.ZoomMap(amount);
-				return true;
+				if(installed || now-mapLastNativeZoom>=220) {
+					mapLastNativeZoom=now;
+					mapTarget.ZoomMap(amount);
+					applied=true;
+				}
 			} finally {
 				active=false;
 				// Do not overwrite another handler if the game/mod replaced it.
@@ -861,6 +863,7 @@ package
 					try {if(code["PlaySound"]===proxy) code["PlaySound"]=original;} catch(restore:Error) {mapSoundGuardFailed=true;}
 				}
 			}
+			return applied;
 		}
 
 		private function queueMapPinch(before:Point,after:Point,dist:Number,nextDist:Number):void
