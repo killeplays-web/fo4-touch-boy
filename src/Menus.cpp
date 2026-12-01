@@ -756,7 +756,10 @@ namespace Menus
 					continue;  // real mouse / trackpad: the game handles it as always
 				}
 				if(top.name=="LoadingMenu") continue;
-				if(top.name=="PipboyMenu" && ControllerStyle() && e.primary && e.type==TouchInput::Type::kDown && !g_mapCapture && g_navOwned.empty()) ScreenMap::BeginGesture();
+				if(top.name=="PipboyMenu" && ControllerStyle() && e.primary && e.type==TouchInput::Type::kDown && !g_mapCapture && g_navOwned.empty()) {
+					const bool stableMap=top.menu && Bridge::Send(top.menu,"mapPageActive",0,0,0,0,0,0,0,0);
+					ScreenMap::BeginGesture(stableMap);
+				}
 				if(!g_navOwned.empty() && NavigationContact(top,e)) continue;
 				if (top.menu && top.name == "LockpickingMenu" && Config::Get().lockpickTouch && Config::Get().enabled) {
 					if(e.type==TouchInput::Type::kCancel) {g_lockFingers.clear();g_turning=false;continue;}

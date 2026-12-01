@@ -59,7 +59,7 @@ namespace Bridge
 namespace ScreenMap
 {
 	void BeginFrame(); // clear same-frame hit-test cache
-	void BeginGesture();
+	void BeginGesture(bool stableMap=false);
 	void EndGesture();
 	void SetVerifiedRuntime(bool a_supported); // set once from F4SE's load interface
 	bool Is3DMenu(const std::string& a_menu);  // drawn on a 3D screen: PipboyMenu, TerminalMenu

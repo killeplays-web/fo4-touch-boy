@@ -41,6 +41,7 @@ namespace ScreenMap
 		enum class Route { undecided, mesh, native, projection, rejected };
 		thread_local Route g_route=Route::undecided;
 		thread_local bool g_gesture=false;
+		thread_local bool g_stableMap=false;
 
 		using TargetFn = void (*)(RE::NiAVObject*);
 		using PickFn = bool (*)(RE::NiCamera*, bool, float, float);
@@ -234,8 +235,8 @@ namespace ScreenMap
 	}
 
 void BeginFrame() {for(auto& c:g_pickCache)c.valid=false;g_pickIndex=0;LegacyScreenMap::BeginFrame();}
-	void BeginGesture() {g_route=Route::undecided;g_gesture=true;BeginFrame();}
-	void EndGesture() {g_route=Route::undecided;g_gesture=false;BeginFrame();}
+	void BeginGesture(bool stableMap) {g_route=Route::undecided;g_gesture=true;g_stableMap=stableMap;BeginFrame();}
+	void EndGesture() {g_route=Route::undecided;g_gesture=false;g_stableMap=false;BeginFrame();}
 
 	bool Map(const std::string& menu,float fx,float fy,float cw,float ch,float& x,float& y,bool log)
 	{
@@ -263,6 +264,14 @@ void BeginFrame() {for(auto& c:g_pickCache)c.valid=false;g_pickIndex=0;LegacyScr
 				auto* main=RE::Main::GetSingleton();
 				const int mesh=wrist&&main&&main->threadID==::GetCurrentThreadId()?LegacyScreenMap::MeshMap(fx,fy,cw,ch,x,y,log):0;
 				if(mesh || route==Route::mesh) {handled=true;ok=mesh==2;choose(mesh==2?Route::mesh:Route::rejected);}
+			}
+			// Native picking is intermittent across consecutive map contacts.
+			// For a verified wrist map, use the same live projection for both fingers
+			// and across pinches if the real mesh is unavailable. Strict mode stays strict.
+			if(!handled && route==Route::undecided && g_gesture && g_stableMap && wrist &&
+				cfg.pipboyProjectionOnMiss && g_verifiedRuntime && cfg.runtimeDatabaseMode!=2) {
+				ok=LegacyScreenMap::Map(menu,fx,fy,cw,ch,x,y,log);
+				if(ok) {choose(Route::projection);handled=true;if(log) REX::INFO("map: consistent projection route selected");}
 			}
 			if(!handled && route!=Route::projection) {
 				auto result=cfg.nativePicking?NativeMap(menu,fx,fy,cw,ch,x,y,log):Result::unavailable;

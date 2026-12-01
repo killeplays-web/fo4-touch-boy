@@ -87,8 +87,10 @@ package
 		private var mapLastNativeZoom:int=-10000;
 		private var mapMoved:Boolean=false;
 		private var mapStart:int=0;
-		private var mapMarker:Point;
-		private var mapEligible:Boolean=false;
+		private var mapTapPoint:Point;
+		private var mapTapHolder:Object;
+		private var mapTapTime:int=0;
+		private var barterSwipe:Object;
 		private var mapMask:DisplayObject;
 		private var mapBlocked:Boolean=false;
 		private var promptCapture:Object;
@@ -148,7 +150,7 @@ package
 			clearMap();clearPromptCapture();
 			velocity=pendingScroll=0;target=null;targetObj=null;quantityDrag=null;quantityGesture=null;
 			lastQuantity=null;quantityPreview=null;headerButton=null;headerStart=null;tradeAtDown=null;
-			navStart=null;navPage=null;bookStart=null;newAtDown=null;resetNavRepeat();
+			navStart=null;navPage=null;bookStart=null;newAtDown=null;resetNavRepeat();barterSwipe=null;resetMapTap();
 			if(probe && probe.parent==this) removeChild(probe);
 			probe=null;host=null;helper=null;
 		}
@@ -257,9 +259,10 @@ package
 			var best:Object=null,bestScore:Number=Number.POSITIVE_INFINITY;
 			for each(var c:Object in main.concat(sub)) {
 				r=c.bounds;
-				if(p.x<r.left || p.x>r.right) continue;
+				var padX:Number=c.isNew?12:0;
+				if(p.x<r.left-padX || p.x>r.right+padX) continue;
 				var exact:Boolean=r.contains(p.x,p.y);
-				var top:Number=r.top-12,bottom:Number=r.bottom+(c.kind==1?32:16);
+				var top:Number=r.top-(c.isNew?18:12),bottom:Number=r.bottom+(c.kind==1?32:(c.isNew?24:16));
 				var other:Array=c.kind==1?sub:main;
 				for each(var adjacent:Object in other) {
 					var q:Rectangle=adjacent.bounds;
@@ -286,7 +289,15 @@ package
 						else if(!dispatchHeaderTab(hdr,best.index,true) && o.hasEventListener(MouseEvent.CLICK)) o.dispatchEvent(new MouseEvent(MouseEvent.CLICK,true,true));
 					} else if("DataObj" in root && root.DataObj) {
 						var index:int=best.isNew?nativeNewIndex(root):int(root.DataObj.CurrentTab)+int(best.index)-2;
-						if(best.isNew) log("NEW: padded header hit, native index "+index);
+						if(best.isNew && index<0 && pipboyTabsCompatibility) {
+							// This installed bridge exposes virtual NEW only in LeftOne
+							// on native WEAPONS (0); Selected NEW must not advance.
+							var selectedNew:Boolean=best.index==2 || (o.parent && o.parent.name=="Selected");
+							if(!selectedNew && int(root.DataObj.CurrentTab)==0 && helper && helper.PressPrompt("T",true))
+								log("NEW: padded tap -> native D-pad left");
+							else log("NEW: virtual tap consumed (selected or input busy)");
+							return 2;
+						}
 						if(pipboyTabsCompatibility) {
 							if(!(index>=-1 && dispatchHeaderTab(hdr,index)) && o.hasEventListener(MouseEvent.CLICK)) o.dispatchEvent(new MouseEvent(MouseEvent.CLICK,true,true));
 						} else if(index>=0) root.TryToSetTab(index);
@@ -627,7 +638,8 @@ package
 		{
 			if(!c || depth>MAX_DEPTH || !c.visible || c.alpha<=0 || c==this) return null;
 			var o:Object=c;
-			if("CapsTransferInfo_mc" in o && "onAcceptTrade" in o && o.onAcceptTrade is Function &&
+			if("PlayerInventory_mc" in o && "ContainerInventory_mc" in o && "ContainerList_mc" in o &&
+				"CapsTransferInfo_mc" in o && "onAcceptTrade" in o && o.onAcceptTrade is Function &&
 				("isValidTrade" in o || "bIsValidTrade" in o)) return o;
 			for(var i:int=0;i<c.numChildren;++i) {
 				var child:DisplayObjectContainer=c.getChildAt(i) as DisplayObjectContainer;
@@ -658,6 +670,21 @@ package
 			r.inflate(8,6);
 			return r.contains(p.x,p.y)?{owner:owner,box:box,bounds:r}:null;
 		}
+		private function tradeHit(p:Point):Object
+		{
+			var counter:Object=tradeCounterHit(p);
+			if(counter) {counter.kind="counter";return counter;}
+			var owner:Object=tradeOwner(menuRoot() as DisplayObjectContainer);
+			if(!owner || activeQuantity()) return null;
+			var r:Rectangle=previewRegion(null,owner);
+			// A quantity dialog previously reported the same center gap.
+			// Do not use a hardcoded screen fraction or claim a list/card.
+			if(!r || !r.contains(p.x,p.y)) return null;
+			var card:DisplayObject=childNamed(owner,"ItemCard_mc");
+			if(visibleHit(card,p)) return null;
+			return {owner:owner,box:owner,kind:"preview",bounds:r};
+		}
+
 		private function validTrade(owner:Object):Boolean
 		{
 			if(!owner || ("MessageBoxIsActive" in owner && owner.MessageBoxIsActive)) return false;
@@ -667,8 +694,79 @@ package
 		// Bethesda ContainerMenu/BarterMenu header arrows use a dedicated
 		// HeaderArrow::mouse_up event. Transparent hitboxes use MouseEvent.MOUSE_UP.
 		// Dispatch to the identified object, not the stage's stale mouse position.
+		private function barterAction(owner:Object,side:Object,direction:int):Object
+		{
+			if(!owner || !side || activeQuantity() || ("MessageBoxIsActive" in owner && owner.MessageBoxIsActive)) return null;
+			var hdr:DisplayObject=childNamed(side,side==owner.PlayerInventory_mc?"PlayerListHeader":"ContainerListHeader");
+			var hit:DisplayObject=childNamed(side,direction<0?"LeftHitBox_tf":"RightHitBox_tf");
+			if(hit && hit.stage && hit.parent==side && hit.hasEventListener(MouseEvent.MOUSE_UP))
+				return {owner:owner,side:side,obj:hit,event:MouseEvent.MOUSE_UP,dir:direction};
+			var arrow:DisplayObject=childNamed(hdr,direction<0?"LeftArrow":"RightArrow");
+			if(arrow && arrow.stage && arrow.parent==hdr)
+				return {owner:owner,side:side,obj:arrow,event:"HeaderArrow::mouse_up",dir:direction};
+			return null;
+		}
+
+		private function barterHeader(owner:Object,p:Point):Object
+		{
+			var best:Object=null,bestScore:Number=Number.POSITIVE_INFINITY;
+			for each(var side:Object in [owner.PlayerInventory_mc,owner.ContainerInventory_mc]) {
+				if(!side) continue;
+				var isPlayer:Boolean=side==owner.PlayerInventory_mc;
+				var hdr:DisplayObject=childNamed(side,isPlayer?"PlayerListHeader":"ContainerListHeader");
+				var list:DisplayObject=isPlayer?childNamed(side,"PlayerList_mc"):owner.ContainerList_mc as DisplayObject;
+				if(!hdr || !hdr.stage || !hdr.visible || !list || !list.stage) continue;
+				var hr:Rectangle=hdr.getBounds(stage),lr:Rectangle=list.getBounds(stage);
+				for each(var dir:int in [-1,1]) {
+					var action:Object=barterAction(owner,side,dir);
+					if(!action) continue;
+					var arrow:DisplayObject=childNamed(hdr,dir<0?"LeftArrow":"RightArrow");
+					var r:Rectangle=arrow && arrow.stage?arrow.getBounds(stage):DisplayObject(action.obj).getBounds(stage);
+					if(r.width<=0 || r.height<=0) continue;
+					var raw:Rectangle=r.clone();
+					r.inflate(24,22);
+					// Also permit the corresponding half of the category label.
+					var mid:Number=hr.x+hr.width*.5;
+					var lane:Rectangle=dir<0?new Rectangle(hr.left-18,hr.top-22,mid-hr.left+18,hr.height+44):
+						new Rectangle(mid,hr.top-22,hr.right-mid+18,hr.height+44);
+					r=r.union(lane);
+					if(lr.top>hr.top) r.bottom=Math.min(r.bottom,lr.top);
+					if(!r.contains(p.x,p.y)) continue;
+					var score:Number=(raw.contains(p.x,p.y)?0:1000)+Math.abs(p.x-(raw.x+raw.width*.5));
+					if(score<bestScore) {best=action;bestScore=score;}
+				}
+			}
+			return best;
+		}
+
+		private function barterInventory(p:Point):Object
+		{
+			var owner:Object=tradeOwner(menuRoot() as DisplayObjectContainer);
+			if(!owner || activeQuantity() || ("MessageBoxIsActive" in owner && owner.MessageBoxIsActive)) return null;
+			for each(var side:Object in [owner.PlayerInventory_mc,owner.ContainerInventory_mc]) {
+				var list:DisplayObject=side==owner.PlayerInventory_mc?childNamed(side,"PlayerList_mc"):owner.ContainerList_mc as DisplayObject;
+				if(visibleHit(list,p)) return {owner:owner,side:side,list:list};
+			}
+			return null;
+		}
+
+		private function barterStep(direction:int,p:Point):Boolean
+		{
+			if(!barterSwipe || tradeOwner(menuRoot() as DisplayObjectContainer)!=barterSwipe.owner) return false;
+			var action:Object=barterAction(barterSwipe.owner,barterSwipe.side,direction);
+			if(!action) return false;
+			activateHeader(action,p);
+			log("barter: inventory category swipe "+direction);
+			return true;
+		}
+
 		private function hitHeader(root:Object,p:Point):Object
 		{
+			var barter:Object=tradeOwner(root as DisplayObjectContainer);
+			if(barter) {
+				var bh:Object=barterHeader(barter,p);
+				return bh?bh:customTab(barter as DisplayObjectContainer,p,0);
+			}
 			if(!root || !("PlayerInventory_mc" in root) || !("ContainerInventory_mc" in root)) return null;
 			for each(var side:Object in [root.PlayerInventory_mc,root.ContainerInventory_mc]) {
 				if(!side) continue;
@@ -855,6 +953,33 @@ package
 			return true;
 		}
 
+		private function mapPageActive():Boolean
+		{
+			var page:Object=currentPipboyPage();
+			return page && "WorldMapHolder_mc" in page && "LocalMapHolder_mc" in page;
+		}
+		private function resetMapTap():void
+		{
+			mapTapPoint=null;mapTapHolder=null;mapTapTime=0;
+		}
+		private function mapTap(p:Point):void
+		{
+			var now:int=getTimer();
+			var twice:Boolean=mapTapPoint && mapTapHolder==mapTarget && now-mapTapTime<=420 && Point.distance(mapTapPoint,p)<=32;
+			if(!helper || !helper.MoveMouse(p.x,p.y)) {resetMapTap();return;}
+			if(twice && mapTarget.bCanPlaceMarker) {
+				resetMapTap();
+				mapTarget.dispatchEvent(new Event("MapHolder:set_custom_marker",true,true));
+				log("map: double-tap custom marker");
+				return;
+			}
+			var selected:Object=mapTarget.selectedMarkerInfo;
+			if(selected && mapTarget.bCanFastTravel) {
+				resetMapTap();mapTarget.dispatchEvent(new Event("MapHolder:activate_marker",true,true));return;
+			}
+			mapTapPoint=p.clone();mapTapHolder=mapTarget;mapTapTime=now;
+		}
+
 		private function currentMap(p:Point):Object
 		{
 			var page:Object=currentPipboyPage(), root:Object=menuRoot();
@@ -870,7 +995,7 @@ package
 
 		private function clearMap():void
 		{
-			mapTarget=null;mapMask=null;mapPoints={};mapCount=mapPeak=0;mapMoved=false;mapMarker=null;mapEligible=false;mapBlocked=false;
+			mapTarget=null;mapMask=null;mapPoints={};mapCount=mapPeak=0;mapMoved=false;mapBlocked=false;
 			resetMapPinch();
 		}
 
@@ -992,19 +1117,22 @@ package
 				if(!mapCount) {
 					mapTarget=currentMap(p);
 					if(!mapTarget) return false;
-					mapStart=getTimer();mapMoved=false;mapPeak=0;mapEligible=true;mapBlocked=false;mapMarker=null;
+					mapStart=getTimer();mapMoved=false;mapPeak=0;mapBlocked=false;
+					if(mapTapHolder!=mapTarget || getTimer()-mapTapTime>420) resetMapTap();
 					velocity=0;target=null;targetObj=null;swallowClick=false;
 				}
 				if(mapPoints[id]) return true;
-				if(!mapMask || !mapMask.getBounds(stage).contains(p.x,p.y)) {mapEligible=false;mapBlocked=true;}
+				if(!mapMask || !mapMask.getBounds(stage).contains(p.x,p.y)) {resetMapTap();mapBlocked=true;}
 				mapPoints[id]={p:p,start:p.clone()};++mapCount;
-				if(mapCount>=2) resetMapPinch();
-				mapPeak=Math.max(mapPeak,mapCount);
-				if(mapCount==3) {
-					mapMarker=mapCenter();
-					mapEligible=mapEligible && !mapMoved && getTimer()-mapStart<=220;
+				if(mapCount>=2) {
+					resetMapTap();
+					var changed:Boolean=mapZoomChanged;
+					resetMapPinch();mapZoomChanged=changed;
+					// Fresh two-finger baseline; never inherit a previous separation.
+					for each(var contact:Object in mapPoints) contact.start=contact.p.clone();
 				}
-				if(mapCount>3) {mapEligible=false;mapBlocked=true;}
+				mapPeak=Math.max(mapPeak,mapCount);
+				if(mapCount>2) mapBlocked=true;
 				return true;
 			}
 			if(!mapCount || !mapPoints[id]) return false;
@@ -1012,17 +1140,17 @@ package
 			var before:Point=mapCenter();
 			var dist:Number=mapDistance();
 			var f:Object=mapPoints[id];
-			if(Point.distance(f.start,p)>12) {mapMoved=true;mapEligible=false;}
+			if(Point.distance(f.start,p)>12) {mapMoved=true;resetMapTap();}
 			f.p=p;
 			var after:Point=mapCenter();
-			if(kind=="contactMove" && !mapBlocked && mapPeak<3 && mapMoved) {
+			if(kind=="contactMove" && !mapBlocked && mapPeak<3 && (mapMoved || mapCount==2)) {
 				var display:DisplayObject=mapTarget as DisplayObject;
 				if(display && display.parent) {
 					var parentDisplay:DisplayObject=display.parent;
 					var oldParent:Point=parentDisplay.globalToLocal(before), newParent:Point=parentDisplay.globalToLocal(after);
 					if(mapCount==2) {
 						queueMapPinch(before,after,dist,mapDistance());
-					} else if(mapCount==1) mapTarget.MoveMap(newParent.x-oldParent.x,newParent.y-oldParent.y);
+					} else if(mapCount==1 && mapPeak==1) mapTarget.MoveMap(newParent.x-oldParent.x,newParent.y-oldParent.y);
 				}
 			}
 			if(kind=="contactUp") {
@@ -1036,21 +1164,13 @@ package
 				if(!mapCount) {
 					if(mapPeak==2 && mapZoomChanged && !mapBlocked && mapTarget && !mapTarget.disableInput) {
 						try {
+							mapTarget.ZoomMap(0);
 							var soundObj:Object=mapTarget.codeObj;
 							if(soundObj && soundObj.PlaySound is Function) {soundObj.PlaySound("UIPipBoyMapZoom");log("map: pinch release sound");}
 						} catch(soundError:Error) {log("map: release sound unavailable");}
 					}
-					if(mapPeak==1 && !mapMoved && !mapBlocked && getTimer()-mapStart<=350 && helper && helper.MoveMouse(p.x,p.y)) {
-						// A plain map tap may select/activate a discovered location, but never
-						// place a custom marker. The explicit three-finger gesture owns placement.
-						var selected:Object=mapTarget.selectedMarkerInfo;
-						if(selected && mapTarget.bCanFastTravel) mapTarget.dispatchEvent(new Event("MapHolder:activate_marker",true,true));
-					}
-					if(mapPeak==3 && mapEligible && !mapBlocked && getTimer()-mapStart<=400 && mapMarker && mapTarget.bCanPlaceMarker &&
-						helper && helper.MoveMouse(mapMarker.x,mapMarker.y)) {
-						mapTarget.dispatchEvent(new Event("MapHolder:set_custom_marker",true,true));
-						log("map: three-finger marker");
-					}
+					if(mapPeak==1 && !mapMoved && !mapBlocked && getTimer()-mapStart<=350) mapTap(p);
+					else resetMapTap();
 					clearMap();
 				}
 			}
@@ -1069,6 +1189,7 @@ package
 					if(a_kind=="contactDown") drawProbe(p);
 					return mapContact(a_kind,p,String(uint(a_dx)));
 				}
+				if(a_kind=="mapPageActive") return mapPageActive();
 				if(a_kind=="navCanStart") return navCanStart(p);
 				if(a_kind=="mainSwipe") return changeTab(int(a_dx),true);
 				if(a_kind=="previewHit") return examineHit(p);
@@ -1095,7 +1216,7 @@ package
 						headerKind=quantityGesture?0:headerHit(p,false);
 						headerStart=p.clone();
 						navStart=null;navPage=null;navAxis=0;navDX=navDY=0;navStartMs=getTimer();navCommitted=false;
-						resetNavRepeat();
+						resetNavRepeat();barterSwipe=null;resetMapTap();
 						bookStart=null;bookOutside=false;newAtDown=null;
 						if(quantityGesture) {
 							swallowClick=false;
@@ -1116,9 +1237,11 @@ package
 						if(headerKind) return true;
 						headerButton=hitHeader(menuRoot(),p);
 						if(headerButton) return true;
-						tradeAtDown=tradeCounterHit(p);
-						if(tradeAtDown) {log("trade: captured counter "+tradeAtDown.bounds);return true;}
+						tradeAtDown=tradeHit(p);
+						if(tradeAtDown) {log("trade: captured "+tradeAtDown.kind+" "+tradeAtDown.bounds);return true;}
 						pick(p);
+						barterSwipe=barterInventory(p);
+						if(barterSwipe) navStart=p.clone();
 						log("begin at stage (" + int(p.x) + ", " + int(p.y) + "), mouse (" + int(stage.mouseX) + ", "
 							+ int(stage.mouseY) + "), " + candidates + " scrollable(s), target " + describe());
 						break;
@@ -1126,7 +1249,7 @@ package
 						clearMap();
 						clearPromptCapture();
 						headerKind=0;quantityDrag=null;quantityGesture=null;quantitySliderCaptured=false;
-						navStart=null;navPage=null;navAxis=0;navDX=navDY=0;navCommitted=false;resetNavRepeat();bookStart=null;bookOutside=false;newAtDown=null;
+						navStart=null;navPage=null;navAxis=0;navDX=navDY=0;navCommitted=false;resetNavRepeat();barterSwipe=null;resetMapTap();bookStart=null;bookOutside=false;newAtDown=null;
 						velocity = 0;pendingScroll=0;flingRemaining=0;tradeAtDown=null;headerButton=null;
 						accum = 0;
 						target = null;
@@ -1163,17 +1286,17 @@ package
 							} else if(navAxis==2 && target && !headerKind && !bookStart) pendingScroll+=-a_dy/scale;
 							// Commit an unambiguous Pip-Boy swipe as soon as it crosses
 							// the threshold; one navigation per contact. Books stay release-driven.
-							if(!bookStart && navPage && currentPipboyPage()==navPage && navAxis==1 &&
+							if(!bookStart && (barterSwipe || (navPage && currentPipboyPage()==navPage)) && navAxis==1 &&
 								Math.abs(navDX)>=Math.max(44,stage.stageWidth*.055) && Math.abs(navDX)>=1.6*Math.abs(navDY)) {
-								navCommitted=changeTab(navDX<0?1:-1,false);
-								if(navCommitted) {velocity=0;pendingScroll=0;swallowClick=true;beginNavRepeat(p);log("navigation: committed during drag");}
+								navCommitted=barterSwipe?barterStep(navDX<0?1:-1,p):changeTab(navDX<0?1:-1,false);
+								if(navCommitted) {velocity=0;pendingScroll=0;swallowClick=true;if(!barterSwipe) beginNavRepeat(p);log("navigation: committed during drag");}
 							}
 							break;
 						}
 						if(!headerKind && target) pendingScroll += -a_dy / scale;
 						break;
 					case "end":
-						if(navCommitted) {pendingScroll=0;velocity=0;resetNavRepeat();break;}
+						if(navCommitted) {pendingScroll=0;velocity=0;resetNavRepeat();barterSwipe=null;break;}
 						if(promptCapture) {clearPromptCapture();break;}
 						if(quantityDrag) { quantityAt(quantityDrag,p,true);quantityDrag=null;break; }
 						if(quantityGesture || activeQuantity()) {pendingScroll=0;break;}
@@ -1187,6 +1310,7 @@ package
 							if(horizontal) {
 								velocity=0;pendingScroll=0;swallowClick=true;
 								if(bookStart && bookRoot()==bookStart) bookSwipe(navDX<0?1:-1);
+								else if(barterSwipe) barterStep(navDX<0?1:-1,p);
 								else if(navPage && currentPipboyPage()==navPage) changeTab(navDX<0?1:-1,false);
 								break;
 							}
@@ -1252,12 +1376,12 @@ package
 					headerButton=null;return 3;
 				}
 				if(tradeAtDown) {
-					var counter:Object=tradeCounterHit(p);
+					var counter:Object=tradeHit(p);
 					var started:Object=tradeAtDown;tradeAtDown=null;
-					if(counter && counter.box==started.box && counter.owner==started.owner && validTrade(counter.owner)) {
-						log("trade: price counter tap -> native accept trade");
+					if(counter && counter.kind==started.kind && counter.box==started.box && counter.owner==started.owner && validTrade(counter.owner)) {
+						log("trade: "+counter.kind+" tap -> native accept trade");
 						counter.owner.onAcceptTrade();
-					} else log("trade: counter tap rejected (moved, hidden or invalid)");
+					} else log("trade: tap rejected (moved, hidden or invalid)");
 					return 3;
 				}
 				var prompt:Object=promptAt(host as DisplayObjectContainer,p);
@@ -1560,6 +1684,7 @@ package
 		private function onFrame(a_event:Event):void
 		{
 			if(probe && getTimer()>probeUntil) probe.visible=false;
+			if(mapTapPoint && (getTimer()-mapTapTime>420 || !mapPageActive())) resetMapTap();
 			flushMapPinch();
 			flushScroll();
 			if (velocity == 0) {
