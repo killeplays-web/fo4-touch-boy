@@ -2,6 +2,7 @@
 
 #include "Config.h"
 #include "Gestures.h"
+#include "LoadingMotion.h"
 #include "Pad.h"
 #include <algorithm>
 #include <cmath>
@@ -96,7 +97,7 @@ namespace TouchInput
 
 		void InjectDown()
 		{
-			if (!Config::Get().injectClicks || !Menus::InjectClicks()) {
+			if (Menus::LoadingPreviewActive() || !Config::Get().injectClicks || !Menus::InjectClicks()) {
 				return;
 			}
 			Inject(MOUSEEVENTF_MOVE, g_nudge);
@@ -129,48 +130,59 @@ namespace TouchInput
 		constexpr std::uint32_t kPointerWindowMs = 500; // pointer messages this recent own the stream
 
 		// Separate loading-screen contact stream; does not depend on UI input frames.
-		struct LoadPoint { float x,y,startX,startY;std::uint32_t startMs;bool moved; };
-		bool g_loadingMulti=false;
+		struct LoadPoint { float x{},y{};LoadingMotion::DragGate gate; };
 		std::map<std::uint32_t,LoadPoint> g_loadingPoints;
+		bool g_loadingMulti=false;
+		void RebaseLoading()
+		{
+			for(auto& [id,p]:g_loadingPoints) p.gate.Reset(p.x,p.y);
+			Pad::ClearLoading();
+		}
 		bool LoadingContact(Type type,float x,float y,bool primary,std::uint32_t id)
 		{
-			if(!Menus::LoadingPreviewActive()) { g_loadingPoints.clear();g_loadingMulti=false;return false; }
+			if(!Menus::LoadingPreviewActive()) {
+				// A contact that began during loading must not become a gesture in the next menu.
+				const bool owned=g_loadingPoints.contains(id);
+				if(owned && (type==Type::kUp || type==Type::kCancel)) g_loadingPoints.erase(id);
+				if(type==Type::kDown) {g_loadingPoints.clear();g_loadingMulti=false;return false;}
+				return owned;
+			}
 			if(type==Type::kCancel) {g_loadingPoints.clear();g_loadingMulti=false;Pad::ClearLoading();return true;}
 			if(type==Type::kDown) {
 				if(primary) {g_loadingPoints.clear();g_loadingMulti=false;}
 				if(!g_loadingPoints.empty()) g_loadingMulti=true;
-				g_loadingPoints[id]={x,y,x,y,NowMs(),false};Pad::ClearLoading();return true;
+				g_loadingPoints[id]={x,y,{}};
+				RebaseLoading();return true;
 			}
 			auto it=g_loadingPoints.find(id);
 			if(it==g_loadingPoints.end()) return true;
 			if(type==Type::kUp) {
-				const auto point=it->second;
-				const bool tap=primary && !g_loadingMulti && !point.moved && NowMs()-point.startMs<=350 &&
-					std::hypot(x-point.startX,y-point.startY)<Config::Get().gestures.slopPx;
-				g_loadingPoints.erase(it);Pad::ClearLoading();
-				if(tap && Config::Get().loadingTapRotation) {
-					const auto size=GetClientSize();
-					if(size.w>0 && size.h>0) {
-						const auto ax=std::clamp((x/size.w-0.5f)*2.0f,-1.0f,1.0f);
-						const auto ay=std::clamp((0.5f-y/size.h)*2.0f,-1.0f,1.0f);
-						if(std::hypot(ax,ay)>0.15f) Pad::PulseLoadingRotation(ax,ay);
-					}
-				}
+				if(!it->second.gate.dragging && !g_loadingMulti && Config::Get().logInput)
+					REX::INFO("loading: tap ignored ({:.0f},{:.0f})",x,y);
+				g_loadingPoints.erase(it);RebaseLoading();return true;
+			}
+			auto& p=it->second;
+			const float oldX=p.x,oldY=p.y;
+			const bool armed=p.gate.dragging;
+			const auto d=p.gate.Update(x,y,g_loadingPoints.size()==2?8.0f:std::max(12.0f,Config::Get().gestures.slopPx));
+			p.x=x;p.y=y;
+			if(!armed && p.gate.dragging && Config::Get().logInput)
+				REX::INFO("loading: drag armed, contacts={}",g_loadingPoints.size());
+			if(d.x==0 && d.y==0) {
+				if(g_loadingPoints.size()==1) Pad::ClearLoading();
 				return true;
 			}
-			const auto old=it->second;
+			auto bounded=[](float v){return std::clamp(v,-0.65f,0.65f);};
 			if(g_loadingPoints.size()==1) {
-				Pad::DriveLoading(0,0,(x-old.x)/18.0f,0,0,0);
+				Pad::DriveLoading(0,0,bounded(d.x/24.0f),0,0,0);
 			} else if(g_loadingPoints.size()==2) {
 				auto other=g_loadingPoints.begin();
 				if(other->first==id) ++other;
-				const float before=std::hypot(old.x-other->second.x,old.y-other->second.y);
+				const float before=std::hypot(oldX-other->second.x,oldY-other->second.y);
 				const float after=std::hypot(x-other->second.x,y-other->second.y);
-				const float zoom=(after-before)/18.0f;
-				Pad::DriveLoading((x-old.x)/32.0f,(old.y-y)/32.0f,0,0,std::max(0.0f,-zoom),std::max(0.0f,zoom));
+				const float zoom=bounded((after-before)/24.0f);
+				Pad::DriveLoading(bounded(d.x/32.0f),bounded(-d.y/32.0f),0,0,std::max(0.0f,-zoom),std::max(0.0f,zoom));
 			} else Pad::ClearLoading();
-			it->second.x=x;it->second.y=y;
-			if(std::hypot(x-old.startX,y-old.startY)>=Config::Get().gestures.slopPx) it->second.moved=true;
 			return true;
 		}
 
@@ -271,7 +283,7 @@ namespace TouchInput
 					// the last one has no cursor jump either. In touch menus every left click is therefore taken
 					// as a finger: for a trackpad click that only means "put the cursor where the OS cursor is".
 					const bool inMenu = cfg.menuClicksAreTouch && Menus::AnyTouchMenuOpen();
-					g_downIsTouch = Gestures::IsTouchSignature(extra) || jumped || inMenu;
+					g_downIsTouch = Menus::LoadingPreviewActive() || Gestures::IsTouchSignature(extra) || jumped || inMenu;
 					g_mouseDown = true;
 					g_lastMoveMs = now;
 					g_lastX = x;
@@ -407,6 +419,9 @@ namespace TouchInput
 			case WM_LBUTTONDOWN:
 			case WM_LBUTTONUP:
 				OnMouse(a_msg, a_lParam);
+				// Consume promoted absolute mouse messages for the whole loading session,
+				// including the pre-contact cursor warp. DirectInput is filtered separately.
+				if(Menus::LoadingPreviewActive()) return 0;
 				break;
 			case kPointerDown:
 			case kPointerUpdate:
@@ -416,7 +431,7 @@ namespace TouchInput
 				// Wine already turns the finger into a real mouse click (it arrives right after POINTER down).
 				// Passing the pointer message on lets DefWindowProc promote it into a SECOND click
 				// (extra info FF5157xx, sent all at once on release), so one tap would press twice.
-				if (Config::Get().swallowPointer) {
+				if (Menus::LoadingPreviewActive() || Config::Get().swallowPointer) {
 					return 0;
 				}
 				break;

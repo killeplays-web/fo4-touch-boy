@@ -70,7 +70,6 @@ namespace Config
 		bool                  legacyMapping{ false };
 		bool                  pipboyProjectionOnMiss{ true };
 		bool                  pipboyFlatMapping{ false };
-		bool                  loadingTapRotation{ true };
 		bool                  logInput{ true };       // verbose input diagnostics (first builds)
 		std::set<std::string> menus;                  // menus that take touch
 	};

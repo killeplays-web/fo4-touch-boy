@@ -1,4 +1,5 @@
 #include "Gestures.h"
+#include "LoadingMotion.h"
 #include "ScreenProjection.h"
 #include "PromptInput.h"
 #include "NativeScreenMath.h"
@@ -38,6 +39,27 @@ static const Action* Find(const std::vector<Action>& a_list, Kind a_kind)
 		}
 	}
 	return nullptr;
+}
+
+static void LoadingDragOnly()
+{
+	LoadingMotion::DragGate g;
+	for(float x : {30.0f,640.0f,1180.0f}) {
+		g.Reset(x,342);
+		auto d=g.Update(x,342,12);
+		CHECK(!g.dragging && d.x==0 && d.y==0);
+		d=g.Update(x+9,346,12);
+		CHECK(!g.dragging && d.x==0 && d.y==0);
+	}
+	auto d=g.Update(1200,342,12);
+	CHECK(g.dragging && d.x==0 && d.y==0);
+	d=g.Update(1204,340,12);
+	CHECK(d.x==4 && d.y==-2);
+	d=g.Update(1204,340,12);
+	CHECK(d.x==0 && d.y==0);
+	g.Reset(30,90);
+	d=g.Update(30,90,12);
+	CHECK(!g.dragging && d.x==0 && d.y==0);
 }
 
 static void Tap()
@@ -224,6 +246,7 @@ static void RuntimeBackendSelection()
 
 int main()
 {
+	LoadingDragOnly();
 	RuntimeBackendSelection();
 	NativeMapping();
 	CompositePrompts();

@@ -42,6 +42,16 @@ namespace Menus
 		std::set<std::string> g_open;  // touch menus currently open
 		std::atomic<int>      g_openCount{ 0 };
 		std::atomic<bool>     g_loadingPreview{ false };
+		using LoadingAccept_t=bool (*)(RE::BSInputEventUser*,const RE::InputEvent*);
+		LoadingAccept_t g_loadingAccept=nullptr;
+		bool LoadingAccept(RE::BSInputEventUser* self,const RE::InputEvent* event)
+		{
+			// The loading menu also receives native input, independently of the Flash bridge.
+			// Suppress absolute cursor and raw mouse motion before any native model rotation.
+			if(g_loadingPreview.load() && event && (*event->device==RE::INPUT_DEVICE::kMouse ||
+				*event->eventType==RE::INPUT_EVENT_TYPE::kMouseMove || *event->eventType==RE::INPUT_EVENT_TYPE::kCursorMove)) return false;
+			return g_loadingAccept ? g_loadingAccept(self,event) : false;
+		}
 
 		Gestures::Recognizer       g_gestures;
 		std::string                g_gestureMenu;  // menu the current gesture started in
@@ -810,7 +820,7 @@ namespace Menus
 			ProcessTouch();
 			// Controller style: Gaming Mode's click for a finger must not reach the menus (it would also flip the
 			// prompts to keyboard and mouse); the plugin does the tap itself.
-			if (ControllerStyle() && a_queue && TouchInput::FingerActive(Config::Get().touchHoldMs) && AnyTouchMenuOpen()) {
+			if (a_queue && (g_loadingPreview.load() || (ControllerStyle() && TouchInput::FingerActive(Config::Get().touchHoldMs) && AnyTouchMenuOpen()))) {
 				InputBlock::CallWithoutMouse(g_uiInput, a_this, a_queue);
 				return;
 			}
@@ -853,6 +863,16 @@ namespace Menus
 				if(name=="LoadingMenu") {
 					g_loadingPreview=a_event.opening && Config::Get().enabled && Config::Get().loadingModelTouch && ControllerStyle();
 					Pad::ClearLoading();
+					if(g_loadingPreview.load()) {
+						Pad::ClearPulses();
+						if(!g_loadingAccept) {
+							if(auto* ui=RE::UI::GetSingleton()) {
+								auto menu=ui->GetMenu(name);
+								if(menu) g_loadingAccept=Hooks::PatchVfunc<LoadingAccept_t>(static_cast<RE::BSInputEventUser*>(menu.get()),1,&LoadingAccept);
+							}
+						}
+						REX::INFO("loading: drag only, native mouse filter={}",g_loadingAccept!=nullptr);
+					}
 				}
 				if (Config::IsTouchMenu(name) || name=="Console" || name=="PauseMenu") Pad::ClearPulses();
 				if (!Config::IsTouchMenu(name)) {
