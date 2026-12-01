@@ -60,6 +60,7 @@ namespace Menus
 		// controller style
 		bool  g_ignoringKBM = false;  // ControlMap::ignoreKeyboardMouse is set by us while a finger is down
 		bool  g_savedIgnoreKBM = false;
+		bool g_screenGestureValid = false;
 		float g_beginX = 0, g_beginY = 0;  // where the current gesture started (client pixels)
 
 		bool ControllerStyle()
@@ -257,6 +258,7 @@ namespace Menus
 					}
 				}
 				break;
+			case TouchInput::Type::kCancel:
 			case TouchInput::Type::kUp:
 				g_lockFingers.erase(a_event.id);
 				UpdateTurning(lock, "finger lifted");
@@ -401,7 +403,9 @@ namespace Menus
 				}
 				bool ok = false;
 				float mx, my, px, py;
-				if (ScreenMap::Is3DMenu(a_top.name) &&
+				if (a.kind == Gestures::Kind::Begin) { g_screenGestureValid = true; }
+				const bool on3D = ScreenMap::Is3DMenu(a_top.name);
+				if (on3D && g_screenGestureValid &&
 					ScreenMap::Map(a_top.name, a.x, a.y, size.w, size.h, mx, my, false) &&
 					ScreenMap::Map(a_top.name, a.x - a.dx, a.y - a.dy, size.w, size.h, px, py, false) &&
 					Bridge::ToStage(a_top.menu, TuneFor(a_top.name).menuW, TuneFor(a_top.name).menuH, mx, my) &&
@@ -410,6 +414,10 @@ namespace Menus
 					const float moved = std::hypot(a.dx, a.dy);
 					const float ratio = moved > 0.5f ? std::hypot(mx - px, my - py) / moved : 1.0f;
 					ok = Bridge::Send(a_top.menu, kind, mx, my, mx - px, my - py, a.vx * ratio, a.vy * ratio, 0, 0);
+				} else if (on3D) {
+					if (g_screenGestureValid) { Bridge::Send(a_top.menu, "cancel", 0, 0, 0, 0, 0, 0, 0, 0); }
+					g_screenGestureValid = false;
+					continue; // never send desktop coordinates to a wrist/terminal movie
 				} else {
 					ok = Bridge::Send(a_top.menu, kind, a.x, a.y, a.dx, a.dy, a.vx, a.vy, size.w, size.h);
 				}
@@ -469,6 +477,11 @@ namespace Menus
 					LockpickFinger(top.menu, e);  // every finger, each on its own
 					continue;
 				}
+				if (e.type == TouchInput::Type::kCancel) {
+					g_gestures = Gestures::Recognizer(Config::Get().gestures);
+					if (top.menu) { Bridge::Send(top.menu, "cancel", 0, 0, 0, 0, 0, 0, 0, 0); }
+					continue;
+				}
 				if (!e.primary) {
 					// a second finger in a terminal: back (Tab), like leaving a sub-menu or file
 					if (top.menu && top.name == "TerminalMenu" && e.type == TouchInput::Type::kDown &&
@@ -499,6 +512,8 @@ namespace Menus
 					break;
 				case TouchInput::Type::kUp:
 					actions = g_gestures.OnUp(e.x, e.y, e.ms);
+					break;
+				case TouchInput::Type::kCancel:
 					break;
 				}
 				Dispatch(top, actions);

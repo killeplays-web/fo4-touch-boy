@@ -18,7 +18,7 @@
 
 namespace
 {
-	constexpr auto kVersion = "0.2.2";
+	constexpr auto kVersion = "0.3.0-dev";
 
 	void OnMessage(F4SE::MessagingInterface::Message* a_msg)
 	{

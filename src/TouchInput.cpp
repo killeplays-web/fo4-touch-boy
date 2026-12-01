@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <mutex>
+#include <map>
 #include <string>
 
 namespace Menus
@@ -134,8 +135,8 @@ namespace TouchInput
 
 		// multi-touch: the first finger down is the primary one (cursor, clicks, gestures); others are extra
 		std::uint32_t g_primaryId = 0;
-		bool          g_primaryDown = false;
-		int           g_extraDown = 0;
+		struct Contact { float x, y; };
+		std::map<std::uint32_t, Contact> g_contacts;
 
 		void SetFinger(bool a_down)
 		{
@@ -152,7 +153,7 @@ namespace TouchInput
 			const auto extra = static_cast<std::uintptr_t>(::GetMessageExtraInfo());
 			const auto now = NowMs();
 			const auto& cfg = Config::Get();
-			const bool pointerOwned = now - g_lastPointerMs < kPointerWindowMs;
+			const bool pointerOwned = !g_contacts.empty() || (g_lastPointerMs != 0 && now - g_lastPointerMs < kPointerWindowMs);
 			if (extra == kInjectedTag) {
 				static bool seen = false;
 				if (!seen && cfg.logInput && a_msg != WM_MOUSEMOVE) {
@@ -162,6 +163,12 @@ namespace TouchInput
 				return;
 			}
 
+			// Promoted mouse messages must never end or overwrite a native contact.
+			if (pointerOwned) {
+				g_lastX = x;
+				g_lastY = y;
+				return;
+			}
 			switch (a_msg) {
 			case WM_MOUSEMOVE:
 				if (g_lastX >= 0 && Gestures::IsTouchJump(g_lastX, g_lastY, x, y, cfg.touchJumpPx)) {
@@ -246,68 +253,85 @@ namespace TouchInput
 			}
 		}
 
+		void CancelContacts()
+		{
+			for (const auto& [id, p] : g_contacts) {
+				Push(Type::kCancel, p.x, p.y, true, id == g_primaryId, id);
+			}
+			g_contacts.clear();
+			if (g_mouseDown && g_downIsTouch) {
+				Push(Type::kCancel, g_lastX, g_lastY, true);
+			}
+			g_mouseDown = false;
+			g_downIsTouch = false;
+			InjectUp();
+			SetFinger(false);
+		}
+
 		void OnPointer(HWND a_wnd, UINT a_msg, WPARAM a_wParam, LPARAM a_lParam)
 		{
-			POINT pt{ static_cast<short>(LOWORD(a_lParam)), static_cast<short>(HIWORD(a_lParam)) };  // screen coords
+			POINT pt{ static_cast<short>(LOWORD(a_lParam)), static_cast<short>(HIWORD(a_lParam)) };
 			::ScreenToClient(a_wnd, &pt);
 			const auto x = static_cast<float>(pt.x);
 			const auto y = static_cast<float>(pt.y);
+			const std::uint32_t id = LOWORD(a_wParam);
 			g_lastPointerMs = NowMs();
 			const auto& cfg = Config::Get();
-			const std::uint32_t id = LOWORD(a_wParam);
-			switch (a_msg) {
-			case kPointerDown:
-				if (!g_primaryDown) {
-					g_primaryDown = true;
+			if (a_msg == kPointerDown) {
+				if (g_contacts.contains(id)) {
+					return;
+				}
+				const bool first = g_contacts.empty();
+				if (first) {
+					if (g_mouseDown && g_downIsTouch) {
+						Push(Type::kCancel, g_lastX, g_lastY, true);
+					}
+					g_mouseDown = false;
+					g_downIsTouch = false;
 					g_primaryId = id;
 					SetFinger(true);
 					Menus::FingerDown();
 					SetFingerPos(x, y);
 					g_moveLogCount = 0;
-					Push(Type::kDown, x, y, true, true, id);
+				}
+				g_contacts.emplace(id, Contact{x, y});
+				Push(Type::kDown, x, y, true, first, id);
+				if (first) {
 					InjectDown();
-				} else if (id != g_primaryId) {
-					++g_extraDown;
-					Push(Type::kDown, x, y, true, false, id);
 				}
 				if (cfg.logInput) {
-					REX::INFO("input: POINTER down id={} ({}, {}){}", id, x, y, id == g_primaryId ? "" : " [second finger]");
+					REX::INFO("input: POINTER down id={} ({}, {}) active={}", id, x, y, g_contacts.size());
 				}
-				break;
-			case kPointerUpdate:
-				if (g_primaryDown && id == g_primaryId) {
+				return;
+			}
+			auto it = g_contacts.find(id);
+			if (it == g_contacts.end()) {
+				return;
+			}
+			const bool primary = id == g_primaryId;
+			if (a_msg == kPointerUpdate) {
+				it->second = {x, y};
+				Push(Type::kMove, x, y, true, primary, id);
+				if (primary) {
 					SetFingerPos(x, y);
-					Push(Type::kMove, x, y, true, true, id);
 					InjectMove();
-					if (cfg.logInput && (++g_moveLogCount % 15) == 1) {
-						REX::INFO("input: POINTER move ({}, {})", x, y);
-					}
-				} else if (g_extraDown > 0 && id != g_primaryId) {
-					Push(Type::kMove, x, y, true, false, id);
 				}
-				break;
-			case kPointerUp:
-				if (g_primaryDown && id == g_primaryId) {
+				if (cfg.logInput && (++g_moveLogCount % 15) == 1) {
+					REX::INFO("input: POINTER move id={} ({}, {}) active={}", id, x, y, g_contacts.size());
+				}
+			} else if (a_msg == kPointerUp) {
+				Push(Type::kUp, x, y, true, primary, id);
+				g_contacts.erase(it);
+				if (primary) {
 					SetFingerPos(x, y);
-					Push(Type::kUp, x, y, true, true, id);
 					InjectUp();
-					g_primaryDown = false;
-					if (g_extraDown == 0) {
-						SetFinger(false);
-					}
-				} else if (g_extraDown > 0) {
-					--g_extraDown;
-					Push(Type::kUp, x, y, true, false, id);
-					if (!g_primaryDown && g_extraDown == 0) {
-						SetFinger(false);
-					}
+				}
+				if (g_contacts.empty()) {
+					SetFinger(false);
 				}
 				if (cfg.logInput) {
-					REX::INFO("input: POINTER up id={} ({}, {})", id, x, y);
+					REX::INFO("input: POINTER up id={} ({}, {}) active={}", id, x, y, g_contacts.size());
 				}
-				break;
-			default:
-				break;
 			}
 		}
 
@@ -329,6 +353,13 @@ namespace TouchInput
 				if (Config::Get().swallowPointer) {
 					return 0;
 				}
+				break;
+			case WM_KILLFOCUS:
+			case WM_CANCELMODE:
+				CancelContacts();
+				break;
+			case 0x024C: // WM_POINTERCAPTURECHANGED
+				if (g_contacts.contains(LOWORD(a_wParam))) { CancelContacts(); }
 				break;
 			case kTouch:
 				if (Config::Get().logInput) {

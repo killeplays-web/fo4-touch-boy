@@ -16,7 +16,8 @@ namespace TouchInput
 	{
 		kDown,
 		kMove,
-		kUp
+		kUp,
+		kCancel
 	};
 
 	struct Event

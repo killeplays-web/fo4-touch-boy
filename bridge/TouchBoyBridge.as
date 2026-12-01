@@ -116,6 +116,14 @@ package
 						log("begin at stage (" + int(p.x) + ", " + int(p.y) + "), mouse (" + int(stage.mouseX) + ", "
 							+ int(stage.mouseY) + "), " + candidates + " scrollable(s), target " + describe());
 						break;
+					case "cancel":
+						velocity = 0;
+						accum = 0;
+						target = null;
+						targetObj = null;
+						targetKind = 0;
+						swallowClick = false;
+						break;
 					case "dragStart":
 						swallowClick = true;
 						break;
@@ -152,7 +160,7 @@ package
 				if (page) {
 					hit = entryAt(page, p, 0);
 				}
-				if (!hit && host is DisplayObjectContainer) {
+				if (!page && host is DisplayObjectContainer) {
 					hit = entryAt(DisplayObjectContainer(host), p, 0);
 				}
 				if (!hit) {
@@ -236,7 +244,7 @@ package
 			if (page) {
 				collect(page, 0, found);
 			}
-			if (!found.length && host is DisplayObjectContainer) {
+			if (!page && host is DisplayObjectContainer) {
 				collect(DisplayObjectContainer(host), 0, found);
 			}
 			candidates = found.length;

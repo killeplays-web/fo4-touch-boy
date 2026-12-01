@@ -1,4 +1,5 @@
 #include "Gestures.h"
+#include "ScreenProjection.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -132,8 +133,21 @@ static void TouchHeuristics()
 	CHECK(!IsTouchJump(0, 0, 3, 4, 64));
 }
 
+static void PerspectiveMapping()
+{
+	using namespace ScreenProjection;
+	const Point q[4]{{0,0},{2,0},{1.5f,1},{0.5f,1}};
+	float u=0,v=0;
+	CHECK(Inverse(q,{0,0},u,v) && std::abs(u)<1e-5f && std::abs(v)<1e-5f);
+	CHECK(Inverse(q,{1.5f,1},u,v) && std::abs(u-1)<1e-5f && std::abs(v-1)<1e-5f);
+	CHECK(Inverse(q,{1,2.0f/3},u,v) && std::abs(u-0.5f)<1e-5f && std::abs(v-0.5f)<1e-5f);
+	const Point bad[4]{{0,0},{0,0},{0,0},{0,0}};
+	CHECK(!Inverse(bad,{0,0},u,v));
+}
+
 int main()
 {
+	PerspectiveMapping();
 	Tap();
 	SlowPressIsNotTap();
 	DragFollowsFinger();

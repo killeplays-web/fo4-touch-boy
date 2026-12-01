@@ -1,6 +1,7 @@
 #include "Hooks.h"
 
 #include "Config.h"
+#include "ScreenProjection.h"
 
 #include <RE/B/BSSceneGraph.h>
 #include <RE/B/BSGeometry.h>
@@ -394,17 +395,24 @@ namespace ScreenMap
 		const float w = tune.menuW, h = tune.menuH;
 		const float diag = std::hypot(w, h);
 		const float halfW = w / diag, halfH = h / diag;  // in units of r
-		const Screen2D eu{ au.x * halfW, au.y * halfW };
-		const Screen2D ev{ av.x * halfH, av.y * halfH };
-
-		const float fx = a_fingerX / a_clientW - c.x;
-		const float fy = a_fingerY / a_clientH - c.y;
-		const float det = eu.x * ev.y - ev.x * eu.y;
-		if (std::abs(det) < 1e-9f) {
+		// Project estimated corners and invert the full perspective transform.
+		// Actual geometry/UV bounds are a future refinement.
+		const auto lu = Scale(axes[u], halfW * (a[u].x < 0 ? -1.0f : 1.0f));
+		const auto lv = Scale(axes[v], halfH * (a[v].y < 0 ? -1.0f : 1.0f));
+		ScreenProjection::Point q[4]{};
+		const float signs[4][2]{{-1,-1},{1,-1},{1,1},{-1,1}};
+		for (int i=0; i<4; ++i) {
+			Screen2D p{};
+			if (!project(ToWorld(world, bound.center + Scale(lu, signs[i][0]) + Scale(lv, signs[i][1])), p)) {
+				return false;
+			}
+			q[i] = {p.x,p.y};
+		}
+		float pu=0, pv=0;
+		if (!ScreenProjection::Inverse(q, {a_fingerX/a_clientW,a_fingerY/a_clientH}, pu,pv)) {
 			return false;
 		}
-		const float s = (fx * ev.y - ev.x * fy) / det;  // -1 left .. 1 right
-		const float t = (eu.x * fy - fx * eu.y) / det;  // -1 top .. 1 bottom
+		const float s=2*pu-1, t=2*pv-1;
 
 		a_menuX = (0.5f + 0.5f * s * tune.scaleX) * w + tune.offsetX;
 		a_menuY = (0.5f + 0.5f * t * tune.scaleY) * h + tune.offsetY;
@@ -417,6 +425,6 @@ namespace ScreenMap
 				FirstPersonFOV(),
 				useView ? "first-person view" : "scene camera");
 		}
-		return s > -1.6f && s < 1.6f && t > -1.6f && t < 1.6f;  // well outside the screen: not a tap on it
+		return a_menuX >= 0 && a_menuX <= w && a_menuY >= 0 && a_menuY <= h;
 	}
 }
