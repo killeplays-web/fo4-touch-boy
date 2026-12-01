@@ -54,6 +54,7 @@ namespace Bridge
 				a_params.retVal->SetMember("flingFriction", Scaleform::GFx::Value(static_cast<double>(cfg.flingFriction)));
 				a_params.retVal->SetMember("logInput", Scaleform::GFx::Value(cfg.logInput));
 				a_params.retVal->SetMember("showTouchProbe", Scaleform::GFx::Value(cfg.showTouchProbe));
+				a_params.retVal->SetMember("pipboyTabsCompatibility", Scaleform::GFx::Value(cfg.pipboyTabsCompatibility));
 			}
 		};
 

@@ -44,6 +44,7 @@ package
 		private var tradeAtDown:Object=null;
 		private var headerButton:Object;
 		private var verbose:Boolean = true;
+		private var pipboyTabsCompatibility:Boolean=true;
 
 		private var target:Object = null;     // what this gesture scrolls
 		private var targetKind:int = 0;       // 1 list, 2 text, 3 wheel
@@ -110,6 +111,7 @@ package
 				friction = Math.max(12,Math.min(40,Number(s.flingFriction) || friction));
 				verbose = Boolean(s.logInput);
 				showTouchProbe=Boolean(s.showTouchProbe);
+				if("pipboyTabsCompatibility" in s) pipboyTabsCompatibility=Boolean(s.pipboyTabsCompatibility);
 			} catch (e:Error) {
 				helper = null;
 			}
@@ -152,6 +154,22 @@ package
 			return true;
 		}
 
+		// The uploaded NewInventoryTabBridge listens for the real Bethesda
+		// TabClicked CustomEvent in stage capture phase. A direct TryToSetTab
+		// call bypasses it. Let the existing mod/game handlers decide ownership.
+		private function dispatchHeaderTab(hdr:Object,index:int,main:Boolean=false):Boolean
+		{
+			var display:DisplayObject=hdr as DisplayObject;
+			if(!display || !display.stage) return false;
+			var domain:Object=display.loaderInfo.applicationDomain;
+			if(!domain || !domain.hasDefinition("Shared.CustomEvent")) return false;
+			var ce:Class=domain.getDefinition("Shared.CustomEvent") as Class;
+			if(!ce) return false;
+			// -1 is the real virtual NEW edge sentinel (uint.MAX_VALUE).
+			display.dispatchEvent(new ce(main?"Pipboy_Header::PageClicked":"Pipboy_Header::TabClicked",uint(index),true,true));
+			log("PipboyTabs compatibility: native "+(main?"page":"tab")+" event "+index);
+			return true;
+		}
 		private function headerHit(p:Point,activate:Boolean):int
 		{
 			var root:Object=menuRoot();
@@ -165,7 +183,10 @@ package
 				for(i=0;i<names.length;++i) {
 					o=hdr.PageHeader_mc is DisplayObjectContainer ? DisplayObjectContainer(hdr.PageHeader_mc).getChildByName(names[i]) as TextField : null;
 					if(o && o.text.length && visibleHit(o,p)) {
-						if(activate) root.TryToSetPage(i);
+						if(activate) {
+							if(!pipboyTabsCompatibility) root.TryToSetPage(i);
+							else if(!dispatchHeaderTab(hdr,i,true) && o.hasEventListener(MouseEvent.CLICK)) o.dispatchEvent(new MouseEvent(MouseEvent.CLICK,true,true));
+						}
 						return 1;
 					}
 				}
@@ -179,7 +200,11 @@ package
 					if(o && o.text.length && visibleHit(o,p)) {
 						if(activate && root.DataObj) {
 							var index:int=int(root.DataObj.CurrentTab)+i-2;
-							if(index>=0) root.TryToSetTab(index);
+							if(pipboyTabsCompatibility) {
+								// A visible negative slot is intentional for NEW at WEAPONS.
+								if(index>=-1 && dispatchHeaderTab(hdr,index)) return 2;
+								if(o.hasEventListener(MouseEvent.CLICK)) o.dispatchEvent(new MouseEvent(MouseEvent.CLICK,true,true));
+							} else if(index>=0) root.TryToSetTab(index);
 						}
 						return 2;
 					}
@@ -210,6 +235,19 @@ package
 		{
 			if(!navAllowed() || Math.abs(direction)!=1) return false;
 			var root:Object=menuRoot(),page:Object=currentPipboyPage();
+			// The actual NEW bridge intercepts native Left/Right down and
+			// release at virtual-tab edges, including leaving NEW. Do not
+			// pre-clamp against the native tab array in compatibility mode.
+			if(pipboyTabsCompatibility) {
+				var glyph:String=main?(direction>0?"N":"I"):(direction>0?"U":"T");
+				if(helper && "PressPrompt" in helper && helper.PressPrompt(glyph)) {
+					log("PipboyTabs compatibility: native "+(main?"trigger":"D-pad")+" "+direction);
+					return true;
+				}
+				// No direct bypass if the native input path is unavailable.
+				log("PipboyTabs compatibility: controller input unavailable");
+				return false;
+			}
 			var next:int=int(main?root.DataObj.CurrentPage:root.DataObj.CurrentTab)+direction;
 			if(next<0) return false;
 			if(main) {
@@ -274,7 +312,8 @@ package
 			var root:Object=menuRoot(),page:Object=currentPipboyPage();
 			if(!navAllowed() || !hit) return;
 			if(hit.index>=0 && page && page.CanSwitchTabs is Function && page.CanSwitchTabs(hit.index)) {
-				root.TryToSetTab(hit.index);log("NEW: live tab index "+hit.index);return;
+				if(!pipboyTabsCompatibility) {root.TryToSetTab(hit.index);log("NEW: live tab index "+hit.index);return;}
+				if(dispatchHeaderTab(root.Header_mc,hit.index)) return;
 			}
 			var obj:DisplayObject=hit.obj as DisplayObject;
 			if(obj && obj.stage) {
@@ -836,7 +875,7 @@ package
 							return true;
 						}
 						// Explicit controls win before a general navigation gesture.
-						newAtDown=newTabAt(p);
+						newAtDown=(pipboyTabsCompatibility && headerKind==2)?null:newTabAt(p);
 						if(newAtDown) return true;
 						if(capturePrompt(p)) return true;
 						bookStart=bookRoot();
