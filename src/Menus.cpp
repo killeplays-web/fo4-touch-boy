@@ -553,7 +553,12 @@ namespace Menus
 				}
 				g_gestureMenu = top.menu ? top.name : std::string{};
 				g_mapCapture=false;
-				ClearExamine(nullptr);
+				if(g_previewRotating) {
+					if(auto* ui=RE::UI::GetSingleton()) {
+						auto prev=ui->GetMenu<RE::ExamineMenu>();
+						ClearExamine(prev && prev->OnStack()?prev.get():nullptr);
+					} else ClearExamine(nullptr);
+				} else ClearExamine(nullptr);
 			}
 
 			for (const auto& e : g_events) {
@@ -562,6 +567,7 @@ namespace Menus
 				}
 				if(top.name=="LoadingMenu") continue;
 				if (top.menu && top.name == "LockpickingMenu" && Config::Get().lockpickTouch && Config::Get().enabled) {
+					if(e.type==TouchInput::Type::kCancel) {g_lockFingers.clear();g_turning=false;continue;}
 					LockpickFinger(top.menu, e);  // every finger, each on its own
 					continue;
 				}
@@ -577,9 +583,9 @@ namespace Menus
 					const bool mapped=e.type!=TouchInput::Type::kCancel &&
 						ScreenMap::Map(top.name,e.x,e.y,size.w,size.h,x,y,false) &&
 						Bridge::ToStage(top.menu,tune.menuW,tune.menuH,x,y);
-					if(mapped) {
+					if(mapped && (g_mapCapture || (e.primary && e.type==TouchInput::Type::kDown))) {
 						const char* kind=e.type==TouchInput::Type::kDown?"contactDown":e.type==TouchInput::Type::kMove?"contactMove":"contactUp";
-						if(Bridge::Send(top.menu,kind,x,y,static_cast<float>(e.id),0,0,0,0,0)) {
+						if(Bridge::Send(top.menu,kind,x,y,static_cast<float>(e.id),e.primary?1.0f:0.0f,0,0,0,0)) {
 							g_mapCapture=true;
 							g_gestures=Gestures::Recognizer(Config::Get().gestures);
 							continue;
@@ -593,6 +599,7 @@ namespace Menus
 					}
 				}
 				if (e.type == TouchInput::Type::kCancel) {
+					g_lockFingers.clear();g_turning=false;
 					g_gestures = Gestures::Recognizer(Config::Get().gestures);
 					if (top.menu) { Bridge::Send(top.menu, "cancel", 0, 0, 0, 0, 0, 0, 0, 0); }
 					continue;
@@ -723,9 +730,10 @@ namespace Menus
 			{
 				const std::string name{ a_event.menuName.c_str() };
 				if(name=="LoadingMenu") {
-					g_loadingPreview=a_event.opening && Config::Get().loadingModelTouch && ControllerStyle();
+					g_loadingPreview=a_event.opening && Config::Get().enabled && Config::Get().loadingModelTouch && ControllerStyle();
 					Pad::ClearLoading();
 				}
+				if (Config::IsTouchMenu(name) || name=="Console" || name=="PauseMenu") Pad::ClearPulses();
 				if (!Config::IsTouchMenu(name)) {
 					return RE::BSEventNotifyControl::kContinue;
 				}

@@ -146,7 +146,7 @@ package
 			var i:int;
 			if("PageHeader_mc" in hdr && hdr.PageHeader_mc) {
 				for(i=0;i<names.length;++i) {
-					o=hdr.PageHeader_mc[names[i]] as TextField;
+					o=hdr.PageHeader_mc is DisplayObjectContainer ? DisplayObjectContainer(hdr.PageHeader_mc).getChildByName(names[i]) as TextField : null;
 					if(o && o.text.length && visibleHit(o,p)) {
 						if(activate) root.TryToSetPage(i);
 						return 1;
@@ -154,11 +154,11 @@ package
 				}
 				if(!activate && visibleHit(hdr.PageHeader_mc as DisplayObject,p)) return 1;
 			}
-			if("TabHeader_mc" in hdr && hdr.TabHeader_mc && hdr.TabHeader_mc.AlphaHolder) {
+			if("TabHeader_mc" in hdr && hdr.TabHeader_mc && "AlphaHolder" in hdr.TabHeader_mc && hdr.TabHeader_mc.AlphaHolder) {
 				names=["LeftTwo","LeftOne","Selected","RightOne","RightTwo"];
 				for(i=0;i<names.length;++i) {
-					var holder:Object=hdr.TabHeader_mc.AlphaHolder[names[i]];
-					o=holder ? holder.textField_tf as TextField : null;
+					var holder:Object=hdr.TabHeader_mc.AlphaHolder is DisplayObjectContainer?DisplayObjectContainer(hdr.TabHeader_mc.AlphaHolder).getChildByName(names[i]):null;
+					o=holder && "textField_tf" in holder ? holder.textField_tf as TextField : null;
 					if(o && o.text.length && visibleHit(o,p)) {
 						if(activate && root.DataObj) {
 							var index:int=int(root.DataObj.CurrentTab)+i-2;
@@ -226,6 +226,11 @@ package
 
 		private function activeQuantity():Object
 		{
+			var focus:DisplayObject=stage?stage.focus:null;
+			for(var node:DisplayObject=focus;node;node=node.parent) {
+				var obj:Object=node;
+				if("Slider_mc" in obj && "count" in obj && getQualifiedClassName(obj).indexOf("QuantityMenuNEW")>=0 && node.visible) return obj;
+			}
 			var root:Object=menuRoot();
 			var page:Object=currentPipboyPage();
 			for each(var parentObj:Object in [root,page]) {
@@ -239,18 +244,42 @@ package
 
 		private function quantityAt(q:Object,p:Point,allowOutside:Boolean=false):Boolean
 		{
-			if(!q || !q.opened || !("QuantityScrollbar_mc" in q)) return false;
+			if(!q) return false;
+			if("Slider_mc" in q && "count" in q) {
+				var modern:Object=q.Slider_mc;
+				if(!modern || !("SliderBackground_mc" in modern) || !("minValue" in modern) || !("maxValue" in modern) || !("value" in modern)) return false;
+				var bg:DisplayObject=modern.SliderBackground_mc as DisplayObject;
+				if(!bg || (!allowOutside && !visibleHit(bg,p))) return false;
+				var local:Point=bg.globalToLocal(p);
+				var rect:Rectangle=bg.getBounds(bg);
+				if(rect.width<=0 || !isFinite(Number(modern.maxValue))) return false;
+				var next:uint=Math.max(uint(modern.minValue),Math.min(uint(modern.maxValue),
+					Math.round((local.x-rect.x)/rect.width*Number(modern.maxValue))));
+				if(next!=uint(modern.value)) modern.value=next; // native setter dispatches Slider::ValueChanged
+				return true;
+			}
+			if(!("opened" in q) || !q.opened || !("QuantityScrollbar_mc" in q)) return false;
 			var bar:Object=q.QuantityScrollbar_mc;
 			if(!bar || !("Track_mc" in bar) || !("MinValue" in bar) || !("MaxValue" in bar) || !("value" in bar)) return false;
 			var track:DisplayObject=bar.Track_mc as DisplayObject;
 			if(!track || (!allowOutside && !visibleHit(track,p))) return false;
-			var bounds:Rectangle=track.getBounds(stage);
+			var bounds:Rectangle=track.getBounds(track);
+			var pt:Point=track.globalToLocal(p);
 			if(bounds.width<=0 || !isFinite(Number(bar.MaxValue))) return false;
-			var value:int=Math.round(Math.max(0,Math.min(1,(p.x-bounds.left)/bounds.width))*(Number(bar.MaxValue)-Number(bar.MinValue))+Number(bar.MinValue));
+			var value:int=Math.round(Math.max(0,Math.min(1,(pt.x-bounds.left)/bounds.width))*(Number(bar.MaxValue)-Number(bar.MinValue))+Number(bar.MinValue));
 			value=Math.max(1,Math.min(int(bar.MaxValue),value));
 			if(value!=int(bar.value)) {
 				bar.value=value;
 				bar.dispatchEvent(new Event("Option_Scrollbar::VALUE_CHANGE",true,true));
+				// Old scrollbar's VALUE_CHANGE handler refreshes quantity/text but doesn't emit
+				// QuantityChanged; update native pickpocket info using the original event class.
+				try {
+					var domain:Object=DisplayObject(q).loaderInfo.applicationDomain;
+					if(domain.hasDefinition("Shared.CustomEvent")) {
+						var ce:Class=domain.getDefinition("Shared.CustomEvent") as Class;
+						q.dispatchEvent(new ce("QuantityChanged",value,true));
+					}
+				} catch(ignore:Error) {}
 				log("quantity: "+value);
 			}
 			return true;
@@ -274,14 +303,28 @@ package
 			return null;
 		}
 
+		private function invokePrompt(prompt:Object,p:Point):int
+		{
+			if(!prompt || !prompt.ButtonVisible) return 3;
+			var secondary:Boolean="SecondaryIconHolderInstance" in prompt && visibleHit(prompt.SecondaryIconHolderInstance as DisplayObject,p);
+			if(secondary && (!("SecondaryButtonDisabled" in prompt) || prompt.SecondaryButtonDisabled)) return 3;
+			if(!secondary && prompt.ButtonDisabled) return 3;
+			var icon:Boolean=secondary || ("IconHolderInstance" in prompt && visibleHit(prompt.IconHolderInstance as DisplayObject,p));
+			if(icon && helper && "PressPrompt" in helper) {
+				var glyph:String=secondary?String(prompt.SecondaryControllerButton):String(prompt.ControllerButton);
+				if(helper.PressPrompt(glyph)) return 3;
+			}
+			if(!secondary) prompt.onTextClick(new MouseEvent(MouseEvent.CLICK));
+			return 3;
+		}
+
 		public function promptTap(a_x:Number,a_y:Number,a_clientW:Number,a_clientH:Number):int
 		{
 			try {
 				var p:Point=toStage(a_x,a_y,a_clientW,a_clientH);
 				var prompt:Object=promptAt(host as DisplayObjectContainer,p);
 				if(!prompt) return 0;
-				if(prompt.ButtonVisible && !prompt.ButtonDisabled) prompt.onTextClick(new MouseEvent(MouseEvent.CLICK));
-				return 3;
+				return invokePrompt(prompt,p);
 			} catch(e:Error) {log("promptTap: "+e.toString());}
 			return 0;
 		}
@@ -301,7 +344,7 @@ package
 		private function currentMap(p:Point):Object
 		{
 			var page:Object=currentPipboyPage(), root:Object=menuRoot();
-			if(!page || !root || !("DataObj" in root) || !root.DataObj || !("WorldMapHolder_mc" in page) || !("LocalMapHolder_mc" in page)) return null;
+			if(!page || !root || activeQuantity() || !("DataObj" in root) || !root.DataObj || !("WorldMapHolder_mc" in page) || !("LocalMapHolder_mc" in page)) return null;
 			var local:Boolean=int(root.DataObj.CurrentTab)==1;
 			var holder:Object=local?page.LocalMapHolder_mc:page.WorldMapHolder_mc;
 			var mask:DisplayObject=(local?page.LocalMapMask_mc:page.WorldMapMask_mc) as DisplayObject;
@@ -376,6 +419,12 @@ package
 			if(kind=="contactUp") {
 				delete mapPoints[id];--mapCount;
 				if(!mapCount) {
+					if(mapPeak==1 && !mapMoved && !mapBlocked && getTimer()-mapStart<=350 && helper && helper.MoveMouse(p.x,p.y)) {
+						// A plain map tap may select/activate a discovered location, but never
+						// place a custom marker. The explicit three-finger gesture owns placement.
+						var selected:Object=mapTarget.selectedMarkerInfo;
+						if(selected && mapTarget.bCanFastTravel) mapTarget.dispatchEvent(new Event("MapHolder:activate_marker",true,true));
+					}
 					if(mapPeak==3 && mapEligible && !mapBlocked && getTimer()-mapStart<=400 && mapMarker && mapTarget.bCanPlaceMarker &&
 						helper && helper.MoveMouse(mapMarker.x,mapMarker.y)) {
 						mapTarget.dispatchEvent(new Event("MapHolder:set_custom_marker",true,true));
@@ -394,7 +443,11 @@ package
 		{
 			try {
 				var p:Point = toStage(a_x, a_y, a_clientW, a_clientH);
-				if(a_kind.indexOf("contact")==0) return mapContact(a_kind,p,String(uint(a_dx)));
+				if(a_kind.indexOf("contact")==0) {
+					if(a_kind=="contactDown" && mapCount==0 && a_dy!=1) return false;
+					if(a_kind=="contactDown") drawProbe(p);
+					return mapContact(a_kind,p,String(uint(a_dx)));
+				}
 				if(a_kind=="previewHit") return examineHit(p);
 				if(a_kind=="previewZoomIn" || a_kind=="previewZoomOut") {
 					var obj:Object=menuRoot();
@@ -487,8 +540,11 @@ package
 				if(!quantity && headerHit(p,true)) return 3;
 				var prompt:Object=promptAt(host as DisplayObjectContainer,p);
 				if(prompt) {
-					if(prompt.ButtonVisible && !prompt.ButtonDisabled) prompt.onTextClick(new MouseEvent(MouseEvent.CLICK));
-					return 3;
+					if(quantity) {
+						if(prompt.ButtonVisible && !prompt.ButtonDisabled) prompt.onTextClick(new MouseEvent(MouseEvent.CLICK));
+						return 3;
+					}
+					return invokePrompt(prompt,p);
 				}
 				if(quantity) return 3; // never click a background list while a quantity dialog is open
 				// every list counts here, also one too short to scroll
@@ -506,11 +562,25 @@ package
 				}
 				var list:Object = hit.list;
 				var where:String = hit.list.name + " (" + getQualifiedClassName(hit.list) + ")";
-				if (int(list.selectedIndex) == hit.index) {
+				var wasSelected:Boolean=int(list.selectedIndex)==hit.index && stage.focus==list;
+				if(list is flash.display.InteractiveObject) stage.focus=list as flash.display.InteractiveObject;
+				list.selectedIndex = hit.index;
+				// Native dialog choices are buttons, not inventory entries. A single deliberate tap
+				// invokes their own list handler, with disabled/selection checks still in Bethesda code.
+				if(getQualifiedClassName(root).indexOf("MessageBoxMenu")>=0 ||
+					(page && getQualifiedClassName(page).indexOf("Pipboy_MapPage")>=0 && "MessageHolder_mc" in page && page["MessageHolder_mc"].visible)) {
+					if("onEntryPress" in list && list.onEntryPress is Function) {
+						list.onEntryPress(new MouseEvent(MouseEvent.CLICK));
+						return 3;
+					}
+				}
+				if(wasSelected) {
 					log("tap: entry " + hit.index + " already selected in " + where);
+					if("onEntryPress" in list && list.onEntryPress is Function) {
+						list.onEntryPress(new MouseEvent(MouseEvent.CLICK));return 3;
+					}
 					return 2;
 				}
-				list.selectedIndex = hit.index;
 				log("tap: selected entry " + hit.index + " in " + where);
 				return 1;
 			} catch (e:Error) {
@@ -531,12 +601,16 @@ package
 					continue;
 				}
 				if (("scrollPosition" in child) && ("selectedIndex" in child)) {
-					var holder:Object = ("EntryHolder_mc" in child) ? child["EntryHolder_mc"] : child;
-					for (var j:int = 0; j < holder.numChildren; ++j) {
-						var entry:DisplayObject = holder.getChildAt(j);
-						if (entry && entry.visible && ("itemIndex" in entry) && int(entry["itemIndex"]) >= 0
-							&& entry.hitTestPoint(a_p.x, a_p.y, false)) {
-							return { list: child, index: int(entry["itemIndex"]) };
+					var obj:Object=child;
+					if(("disableInput" in obj && obj.disableInput) || ("disableSelection" in obj && obj.disableSelection)) continue;
+					var holder:DisplayObjectContainer=child is DisplayObjectContainer ? DisplayObjectContainer(child).getChildByName("EntryHolder_mc") as DisplayObjectContainer : null;
+					var count:int=("GetClipByIndex" in obj && "numListItems" in obj)?Math.min(512,int(obj.numListItems)):(holder?holder.numChildren:0);
+					for (var j:int = 0; j < count; ++j) {
+						var entry:DisplayObject=("GetClipByIndex" in obj)?obj.GetClipByIndex(j) as DisplayObject:holder.getChildAt(j);
+						if (entry && ("itemIndex" in entry) && int(entry["itemIndex"]) >= 0 && visibleHit(entry,a_p)) {
+							var idx:int=int(entry["itemIndex"]);
+							if("entryList" in obj && (!obj.entryList || idx>=obj.entryList.length)) continue;
+							return { list: child, index: idx };
 						}
 					}
 					continue;
@@ -597,30 +671,8 @@ package
 					}
 				}
 			}
-			// 2. barter/containers: the list on the finger's side of the screen (its column)
-			if (!best) {
-				var bestDy:Number = Number.MAX_VALUE;
-				for each (c in found) {
-					if (a_p.x >= c.bounds.left && a_p.x <= c.bounds.right) {
-						var dy:Number = Math.max(c.bounds.top - a_p.y, a_p.y - c.bounds.bottom, 0);
-						if (dy < bestDy) {
-							bestDy = dy;
-							best = c;
-						}
-					}
-				}
-			}
-			// 3. otherwise the biggest one (the main list, e.g. on the 3D Pip-Boy where positions are off)
-			if (!best) {
-				var bigArea:Number = 0;
-				for each (c in found) {
-					area = c.bounds.width * c.bounds.height;
-					if (area > bigArea) {
-						bigArea = area;
-						best = c;
-					}
-				}
-			}
+			// Only a hit inside the actual scroll region captures the gesture.
+
 			if (best) {
 				target = best.obj;
 				targetObj = best.obj as DisplayObject;
@@ -628,14 +680,7 @@ package
 				rowPx = best.row;
 				return;
 			}
-			// 4. nothing known: send wheel events to whatever is under the finger
-			var under:Array = stage.getObjectsUnderPoint(a_p);
-			if (under && under.length) {
-				targetObj = under[under.length - 1] as DisplayObject;
-				target = targetObj;
-				targetKind = 3;
-				rowPx = DEFAULT_ROW;
-			}
+			// No generic wheel fallback: maps, previews and prompts own their own gestures.
 		}
 
 		private function currentPipboyPage():DisplayObjectContainer
@@ -697,7 +742,16 @@ package
 					var t:TextField = TextField(a_obj);
 					return Math.max(8, t.getLineMetrics(0).height);
 				}
-				var holder:Object = ("EntryHolder_mc" in a_obj) ? a_obj["EntryHolder_mc"] : null;
+				var holder:Object = a_obj is DisplayObjectContainer ? DisplayObjectContainer(a_obj).getChildByName("EntryHolder_mc") : null;
+				var obj:Object=a_obj;
+				if("GetClipByIndex" in obj && "numListItems" in obj && obj.numListItems>1) {
+					var first:DisplayObject=obj.GetClipByIndex(0) as DisplayObject;
+					var second:DisplayObject=obj.GetClipByIndex(1) as DisplayObject;
+					if(first && second) {
+						var spacing:Number=Math.abs(second.localToGlobal(new Point()).y-first.localToGlobal(new Point()).y);
+						if(spacing>4) return spacing;
+					}
+				}
 				if (holder && holder.numChildren > 1) {
 					// spacing between entries, so gaps count too
 					var gap:Number = Math.abs(holder.getChildAt(1).y - holder.getChildAt(0).y);

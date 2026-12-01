@@ -161,8 +161,11 @@ namespace TouchInput
 		{
 			if(a_touch && LoadingContact(a_type,a_x,a_y,a_primary,a_id)) return;
 			std::scoped_lock l{ g_lock };
-			if (g_queue.size() > 512) {  // the game thread stopped draining (loading screen): keep it bounded
-				g_queue.erase(g_queue.begin(), g_queue.begin() + 256);
+			if (g_queue.size() > 512) {
+				// Never truncate a contact sequence into a false tap. Cancel the pending
+				// gesture; orphan moves/up are ignored by the game-thread recognizer.
+				g_queue.clear();
+				g_queue.push_back({Type::kCancel,0,0,NowMs(),true,true,0});
 			}
 			g_queue.push_back({ a_type, a_x, a_y, NowMs(), a_touch, a_primary, a_id });
 		}
@@ -212,7 +215,7 @@ namespace TouchInput
 					// after a pause; then the old touch is over.
 					if (g_mouseDown && g_downIsTouch && !pointerOwned && now - g_lastMoveMs > cfg.stuckPauseMs) {
 						REX::INFO("input: the last touch's release never arrived; releasing it and starting a new touch at ({}, {})", x, y);
-						Push(Type::kUp, g_lastX, g_lastY, true);
+						Push(Type::kCancel, g_lastX, g_lastY, true);
 						Inject(MOUSEEVENTF_LEFTUP);  // clear the held button in Wine and the game
 						Push(Type::kDown, x, y, true);
 						SetFingerPos(x, y);
@@ -302,8 +305,16 @@ namespace TouchInput
 			SetFinger(false);
 		}
 
+		bool IsNativeTouch(WPARAM w)
+		{
+			// Proton may not implement GetPointerType. Preserve the working pointer path
+			// if the query fails, but do not swallow a known mouse/pen pointer.
+			POINTER_INPUT_TYPE type{};
+			return !::GetPointerType(GET_POINTERID_WPARAM(w),&type) || type==PT_TOUCH;
+		}
 		void OnPointer(HWND a_wnd, UINT a_msg, WPARAM a_wParam, LPARAM a_lParam)
 		{
+			if(IS_POINTER_CANCELED_WPARAM(a_wParam)) { CancelContacts();return; }
 			POINT pt{ static_cast<short>(LOWORD(a_lParam)), static_cast<short>(HIWORD(a_lParam)) };
 			::ScreenToClient(a_wnd, &pt);
 			const auto x = static_cast<float>(pt.x);
@@ -380,6 +391,7 @@ namespace TouchInput
 			case kPointerDown:
 			case kPointerUpdate:
 			case kPointerUp:
+				if(!IsNativeTouch(a_wParam)) break;
 				OnPointer(a_wnd, a_msg, a_wParam, a_lParam);
 				// Wine already turns the finger into a real mouse click (it arrives right after POINTER down).
 				// Passing the pointer message on lets DefWindowProc promote it into a SECOND click

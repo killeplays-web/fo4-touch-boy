@@ -1,6 +1,7 @@
 #include "Hooks.h"
 
 #include "Config.h"
+#include "Pad.h"
 
 #include <F4SE/F4SE.h>
 #include <Scaleform/G/GFx_MovieDef.h>
@@ -59,7 +60,7 @@ namespace Bridge
 		public:
 			void Call(const Params& a_params) override
 			{
-				if(a_params.argCount!=2 || !a_params.args[0].IsNumber() || !a_params.args[1].IsNumber()) return;
+				if(!a_params.retVal || a_params.argCount!=2 || !a_params.args[0].IsNumber() || !a_params.args[1].IsNumber()) return;
 				auto* movie=a_params.movie;
 				Scaleform::GFx::Viewport vp{};
 				movie->GetViewport(&vp);
@@ -69,6 +70,43 @@ namespace Bridge
 				if(w<=0||h<=0||x<vis.x1||x>vis.x2||y<vis.y1||y>vis.y2) return;
 				movie->NotifyMouseState((x-vis.x1)/w*vp.width,(y-vis.y1)/h*vp.height,0);
 				*a_params.retVal=Scaleform::GFx::Value(true);
+			}
+		};
+		// The button font glyphs are defined by Bethesda's BSButtonHint.NameToTextMap.
+		// Only single, unambiguous controller inputs are accepted. Composite icons
+		// (sticks, pairs, arrows without a direction) remain native callback-only.
+		class PressPromptFn : public Scaleform::GFx::FunctionHandler
+		{
+		public:
+			void Call(const Params& p) override
+			{
+				if(!p.retVal) return;
+				*p.retVal=Scaleform::GFx::Value(false);
+				if(Config::Get().inputStyle!=Config::InputStyle::kController || !Pad::Installed() || p.argCount!=1 || !p.args[0].IsString()) return;
+				const std::string glyph=p.args[0].GetString();
+				if(glyph.size()!=1) return;
+				std::uint16_t key=0;
+				switch(glyph[0]) {
+					case 'A':case 'a':key=Pad::kA;break;
+					case 'B':case 'd':key=Pad::kB;break;
+					case 'C':case 'c':key=Pad::kX;break;
+					case 'D':case 'b':key=Pad::kY;break;
+					case 'G':case 'g':key=Pad::kLB;break;
+					case 'L':case 'm':key=Pad::kRB;break;
+					case 'E':case 'z':key=0x20;break;
+					case 'O':case 'p':key=0x10;break;
+					case 'H':case 'f':key=0x40;break;
+					case 'M':case 'l':key=0x80;break;
+					case 'T':case 't':key=Pad::kDpadLeft;break;
+					case 'U':case 'u':key=Pad::kDpadRight;break;
+					case 'V':case 'v':key=Pad::kDpadDown;break;
+					case 'W':case 'w':key=Pad::kDpadUp;break;
+					case 'I':case 'Y':case 'j':case 'y':Pad::PressTrigger(false,"visible prompt");break;
+					case 'N':case 'X':case 'o':case 'x':Pad::PressTrigger(true,"visible prompt");break;
+					default:return;
+				}
+				if(key) Pad::Press(key,"visible prompt");
+				*p.retVal=Scaleform::GFx::Value(true);
 			}
 		};
 		template <class T>
@@ -129,6 +167,7 @@ namespace Bridge
 			AddFunction<LogFn>(a_movie, a_f4seObj, "Log");
 			AddFunction<GetSettingsFn>(a_movie, a_f4seObj, "GetSettings");
 			AddFunction<MoveMouseFn>(a_movie, a_f4seObj, "MoveMouse");
+			AddFunction<PressPromptFn>(a_movie,a_f4seObj,"PressPrompt");
 			const auto name = MovieName(a_movie);
 			if (Config::Get().logInput) {
 				REX::INFO("movie loaded: {}", name);

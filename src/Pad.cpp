@@ -48,6 +48,7 @@ namespace Pad
 			std::uint32_t downUntil = 0;  // set when the press starts
 			std::uint32_t upUntil = 0;
 			bool          started = false;
+			BYTE lt=0,rt=0;
 		};
 		std::mutex        g_lock;
 		std::deque<Pulse> g_pulses;
@@ -70,7 +71,7 @@ namespace Pad
 		constexpr std::uint32_t kHoldMs = 70;  // long enough for a few game polls
 		constexpr std::uint32_t kGapMs = 50;   // released before the next press, so presses don't merge
 
-		std::uint16_t Current()
+		Pulse Current()
 		{
 			std::scoped_lock l{ g_lock };
 			const auto now = TouchInput::NowMs();
@@ -82,14 +83,14 @@ namespace Pad
 					p.upUntil = p.downUntil + kGapMs;
 				}
 				if (now < p.downUntil) {
-					return p.buttons;
+					return p;
 				}
 				if (now < p.upUntil) {
-					return 0;
+					return {};
 				}
 				g_pulses.pop_front();
 			}
-			return 0;
+			return {};
 		}
 
 		DWORD Apply(DWORD a_result, State* a_state)
@@ -97,8 +98,10 @@ namespace Pad
 			if (a_result != ERROR_SUCCESS || !a_state) {
 				return a_result;
 			}
-			const auto add = Current();
-			const auto axes=CurrentAxes();
+			const auto pulse = Current();
+			const auto add=pulse.buttons;
+			auto axes=CurrentAxes();
+			axes.lt=std::max(axes.lt,pulse.lt);axes.rt=std::max(axes.rt,pulse.rt);
 			if (add != g_lastAdded || !(axes==g_lastAxes)) {
 				++g_packetBias;  // the state changed: the game only re-reads it when the packet number moves
 				g_lastAdded = add;
@@ -215,6 +218,21 @@ namespace Pad
 	bool Installed()
 	{
 		return g_installed;
+	}
+
+	void ClearPulses()
+	{
+		std::scoped_lock l{g_lock};
+		g_pulses.clear();
+	}
+	void PressTrigger(bool right,const char* why)
+	{
+		if(!g_installed) return;
+		std::scoped_lock l{g_lock};
+		if(g_pulses.size()<16) {
+			Pulse p{};p.lt=right?0:255;p.rt=right?255:0;g_pulses.push_back(p);
+		}
+		if(Config::Get().logInput) REX::INFO("pad: {} trigger ({})",right?"right":"left",why);
 	}
 
 	void Press(std::uint16_t a_buttons, const char* a_why)
