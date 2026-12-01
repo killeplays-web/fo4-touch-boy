@@ -91,6 +91,8 @@ package
 		private var mapTapHolder:Object;
 		private var mapTapTime:int=0;
 		private var barterSwipe:Object;
+		private var mapDialogAtDown:Object;
+		private var mapDialogOutside:Boolean=false;
 		private var mapMask:DisplayObject;
 		private var mapBlocked:Boolean=false;
 		private var promptCapture:Object;
@@ -150,7 +152,7 @@ package
 			clearMap();clearPromptCapture();
 			velocity=pendingScroll=0;target=null;targetObj=null;quantityDrag=null;quantityGesture=null;
 			lastQuantity=null;quantityPreview=null;headerButton=null;headerStart=null;tradeAtDown=null;
-			navStart=null;navPage=null;bookStart=null;newAtDown=null;resetNavRepeat();barterSwipe=null;resetMapTap();
+			navStart=null;navPage=null;bookStart=null;newAtDown=null;resetNavRepeat();barterSwipe=null;resetMapTap();mapDialogAtDown=null;mapDialogOutside=false;
 			if(probe && probe.parent==this) removeChild(probe);
 			probe=null;host=null;helper=null;
 		}
@@ -259,10 +261,12 @@ package
 			var best:Object=null,bestScore:Number=Number.POSITIVE_INFINITY;
 			for each(var c:Object in main.concat(sub)) {
 				r=c.bounds;
-				var padX:Number=c.isNew?12:0;
+				var selected:Boolean=("DataObj" in root && root.DataObj) &&
+					(c.kind==1?int(root.DataObj.CurrentPage)==c.index:c.index==2);
+				var padX:Number=selected?0:(c.isNew?12:0);
 				if(p.x<r.left-padX || p.x>r.right+padX) continue;
 				var exact:Boolean=r.contains(p.x,p.y);
-				var top:Number=r.top-(c.isNew?18:12),bottom:Number=r.bottom+(c.kind==1?32:(c.isNew?24:16));
+				var top:Number=r.top-(selected?3:(c.isNew?18:12)),bottom:Number=r.bottom+(selected?3:(c.kind==1?32:(c.isNew?24:16)));
 				var other:Array=c.kind==1?sub:main;
 				for each(var adjacent:Object in other) {
 					var q:Rectangle=adjacent.bounds;
@@ -277,7 +281,7 @@ package
 				if(!exact && (p.y<top || p.y>bottom)) continue;
 				var d:Number=Math.max(r.top-p.y,p.y-r.bottom,0);
 				// Closest real label wins; prefer exact hits regardless of padding.
-				var score:Number=(exact?0:1000)+d+Math.abs(p.y-(r.top+r.bottom)*0.5)*0.01+
+				var score:Number=(exact?0:1000)+(selected?8:0)+d+Math.abs(p.y-(r.top+r.bottom)*0.5)*0.01+
 					Math.abs(p.x-(r.left+r.right)*0.5)*0.001;
 				if(score<bestScore) {best=c;bestScore=score;}
 			}
@@ -694,6 +698,99 @@ package
 		// Bethesda ContainerMenu/BarterMenu header arrows use a dedicated
 		// HeaderArrow::mouse_up event. Transparent hitboxes use MouseEvent.MOUSE_UP.
 		// Dispatch to the identified object, not the stage's stale mouse position.
+		private function categoryLabel(s:String):String
+		{
+			return s.toUpperCase().replace(/[^A-Z0-9]/g,"").replace(/^INVENTORYCATEGORY/,"").replace(/MINE$/,"");
+		}
+
+		// Look for actual clickable sibling controls in the live header band.
+		// Never enter inventory entries, and never infer a fixed category count.
+		private function collectBarterTabs(c:DisplayObjectContainer,band:Rectangle,out:Array,depth:int=0):void
+		{
+			if(!c || depth>9 || out.length>=64 || !c.visible || c.alpha<=0 || c==this || c==parent) return;
+			var n:int=Math.min(c.numChildren,128);
+			for(var i:int=0;i<n;++i) {
+				var d:DisplayObject=c.getChildAt(i),o:Object=d;
+				if(!d || !d.visible || d.alpha<=0 || d==this || d==parent) continue;
+				if("entryList" in o && "selectedIndex" in o) continue;
+				var b:Rectangle=d.getBounds(stage);
+				if(!band.intersects(b)) continue;
+				var tag:String=(d.name+" "+getQualifiedClassName(d)).toLowerCase();
+				var tf:TextField=d as TextField;
+				var label:String=tf?categoryLabel(tf.text):"";
+				if(!label) {
+					for each(var name:String in ["textField","textField_tf","Label_tf","label_tf","Text_tf","Name_tf"]) {
+						var f:TextField=childNamed(o,name) as TextField;
+						if(f && f.visible && f.text) {label=categoryLabel(f.text);break;}
+					}
+				}
+				if(!label && "label" in o && o.label is String) label=categoryLabel(String(o.label));
+				var looksLikeTab:Boolean=/tab|category|filter/.test(tag) || /^(ALL|INVENTORY|WEAPONS?|APPAREL|ARMOR|AID|FOOD|DRINK|CHEMS?|MISC|JUNK|MODS?|AMMO|HOLO(TAPES?)?|NOTES?|BOOKS?|FAVORITES?|FAV|KEYS?|MATERIALS?|MEDS?)$/.test(label);
+				var event:String=d.hasEventListener(MouseEvent.CLICK)?MouseEvent.CLICK:d.hasEventListener(MouseEvent.MOUSE_UP)?MouseEvent.MOUSE_UP:"";
+				// Text labels sometimes have their listener on the immediate parent.
+				var control:DisplayObject=d;
+				if(!event && tf && looksLikeTab && d.parent && d.parent!=c.parent) {
+					if(d.parent.hasEventListener(MouseEvent.CLICK)) {control=d.parent;event=MouseEvent.CLICK;}
+					else if(d.parent.hasEventListener(MouseEvent.MOUSE_UP)) {control=d.parent;event=MouseEvent.MOUSE_UP;}
+				}
+				var selected:Boolean=("selected" in o && o.selected===true) ||
+					("isSelected" in o && o.isSelected===true) || ("bSelected" in o && o.bSelected===true);
+				var co:Object=control;
+				selected=selected || ("selected" in co && co.selected===true) ||
+					("isSelected" in co && co.isSelected===true) || ("bSelected" in co && co.bSelected===true);
+				if(looksLikeTab && (event || selected) && !/arrow|hitbox|switchbutton|tabbar|tabholder|filterholder|categoryholder/.test(tag) &&
+					b.width>=4 && b.height>=4 && b.width<=band.width*.8 && b.height<=band.height &&
+					band.contains(b.x+b.width*.5,b.y+b.height*.5)) {
+					var duplicate:Boolean=false;
+					for each(var old:Object in out) if(old.obj==control) {duplicate=true;break;}
+					if(!duplicate) out.push({obj:control,event:event,bounds:b,label:label,selected:selected});
+				}
+				if(d is DisplayObjectContainer) collectBarterTabs(d as DisplayObjectContainer,band,out,depth+1);
+			}
+		}
+
+		private function barterTabs(owner:Object,side:Object):Array
+		{
+			var player:Boolean=side==owner.PlayerInventory_mc;
+			var list:DisplayObject=player?childNamed(side,"PlayerList_mc"):owner.ContainerList_mc as DisplayObject;
+			var hdr:DisplayObject=childNamed(side,player?"PlayerListHeader":"ContainerListHeader");
+			if(!list || !hdr || !list.stage || !hdr.stage) return [];
+			var lr:Rectangle=list.getBounds(stage),hr:Rectangle=hdr.getBounds(stage);
+			var band:Rectangle=new Rectangle(lr.left-18,Math.max(-20,Math.min(hr.top,lr.top)-82),
+				lr.width+36,0);
+			band.bottom=Math.max(hr.bottom+20,lr.top+6);
+			var tabs:Array=[];
+			collectBarterTabs(owner as DisplayObjectContainer,band,tabs);
+			var h:Object=hdr,active:String="";if("headerText" in h) active=categoryLabel(String(h.headerText));
+			for each(var tab:Object in tabs) {
+				tab.owner=owner;tab.side=side;tab.direct=true;
+				if(active && tab.label==active) tab.selected=true;
+				if(!tab.event && !tab.selected) tab.disabled=true;
+			}
+			tabs.sort(function(a:Object,b:Object):Number{return a.bounds.x-b.bounds.x;});
+			return tabs;
+		}
+
+		private function barterDirectStep(owner:Object,side:Object,direction:int,p:Point):Boolean
+		{
+			var tabs:Array=barterTabs(owner,side),selectedIndex:int=-1;
+			if(tabs.length<2) return false;
+			for(var i:int=0;i<tabs.length;++i) if(tabs[i].selected) {
+				if(selectedIndex>=0) return false;
+				selectedIndex=i;
+			}
+			if(selectedIndex<0) {log("barter: custom strip selection unknown ("+tabs.length+" controls)");return false;}
+			for(var step:int=1;step<tabs.length;++step) {
+				var idx:int=(selectedIndex+direction*step+tabs.length)%tabs.length;
+				var tab:Object=tabs[idx],obj:Object=tab.obj;
+				if(!tab.event || tab.disabled || ("enabled" in obj && !obj.enabled)) continue;
+				activateHeader(tab,new Point(tab.bounds.x+tab.bounds.width*.5,tab.bounds.y+tab.bounds.height*.5));
+				log("barter: live strip "+tabs[selectedIndex].label+" -> "+tab.label);
+				return true;
+			}
+			return false;
+		}
+
 		private function barterAction(owner:Object,side:Object,direction:int):Object
 		{
 			if(!owner || !side || activeQuantity() || ("MessageBoxIsActive" in owner && owner.MessageBoxIsActive)) return null;
@@ -703,7 +800,7 @@ package
 				return {owner:owner,side:side,obj:hit,event:MouseEvent.MOUSE_UP,dir:direction};
 			var arrow:DisplayObject=childNamed(hdr,direction<0?"LeftArrow":"RightArrow");
 			if(arrow && arrow.stage && arrow.parent==hdr)
-				return {owner:owner,side:side,obj:arrow,event:"HeaderArrow::mouse_up",dir:direction};
+				return {owner:owner,side:side,obj:arrow,event:arrow.hasEventListener(MouseEvent.MOUSE_UP)?MouseEvent.MOUSE_UP:"HeaderArrow::mouse_up",dir:direction};
 			return null;
 		}
 
@@ -717,6 +814,16 @@ package
 				var list:DisplayObject=isPlayer?childNamed(side,"PlayerList_mc"):owner.ContainerList_mc as DisplayObject;
 				if(!hdr || !hdr.stage || !hdr.visible || !list || !list.stage) continue;
 				var hr:Rectangle=hdr.getBounds(stage),lr:Rectangle=list.getBounds(stage);
+				var tabs:Array=barterTabs(owner,side);
+				for each(var tab:Object in tabs) {
+					var tb:Rectangle=Rectangle(tab.bounds).clone();
+					tb.inflate(tab.selected?1:8,tab.selected?3:36);
+					if(lr.top>tab.bounds.top) tb.bottom=Math.min(tb.bottom,lr.top);
+					if(!tb.contains(p.x,p.y)) continue;
+					var ts:Number=(tab.bounds.contains(p.x,p.y)?0:1000)+(tab.selected?80:0)+Math.abs(p.x-(tab.bounds.x+tab.bounds.width*.5));
+					if(ts<bestScore) {best=tab;bestScore=ts;}
+				}
+				if(tabs.length>=2) continue;
 				for each(var dir:int in [-1,1]) {
 					var action:Object=barterAction(owner,side,dir);
 					if(!action) continue;
@@ -724,11 +831,11 @@ package
 					var r:Rectangle=arrow && arrow.stage?arrow.getBounds(stage):DisplayObject(action.obj).getBounds(stage);
 					if(r.width<=0 || r.height<=0) continue;
 					var raw:Rectangle=r.clone();
-					r.inflate(24,22);
+					r.inflate(24,36);
 					// Also permit the corresponding half of the category label.
 					var mid:Number=hr.x+hr.width*.5;
-					var lane:Rectangle=dir<0?new Rectangle(hr.left-18,hr.top-22,mid-hr.left+18,hr.height+44):
-						new Rectangle(mid,hr.top-22,hr.right-mid+18,hr.height+44);
+					var lane:Rectangle=dir<0?new Rectangle(hr.left-18,hr.top-36,mid-hr.left+18,hr.height+72):
+						new Rectangle(mid,hr.top-36,hr.right-mid+18,hr.height+72);
 					r=r.union(lane);
 					if(lr.top>hr.top) r.bottom=Math.min(r.bottom,lr.top);
 					if(!r.contains(p.x,p.y)) continue;
@@ -753,6 +860,7 @@ package
 		private function barterStep(direction:int,p:Point):Boolean
 		{
 			if(!barterSwipe || tradeOwner(menuRoot() as DisplayObjectContainer)!=barterSwipe.owner) return false;
+			if(barterDirectStep(barterSwipe.owner,barterSwipe.side,direction,p)) return true;
 			var action:Object=barterAction(barterSwipe.owner,barterSwipe.side,direction);
 			if(!action) return false;
 			activateHeader(action,p);
@@ -810,11 +918,18 @@ package
 		private function activateHeader(hit:Object,p:Point):void
 		{
 			var obj:DisplayObject=hit.obj as DisplayObject;
-			if(!obj || !obj.stage) return;
+			if(!obj || !obj.stage || hit.selected || !hit.event) return;
+			if(hit.direct && hit.bounds) p=new Point(hit.bounds.x+hit.bounds.width*.5,hit.bounds.y+hit.bounds.height*.5);
 			var local:Point=obj.globalToLocal(p);
-			if(hit.event=="HeaderArrow::mouse_up") obj.dispatchEvent(new Event(hit.event,true,true));
-			else obj.dispatchEvent(new MouseEvent(hit.event,true,true,local.x,local.y));
-			log("category: "+obj.name+" "+hit.event);
+			// Intentional navigation click must pass our own drag click guard,
+			// but restore it for any subsequent synthetic item click.
+			var oldSwallow:Boolean=swallowClick;
+			swallowClick=false;
+			try {
+				if(hit.event=="HeaderArrow::mouse_up") obj.dispatchEvent(new Event(hit.event,true,true));
+				else obj.dispatchEvent(new MouseEvent(hit.event,true,true,local.x,local.y));
+				log("category: "+obj.name+" "+hit.event+(hit.direct?" (live tab)":""));
+			} finally {swallowClick=oldSwallow;}
 		}
 
 		private function quantityTap(q:Object,p:Point):void
@@ -941,16 +1056,55 @@ package
 			return true;
 		}
 
+		private function examineRoot(c:DisplayObjectContainer,depth:int=0):Object
+		{
+			if(!c || depth>6 || !c.visible || c.alpha<=0 || c==this) return null;
+			var o:Object=c;
+			if("ItemCatcher" in o && "BGSCodeObj" in o && "AllowRotate" in o && o.AllowRotate is Function) return o;
+			for(var i:int=0;i<Math.min(c.numChildren,64);++i) {
+				var child:DisplayObjectContainer=c.getChildAt(i) as DisplayObjectContainer;
+				if(child) {var hit:Object=examineRoot(child,depth+1);if(hit) return hit;}
+			}
+			return null;
+		}
 		private function examineHit(p:Point):Boolean
 		{
-			var root:Object=menuRoot();
-			if(!root || !("ItemCatcher" in root) || !("AllowRotate" in root) || !root.AllowRotate()) return false;
-			if(!visibleHit(root.ItemCatcher as DisplayObject,p)) return false;
+			var root:Object=examineRoot(menuRoot() as DisplayObjectContainer);
+			if(!root || !root.AllowRotate()) return false;
+			var inspect:Boolean=("inspectMode" in root && root.inspectMode===true) || ("_inspectMode" in root && root._inspectMode===true);
+			var catcher:DisplayObject=root.ItemCatcher as DisplayObject;
 			if(promptAt(root as DisplayObjectContainer,p) || entryAt(root as DisplayObjectContainer,p,0)) return false;
+			var inCatcher:Boolean=catcher && catcher.stage && catcher.getBounds(stage).contains(p.x,p.y);
+			// Controller mode may hide the mouse catcher although the 3D view
+			// remains active. Only inspect mode may use its hidden bounds.
+			if(!inspect && !visibleHit(catcher,p)) return false;
+			var inspectArea:Rectangle=new Rectangle(stage.stageWidth*.18,stage.stageHeight*.09,stage.stageWidth*.68,stage.stageHeight*.79);
+			if(inspect && !inCatcher && !inspectArea.contains(p.x,p.y)) return false;
 			var lists:Array=[];
 			collect(root as DisplayObjectContainer,0,lists);
 			for each(var list:Object in lists) if(list.bounds.contains(p.x,p.y)) return false;
 			return true;
+		}
+
+		private function mapDialog():Object
+		{
+			var page:Object=currentPipboyPage();
+			if(!page || !("WorldMapHolder_mc" in page) || !("MessageHolder_mc" in page)) return null;
+			var holder:DisplayObjectContainer=page.MessageHolder_mc as DisplayObjectContainer;
+			if(!holder || !holder.visible || !holder.stage) return null;
+			// The loaded PipboyMessageBox owns BGRect_mc, Body_tf and List_mc.
+			for(var i:int=0;i<holder.numChildren;++i) {
+				var box:Object=holder.getChildAt(i);
+				if(box.visible && "BGRect_mc" in box && "Body_tf" in box && "List_mc" in box) {
+					var bg:DisplayObject=childNamed(box,"BGRect_mc");
+					var list:DisplayObject=childNamed(box,"List_mc");
+					if(!bg || !list || !bg.stage || !list.stage) continue;
+					var r:Rectangle=bg.getBounds(stage).union(list.getBounds(stage));
+					r.inflate(8,8);
+					if(r.width>0 && r.height>0) return {page:page,box:box,bounds:r};
+				}
+			}
+			return {page:page,box:null,bounds:null};
 		}
 
 		private function mapPageActive():Boolean
@@ -983,7 +1137,7 @@ package
 		private function currentMap(p:Point):Object
 		{
 			var page:Object=currentPipboyPage(), root:Object=menuRoot();
-			if(!page || !root || activeQuantity() || promptAt(host as DisplayObjectContainer,p) || headerHit(p,false) || !("DataObj" in root) || !root.DataObj || !("WorldMapHolder_mc" in page) || !("LocalMapHolder_mc" in page)) return null;
+			if(!page || !root || mapDialog() || activeQuantity() || promptAt(host as DisplayObjectContainer,p) || headerHit(p,false) || !("DataObj" in root) || !root.DataObj || !("WorldMapHolder_mc" in page) || !("LocalMapHolder_mc" in page)) return null;
 			var local:Boolean=int(root.DataObj.CurrentTab)==1;
 			var holder:Object=local?page.LocalMapHolder_mc:page.WorldMapHolder_mc;
 			var mask:DisplayObject=(local?page.LocalMapMask_mc:page.WorldMapMask_mc) as DisplayObject;
@@ -1196,7 +1350,7 @@ package
 				if(a_kind=="inventoryPreviewPage") return inventoryPage();
 				if(a_kind=="inventoryPreviewHit") return inventoryHit(p);
 				if(a_kind=="previewZoomIn" || a_kind=="previewZoomOut") {
-					var obj:Object=menuRoot();
+					var obj:Object=examineRoot(menuRoot() as DisplayObjectContainer);
 					var fn:String=a_kind=="previewZoomIn"?"ZoomIn":"ZoomOut";
 					if(obj && obj.BGSCodeObj && obj.BGSCodeObj[fn] is Function) {obj.BGSCodeObj[fn]();return true;}
 					return false;
@@ -1218,6 +1372,11 @@ package
 						navStart=null;navPage=null;navAxis=0;navDX=navDY=0;navStartMs=getTimer();navCommitted=false;
 						resetNavRepeat();barterSwipe=null;resetMapTap();
 						bookStart=null;bookOutside=false;newAtDown=null;
+						mapDialogAtDown=mapDialog();mapDialogOutside=false;
+						if(mapDialogAtDown) {
+							mapDialogOutside=mapDialogAtDown.bounds!=null && !mapDialogAtDown.bounds.contains(p.x,p.y);
+							swallowClick=false;return true;
+						}
 						if(quantityGesture) {
 							swallowClick=false;
 							if(quantityAt(quantityGesture,p)) {quantityDrag=quantityGesture;quantitySliderCaptured=true;}
@@ -1249,7 +1408,7 @@ package
 						clearMap();
 						clearPromptCapture();
 						headerKind=0;quantityDrag=null;quantityGesture=null;quantitySliderCaptured=false;
-						navStart=null;navPage=null;navAxis=0;navDX=navDY=0;navCommitted=false;resetNavRepeat();barterSwipe=null;resetMapTap();bookStart=null;bookOutside=false;newAtDown=null;
+						navStart=null;navPage=null;navAxis=0;navDX=navDY=0;navCommitted=false;resetNavRepeat();barterSwipe=null;resetMapTap();mapDialogAtDown=null;mapDialogOutside=false;bookStart=null;bookOutside=false;newAtDown=null;
 						velocity = 0;pendingScroll=0;flingRemaining=0;tradeAtDown=null;headerButton=null;
 						accum = 0;
 						target = null;
@@ -1261,6 +1420,7 @@ package
 						swallowClick = true;
 						break;
 					case "drag":
+						if(mapDialogAtDown) break;
 						if(quantityDrag) { quantityAt(quantityDrag,p,true); break; }
 						if(quantityGesture || headerButton || tradeAtDown || newAtDown) break;
 						if(promptCapture) {
@@ -1296,6 +1456,7 @@ package
 						if(!headerKind && target) pendingScroll += -a_dy / scale;
 						break;
 					case "end":
+						if(mapDialogAtDown) break;
 						if(navCommitted) {pendingScroll=0;velocity=0;resetNavRepeat();barterSwipe=null;break;}
 						if(promptCapture) {clearPromptCapture();break;}
 						if(quantityDrag) { quantityAt(quantityDrag,p,true);quantityDrag=null;break; }
@@ -1353,6 +1514,28 @@ package
 				}
 				if(quantityGesture) {quantityGesture=null;return 3;}
 				var root:Object=menuRoot();
+				var dialog:Object=mapDialog();
+				if(dialog || mapDialogAtDown) {
+					var startedDialog:Object=mapDialogAtDown;
+					mapDialogAtDown=null;
+					if(dialog && startedDialog && dialog.box && dialog.box==startedDialog.box) {
+						if(mapDialogOutside && dialog.bounds && !dialog.bounds.contains(p.x,p.y)) {
+							// Invoke the map page's own Cancel path, not Yes/No by index.
+							if(dialog.page.ProcessUserEvent is Function) {
+								dialog.page.ProcessUserEvent("Cancel",false);
+								log("map: outside dialog tap -> cancel");
+							}
+						} else if(!mapDialogOutside && dialog.bounds && dialog.bounds.contains(p.x,p.y)) {
+							var choice:Object=entryAt(dialog.box as DisplayObjectContainer,p,0);
+							if(choice) {
+								choice.list.selectedIndex=choice.index;
+								if(choice.list.onEntryPress is Function) {choice.list.onEntryPress(new MouseEvent(MouseEvent.CLICK));return 3;}
+							}
+							mapDialogOutside=false;return 0;
+						}
+					}
+					mapDialogOutside=false;return 3;
+				}
 				if(bookStart) {
 					var book:Object=bookRoot(),outside:Boolean=bookOutside;
 					bookStart=null;bookOutside=false;

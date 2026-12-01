@@ -18,7 +18,7 @@
 
 namespace
 {
-	constexpr auto kVersion = "0.6.4-native";
+	constexpr auto kVersion = "0.6.5-native";
 
 	void OnMessage(F4SE::MessagingInterface::Message* a_msg)
 	{

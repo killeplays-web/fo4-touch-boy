@@ -85,10 +85,12 @@ namespace Menus
 		std::map<std::uint32_t,PreviewPoint> g_previewPoints;
 		bool g_previewRotating=false;
 		float g_previewZoom=0;
+		std::size_t g_previewPeak=0;
+		PreviewPoint g_previewOrigin{};
 		void ClearExamine(RE::ExamineMenu* menu)
 		{
 			if(menu && g_previewRotating) menu->SetMouseRotation(false);
-			g_previewPoints.clear();g_previewRotating=false;g_previewZoom=0;
+			g_previewPoints.clear();g_previewRotating=false;g_previewZoom=0;g_previewPeak=0;
 		}
 		void PreviewCursor(RE::ExamineMenu* menu,float x,float y)
 		{
@@ -118,7 +120,9 @@ namespace Menus
 					if(!Bridge::ToStage(top.menu,size.w,size.h,x,y) ||
 						!Bridge::Send(top.menu,"previewHit",x,y,0,0,0,0,0,0)) return false;
 				}
+				if(g_previewPoints.empty()) {g_previewPeak=0;g_previewOrigin={e.x,e.y};}
 				g_previewPoints[e.id]={e.x,e.y};
+				g_previewPeak=std::max(g_previewPeak,g_previewPoints.size());
 				if(Config::Get().logInput) REX::INFO("examine: captured contact {}",e.id);
 				if(g_previewRotating) {menu->SetMouseRotation(false);g_previewRotating=false;}
 				g_previewZoom=0;
@@ -129,24 +133,26 @@ namespace Menus
 			if(e.type==TouchInput::Type::kUp) {
 				g_previewPoints.erase(it);
 				if(g_previewRotating) {menu->SetMouseRotation(false);g_previewRotating=false;}
-				g_previewZoom=0;return true;
+				g_previewZoom=0;if(g_previewPoints.empty()) g_previewPeak=0;return true;
 			}
 			const auto old=it->second;
-			if(g_previewPoints.size()==1) {
+			if(g_previewPoints.size()==1 && g_previewPeak==1) {
 				if(!g_previewRotating) {
-					if(std::hypot(e.x-old.x,e.y-old.y)<0.5f) return true;
-					PreviewCursor(menu,old.x,old.y);
+					if(std::hypot(e.x-g_previewOrigin.x,e.y-g_previewOrigin.y)<6.0f) return true;
+					PreviewCursor(menu,e.x,e.y);
 					menu->SetMouseRotation(true);g_previewRotating=true;
 				}
 				PreviewCursor(menu,e.x,e.y);
-			} else if(g_previewPoints.size()==2 && menu->inspectMode) {
+			} else if(g_previewPoints.size()==2 && g_previewPeak==2 && menu->inspectMode) {
 				auto other=g_previewPoints.begin();if(other==it) ++other;
 				const float before=std::hypot(old.x-other->second.x,old.y-other->second.y);
 				const float after=std::hypot(e.x-other->second.x,e.y-other->second.y);
 				if(before>5 && after>5) g_previewZoom+=std::log(after/before);
 				if(std::abs(g_previewZoom)>=0.08f) {
-					Bridge::Send(top.menu,g_previewZoom>0?"previewZoomIn":"previewZoomOut",0,0,0,0,0,0,0,0);
-					g_previewZoom=0;
+					if(Bridge::Send(top.menu,g_previewZoom>0?"previewZoomIn":"previewZoomOut",0,0,0,0,0,0,0,0))
+						g_previewZoom-=std::copysign(0.08f,g_previewZoom);
+					else g_previewZoom=0;
+					g_previewZoom=std::clamp(g_previewZoom,-0.16f,0.16f);
 				}
 			}
 			it->second={e.x,e.y};return true;
