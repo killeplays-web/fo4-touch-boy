@@ -45,6 +45,7 @@ package
 		private var headerButton:Object;
 		private var verbose:Boolean = true;
 		private var pipboyTabsCompatibility:Boolean=true;
+		private var continuousTabSwipe:Boolean=true;
 
 		private var target:Object = null;     // what this gesture scrolls
 		private var targetKind:int = 0;       // 1 list, 2 text, 3 wheel
@@ -64,6 +65,11 @@ package
 		private var navDX:Number=0,navDY:Number=0;
 		private var navStartMs:int=0;
 		private var navCommitted:Boolean=false;
+		private var navRepeatRoot:Object;
+		private var navRepeatPage:int=-1;
+		private var navRepeatX:Number=0,navRepeatY:Number=0;
+		private var navRepeatMs:int=0;
+		private var navRepeatBlocked:Boolean=false;
 		private var bookStart:Object;
 		private var bookOutside:Boolean=false;
 		private var newAtDown:Object;
@@ -120,6 +126,7 @@ package
 				verbose = Boolean(s.logInput);
 				showTouchProbe=Boolean(s.showTouchProbe);
 				if("pipboyTabsCompatibility" in s) pipboyTabsCompatibility=Boolean(s.pipboyTabsCompatibility);
+				if("continuousTabSwipe" in s) continuousTabSwipe=Boolean(s.continuousTabSwipe);
 			} catch (e:Error) {
 				helper = null;
 			}
@@ -141,7 +148,7 @@ package
 			clearMap();clearPromptCapture();
 			velocity=pendingScroll=0;target=null;targetObj=null;quantityDrag=null;quantityGesture=null;
 			lastQuantity=null;quantityPreview=null;headerButton=null;headerStart=null;tradeAtDown=null;
-			navStart=null;navPage=null;bookStart=null;newAtDown=null;
+			navStart=null;navPage=null;bookStart=null;newAtDown=null;resetNavRepeat();
 			if(probe && probe.parent==this) removeChild(probe);
 			probe=null;host=null;helper=null;
 		}
@@ -310,6 +317,40 @@ package
 		{
 			return navAllowed() && !promptAt(host as DisplayObjectContainer,p) && !currentMap(p);
 		}
+		private function resetNavRepeat():void
+		{
+			navRepeatRoot=null;navRepeatPage=-1;navRepeatX=navRepeatY=0;
+			navRepeatMs=0;navRepeatBlocked=false;
+		}
+		private function beginNavRepeat(p:Point):void
+		{
+			if(!continuousTabSwipe) return;
+			var root:Object=menuRoot();
+			if(!root || !("DataObj" in root) || !root.DataObj) return;
+			navRepeatRoot=root;navRepeatPage=int(root.DataObj.CurrentPage);
+			navRepeatX=p.x;navRepeatY=p.y;navRepeatMs=getTimer();
+		}
+		private function repeatNavigation(p:Point,dx:Number):void
+		{
+			if(!continuousTabSwipe || navRepeatBlocked || !navRepeatRoot) return;
+			var root:Object=menuRoot();
+			if(root!=navRepeatRoot || !("DataObj" in root) || !root.DataObj ||
+				int(root.DataObj.CurrentPage)!=navRepeatPage || !navAllowed()) {
+				navRepeatBlocked=true;navRepeatRoot=null;return;
+			}
+			// Distance from the last accepted step, not time held or total
+			// distance from touch-down. Reversal naturally works in either direction.
+			var x:Number=p.x-navRepeatX,y:Number=p.y-navRepeatY;
+			var threshold:Number=Math.max(76,stage.stageWidth*.09);
+			if(!isFinite(x) || !isFinite(y) || Math.abs(dx)<.5 ||
+				Math.abs(x)<threshold || Math.abs(x)<1.5*Math.abs(y) ||
+				x*dx<=0 || getTimer()-navRepeatMs<100) return;
+			if(changeTab(x<0?1:-1,false)) {
+				navRepeatX=p.x;navRepeatY=p.y;navRepeatMs=getTimer();
+				log("navigation: continuous subtab step");
+			}
+		}
+
 		private function changeTab(direction:int,main:Boolean):Boolean
 		{
 			if(!navAllowed() || Math.abs(direction)!=1) return false;
@@ -1054,6 +1095,7 @@ package
 						headerKind=quantityGesture?0:headerHit(p,false);
 						headerStart=p.clone();
 						navStart=null;navPage=null;navAxis=0;navDX=navDY=0;navStartMs=getTimer();navCommitted=false;
+						resetNavRepeat();
 						bookStart=null;bookOutside=false;newAtDown=null;
 						if(quantityGesture) {
 							swallowClick=false;
@@ -1084,7 +1126,7 @@ package
 						clearMap();
 						clearPromptCapture();
 						headerKind=0;quantityDrag=null;quantityGesture=null;quantitySliderCaptured=false;
-						navStart=null;navPage=null;navAxis=0;navDX=navDY=0;navCommitted=false;bookStart=null;bookOutside=false;newAtDown=null;
+						navStart=null;navPage=null;navAxis=0;navDX=navDY=0;navCommitted=false;resetNavRepeat();bookStart=null;bookOutside=false;newAtDown=null;
 						velocity = 0;pendingScroll=0;flingRemaining=0;tradeAtDown=null;headerButton=null;
 						accum = 0;
 						target = null;
@@ -1104,7 +1146,7 @@ package
 							}
 							break;
 						}
-						if(navCommitted) break;
+						if(navCommitted) {repeatNavigation(p,a_dx);break;}
 						if(navStart) {
 							// Lock one axis per gesture. Buffer the initial vertical delta
 							// until intent is clear, so a horizontal swipe cannot scroll a list.
@@ -1124,14 +1166,14 @@ package
 							if(!bookStart && navPage && currentPipboyPage()==navPage && navAxis==1 &&
 								Math.abs(navDX)>=Math.max(44,stage.stageWidth*.055) && Math.abs(navDX)>=1.6*Math.abs(navDY)) {
 								navCommitted=changeTab(navDX<0?1:-1,false);
-								if(navCommitted) {velocity=0;pendingScroll=0;swallowClick=true;log("navigation: committed during drag");}
+								if(navCommitted) {velocity=0;pendingScroll=0;swallowClick=true;beginNavRepeat(p);log("navigation: committed during drag");}
 							}
 							break;
 						}
 						if(!headerKind && target) pendingScroll += -a_dy / scale;
 						break;
 					case "end":
-						if(navCommitted) {pendingScroll=0;velocity=0;break;}
+						if(navCommitted) {pendingScroll=0;velocity=0;resetNavRepeat();break;}
 						if(promptCapture) {clearPromptCapture();break;}
 						if(quantityDrag) { quantityAt(quantityDrag,p,true);quantityDrag=null;break; }
 						if(quantityGesture || activeQuantity()) {pendingScroll=0;break;}

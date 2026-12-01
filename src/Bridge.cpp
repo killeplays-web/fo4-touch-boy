@@ -55,6 +55,7 @@ namespace Bridge
 				a_params.retVal->SetMember("logInput", Scaleform::GFx::Value(cfg.logInput));
 				a_params.retVal->SetMember("showTouchProbe", Scaleform::GFx::Value(cfg.showTouchProbe));
 				a_params.retVal->SetMember("pipboyTabsCompatibility", Scaleform::GFx::Value(cfg.pipboyTabsCompatibility));
+				a_params.retVal->SetMember("continuousTabSwipe", Scaleform::GFx::Value(cfg.continuousTabSwipe));
 			}
 		};
 
@@ -112,6 +113,10 @@ namespace Bridge
 					case 'I':case 'Y':case 'j':case 'y':Pad::PressTrigger(false,"visible prompt",holdMs);break;
 					case 'N':case 'X':case 'o':case 'x':Pad::PressTrigger(true,"visible prompt",holdMs);break;
 					default:return;
+				}
+				if(key && holdMs==45 && (key==Pad::kDpadLeft || key==Pad::kDpadRight)) {
+					*p.retVal=Scaleform::GFx::Value(Pad::TryNavigation(key));
+					return;
 				}
 				if(key) Pad::Press(key,"visible prompt",holdMs);
 				*p.retVal=Scaleform::GFx::Value(true);

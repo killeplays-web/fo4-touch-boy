@@ -246,6 +246,21 @@ namespace Pad
 		g_pulses.clear();
 		g_promptAxes={};g_promptTime=0;
 	}
+	bool TryNavigation(std::uint16_t button)
+	{
+		if(!g_installed || !Menus::AnyTouchMenuOpen() || (button!=kDpadLeft && button!=kDpadRight)) return false;
+		std::scoped_lock l{g_lock};
+		if(!Menus::AnyTouchMenuOpen()) return false;
+		// An expired release gap may be removed, but never enqueue behind a
+		// pending press or interrupt another prompt. No delayed swipe backlog.
+		const auto now=TouchInput::NowMs();
+		while(!g_pulses.empty() && g_pulses.front().started &&
+			static_cast<std::int32_t>(now-g_pulses.front().upUntil)>=0) g_pulses.pop_front();
+		if(!g_pulses.empty()) return false;
+		Pulse p{};p.buttons=button;p.holdMs=45;g_pulses.push_back(p);
+		if(Config::Get().logInput) REX::INFO("pad: navigation {:04X}",button);
+		return true;
+	}
 	void PressTrigger(bool right,const char* why,std::uint32_t holdMs)
 	{
 		if(!g_installed || !Menus::AnyTouchMenuOpen()) return;

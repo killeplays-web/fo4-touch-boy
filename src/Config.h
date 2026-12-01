@@ -70,6 +70,7 @@ namespace Config
 		bool                  legacyMapping{ false };
 		bool                  pipboyMeshPicking{ true };
 		bool                  pipboyTabsCompatibility{ true };
+		bool                  continuousTabSwipe{ true };
 		bool                  pipboyProjectionOnMiss{ true };
 		bool                  pipboyFlatMapping{ false };
 		bool                  logInput{ true };       // verbose input diagnostics (first builds)

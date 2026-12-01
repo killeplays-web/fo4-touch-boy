@@ -30,6 +30,7 @@ namespace Pad
 	void DrivePrompt(bool right,float x,float y);
 	void ClearPrompt();
 	void ClearPulses();
+	bool TryNavigation(std::uint16_t button); // no queued repeat backlog
 	void PressTrigger(bool right,const char* why,std::uint32_t holdMs=70);
 	void Press(std::uint16_t a_buttons, const char* a_why,std::uint32_t holdMs=70);  // one press: held ~70 ms, then released
 }
