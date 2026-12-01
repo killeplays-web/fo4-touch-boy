@@ -375,6 +375,7 @@ namespace LegacyScreenMap
             bool tried=false,available=false;
             RE::NiAVObject* root{};
             View view{};
+            std::vector<std::uint8_t> raw;
             std::vector<MeshPicking::Vertex> vertices;
             std::vector<std::uint16_t> indices;
         };
@@ -413,7 +414,7 @@ namespace LegacyScreenMap
             BufferInfo vb{},ib{},vbAfter{},ibAfter{};
             if(!stride||stride>64||!BufferState(rd.vertexBuffer,vb)||!BufferState(rd.indexBuffer,ib)||
                 vb.size<bytes||ib.size<indexBytes) return fail("CPU data unavailable or streaming");
-            std::vector<std::uint8_t> raw(bytes);
+            auto& raw=g_mesh.raw;raw.resize(bytes);
             g_mesh.indices.resize(indexCount);
             if(!CopyBytes(vb.data,raw.data(),bytes)||!CopyBytes(ib.data,g_mesh.indices.data(),indexBytes)||
                 !BufferState(rd.vertexBuffer,vbAfter)||!BufferState(rd.indexBuffer,ibAfter)||!(vb==vbAfter)||!(ib==ibAfter)||
@@ -442,6 +443,7 @@ namespace LegacyScreenMap
     }
 
     void BeginFrame() { g_mesh.tried=false;g_mesh.available=false;g_mesh.root=nullptr; }
+    void ReleaseScratch() {g_mesh=MeshSnapshot{};}
     // 0 unavailable, 1 genuine mesh miss, 2 hit. A genuine miss must not
     // turn into an approximate rectangle hit.
     int MeshMap(float fx,float fy,float cw,float ch,float& x,float& y,bool log)

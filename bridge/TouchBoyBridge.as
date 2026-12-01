@@ -4,6 +4,8 @@ package
 	import flash.display.DisplayObjectContainer;
 	import flash.display.MovieClip;
 	import flash.display.Sprite;
+	import flash.display.Stage;
+	import flash.utils.Dictionary;
 	import flash.events.Event;
 	import flash.events.MouseEvent;
 	import flash.geom.Point;
@@ -36,6 +38,10 @@ package
 		private static const CLICK_PRIORITY:int = 1000; // ahead of other bridges' capture listeners
 
 		private var host:Object;
+		private var listenerStage:Stage;
+		private var disposed:Boolean=false;
+		private var releasePending:Boolean=false;
+		private var releasedAt:int=0;
 		private var helper:Object;
 		private var friction:Number = 16.0;
 		private var pendingScroll:Number=0;
@@ -60,8 +66,7 @@ package
 		private var scale:Number = 1;
 		private var candidates:int = 0;
 		private var headerKind:int=0;
-		private var headerStart:Point;
-		private var navStart:Point;
+				private var navStart:Point;
 		private var navPage:Object;
 		private var navAxis:int=0;
 		private var navDX:Number=0,navDY:Number=0;
@@ -85,6 +90,7 @@ package
 		private var mapPinchDelta:Number=0;
 		private var mapZoomChanged:Boolean=false;
 		private var mapSoundGuardFailed:Boolean=false;
+		private var mapSoundRestoreFailed:Boolean=false;
 		
 		private var mapLastNativeZoom:int=-10000;
 		private var mapMoved:Boolean=false;
@@ -106,8 +112,8 @@ package
 		private var probeUntil:int=0;
 		private var quantityGesture:Object;
 		private var quantitySliderCaptured:Boolean=false;
-		private var lastQuantity:Object;
-		private var quantityPreview:Rectangle;
+		private var seenQuantity:Dictionary=new Dictionary(true);
+		private var quantitySeen:Boolean=false;
 
 		public function TouchBoyBridge()
 		{
@@ -124,6 +130,8 @@ package
 		private function init(a_event:Event = null):void
 		{
 			removeEventListener(Event.ADDED_TO_STAGE, init);
+			if(disposed || listenerStage || !stage) return;
+			listenerStage=stage;
 			host = stage.numChildren ? stage.getChildAt(0) : null;
 			try {
 				helper = host["f4se"]["plugins"]["FO4TouchBoy"];
@@ -137,27 +145,57 @@ package
 			} catch (e:Error) {
 				helper = null;
 			}
-			stage.addEventListener(MouseEvent.CLICK, guardClick, true, CLICK_PRIORITY, true);
-			stage.addEventListener("BSScrollingList::itemPress", guardClick, true, CLICK_PRIORITY, true);
+			listenerStage.addEventListener(MouseEvent.CLICK, guardClick, true, CLICK_PRIORITY, true);
+			listenerStage.addEventListener("BSScrollingList::itemPress", guardClick, true, CLICK_PRIORITY, true);
 			addEventListener(Event.ENTER_FRAME, onFrame);
 			addEventListener(Event.REMOVED_FROM_STAGE, dispose);
 			log("ready in " + (host ? getQualifiedClassName(host) : "?") + " stage " + stage.stageWidth + "x" + stage.stageHeight);
 		}
 
+		private function releaseScroll():void
+		{
+			velocity=pendingScroll=flingRemaining=accum=0;
+			target=null;targetObj=null;targetKind=0;
+		}
+
+		// Retain only the scroll target during the bounded fling. Tap
+		// candidates must survive End -> Tap in the same native dispatch.
+		private function releaseGesture(keepFling:Boolean=false):void
+		{
+			clearPromptCapture();
+			perkGesture=null;quantityDrag=null;quantityGesture=null;quantitySliderCaptured=false;
+			headerButton=null;headerKind=0;tradeAtDown=null;
+			navStart=null;navPage=null;navAxis=0;navDX=navDY=0;navCommitted=false;
+			bookStart=null;bookOutside=false;newAtDown=null;barterSwipe=null;
+			mapDialogAtDown=null;mapDialogOutside=false;resetNavRepeat();
+			if(!keepFling || velocity==0) releaseScroll();
+			releasePending=false;
+			swallowClick=false;
+		}
+		private function resetSession():void
+		{
+			clearMap();resetMapTap();releaseGesture();
+			seenQuantity=new Dictionary(true);quantitySeen=false;
+			if(probe) probe.visible=false;
+		}
 		private function dispose(a_event:Event):void
 		{
-			removeEventListener(Event.ENTER_FRAME, onFrame);
-			if (stage) {
-				stage.removeEventListener(MouseEvent.CLICK, guardClick, true);
-				stage.removeEventListener("BSScrollingList::itemPress", guardClick, true);
-			}
+			if(disposed) return;
+			disposed=true;
+			removeEventListener(Event.ADDED_TO_STAGE,init);
+			removeEventListener(Event.ENTER_FRAME,onFrame);
 			removeEventListener(Event.REMOVED_FROM_STAGE,dispose);
-			clearMap();clearPromptCapture();perkGesture=null;
-			velocity=pendingScroll=0;target=null;targetObj=null;quantityDrag=null;quantityGesture=null;
-			lastQuantity=null;quantityPreview=null;headerButton=null;headerStart=null;tradeAtDown=null;
-			navStart=null;navPage=null;bookStart=null;newAtDown=null;resetNavRepeat();barterSwipe=null;resetMapTap();mapDialogAtDown=null;mapDialogOutside=false;
-			if(probe && probe.parent==this) removeChild(probe);
-			probe=null;host=null;helper=null;
+			// stage can already be null on REMOVED_FROM_STAGE.
+			if(listenerStage) {
+				listenerStage.removeEventListener(MouseEvent.CLICK,guardClick,true);
+				listenerStage.removeEventListener("BSScrollingList::itemPress",guardClick,true);
+			}
+			listenerStage=null;
+			try {resetSession();}
+			finally {
+				if(probe && probe.parent==this) removeChild(probe);
+				probe=null;host=null;helper=null;
+			}
 		}
 
 		private function log(a_text:String):void
@@ -1017,11 +1055,11 @@ package
 
 		private function noteQuantity(q:Object):void
 		{
-			if(q==lastQuantity) return;
-			lastQuantity=q;
-			if(!q) return;
+			if(!q) {if(quantitySeen) {seenQuantity=new Dictionary(true);quantitySeen=false;}return;}
+			if(seenQuantity[q]) return;
+			seenQuantity[q]=true;quantitySeen=true;
 			var parts:Object=sliderParts(q);
-			quantityPreview=previewRegion(q);
+			var quantityPreview:Rectangle=previewRegion(q);
 			log("quantity open: "+getQualifiedClassName(q)+" owner="+(quantityOwner(q)!=null)+
 				" slider="+(parts?DisplayObject(parts.track).getBounds(stage):"unavailable")+" preview="+quantityPreview);
 		}
@@ -1068,8 +1106,9 @@ package
 
 		private function clearPromptCapture():void
 		{
-			if(promptStick.length && helper && "DrivePrompt" in helper) helper.DrivePrompt();
+			var driven:Boolean=promptStick.length>0;
 			promptCapture=null;promptOrigin=null;promptStick="";
+			if(driven && helper && "DrivePrompt" in helper) {try {helper.DrivePrompt();} catch(e:Error) {}}
 		}
 
 		private function capturePrompt(p:Point):Boolean
@@ -1451,7 +1490,7 @@ package
 		private function resetMapPinch():void
 		{
 			mapPinchBefore=null;mapPinchAfter=null;mapPinchDelta=0;
-			mapZoomChanged=false;mapSoundGuardFailed=false;
+			mapZoomChanged=false;mapSoundGuardFailed=mapSoundRestoreFailed;
 		}
 
 		// Preserve the actual engine zoom method (bounds, marker refresh,
@@ -1496,7 +1535,12 @@ package
 				// Do not overwrite another handler if the game/mod replaced it.
 				// Even if restoration fails, the inactive proxy passes all sounds.
 				if(code && proxy && original) {
-					try {if(code["PlaySound"]===proxy) code["PlaySound"]=original;} catch(restore:Error) {mapSoundGuardFailed=true;}
+					try {
+						if(code["PlaySound"]===proxy) {
+							code["PlaySound"]=original;
+							if(code["PlaySound"]===proxy) mapSoundRestoreFailed=mapSoundGuardFailed=true;
+						}
+					} catch(restore:Error) {mapSoundRestoreFailed=mapSoundGuardFailed=true;}
 				}
 			}
 			return applied;
@@ -1550,7 +1594,8 @@ package
 			if(kind=="contactDown") {
 				if(!mapCount) {
 					mapTarget=currentMap(p);
-					if(!mapTarget) return false;
+					if(!mapTarget) {mapMask=null;return false;}
+					releaseGesture();
 					mapStart=getTimer();mapMoved=false;mapPeak=0;mapBlocked=false;
 					if(mapTapHolder!=mapTarget || getTimer()-mapTapTime>420) resetMapTap();
 					velocity=0;target=null;targetObj=null;swallowClick=false;
@@ -1617,6 +1662,9 @@ package
 			a_vx:Number, a_vy:Number, a_clientW:Number, a_clientH:Number):Boolean
 		{
 			try {
+				if(disposed) return false;
+				if(a_kind=="cancel" || a_kind=="suspend") {resetSession();return true;}
+				if(!stage) return false;
 				var p:Point = toStage(a_x, a_y, a_clientW, a_clientH);
 				if(a_kind.indexOf("contact")==0) {
 					if(a_kind=="contactDown" && mapCount==0 && a_dy!=1) return false;
@@ -1635,9 +1683,14 @@ package
 					if(isInspect(obj) && obj.BGSCodeObj && obj.BGSCodeObj[fn] is Function) {obj.BGSCodeObj[fn]();return true;}
 					return false;
 				}
-				if(a_kind=="begin") drawProbe(p);
+				if(a_kind=="begin") {
+					// Finish previous gesture before starting another; retain
+					// the velocity flag until existing fling-stop logic sees it.
+					releaseGesture(true);
+					drawProbe(p);
+				}
+				if(a_kind=="end") {releasePending=true;releasedAt=getTimer();}
 				if(controllerStyle) {
-					if(a_kind=="cancel" && perkGesture) {perkGesture=null;swallowClick=false;return true;}
 					if(a_kind=="begin") {
 						perkGesture=null;
 						var perk:Object=perkRoot(menuRoot() as DisplayObjectContainer);
@@ -1662,7 +1715,6 @@ package
 						quantityDrag=null;
 						quantitySliderCaptured=false;
 						headerKind=quantityGesture?0:headerHit(p,false);
-						headerStart=p.clone();
 						navStart=null;navPage=null;navAxis=0;navDX=navDY=0;navStartMs=getTimer();navCommitted=false;
 						resetNavRepeat();barterSwipe=null;resetMapTap();
 						bookStart=null;bookOutside=false;newAtDown=null;
@@ -1697,18 +1749,6 @@ package
 						if(barterSwipe) navStart=p.clone();
 						log("begin at stage (" + int(p.x) + ", " + int(p.y) + "), mouse (" + int(stage.mouseX) + ", "
 							+ int(stage.mouseY) + "), " + candidates + " scrollable(s), target " + describe());
-						break;
-					case "cancel":
-						clearMap();
-						clearPromptCapture();
-						headerKind=0;quantityDrag=null;quantityGesture=null;quantitySliderCaptured=false;
-						navStart=null;navPage=null;navAxis=0;navDX=navDY=0;navCommitted=false;resetNavRepeat();barterSwipe=null;resetMapTap();mapDialogAtDown=null;mapDialogOutside=false;bookStart=null;bookOutside=false;newAtDown=null;
-						velocity = 0;pendingScroll=0;flingRemaining=0;tradeAtDown=null;headerButton=null;
-						accum = 0;
-						target = null;
-						targetObj = null;
-						targetKind = 0;
-						swallowClick = false;
 						break;
 					case "dragStart":
 						swallowClick = true;
@@ -1784,6 +1824,7 @@ package
 				return true;
 			} catch (e:Error) {
 				log("onTouch(" + a_kind + ") failed: " + e.toString());
+				resetSession();
 			}
 			return false;
 		}
@@ -1916,14 +1957,14 @@ package
 				return 1;
 			} catch (e:Error) {
 				log("tapAt failed (consumed safely): " + e.toString());
-			}
+			} finally {releaseGesture(true);}
 			return 3;
 		}
 
 		// The visible list entry under a_p: { list, index }, or null. Front-most children are searched first.
 		private function entryAt(a_parent:DisplayObjectContainer, a_p:Point, a_depth:int):Object
 		{
-			if (a_depth > MAX_DEPTH) {
+			if (!a_parent || a_depth > MAX_DEPTH) {
 				return null;
 			}
 			for (var i:int = a_parent.numChildren - 1; i >= 0; --i) {
@@ -2155,14 +2196,16 @@ package
 		{
 			if(!pendingScroll) return;
 			var delta:Number=pendingScroll;pendingScroll=0;
-			if(!targetObj || !targetObj.stage || activeQuantity()) {velocity=0;return;}
-			for(var n:DisplayObject=targetObj;n;n=n.parent) if(!n.visible || n.alpha<=0) {velocity=0;return;}
-			scrollBy(delta);
+			if(!targetObj || !targetObj.stage || activeQuantity()) {releaseScroll();return;}
+			for(var n:DisplayObject=targetObj;n;n=n.parent) if(!n.visible || n.alpha<=0) {releaseScroll();return;}
+			if(!scrollBy(delta) && velocity!=0) releaseScroll();
 		}
 
 		private function onFrame(a_event:Event):void
 		{
-			if(probe && getTimer()>probeUntil) probe.visible=false;
+			if(disposed) return;
+			if(probe && probe.visible && getTimer()>probeUntil) probe.visible=false;
+			if(releasePending && getTimer()-releasedAt>=180) releaseGesture(true);
 			if(perkGesture && (!perkGesture.grid.stage || !perkGesture.grid.visible ||
 				(perkGesture.ended && getTimer()-perkGesture.endMs>350))) perkGesture=null;
 			if(mapTapPoint && (getTimer()-mapTapTime>420 || !mapPageActive())) resetMapTap();
@@ -2171,20 +2214,20 @@ package
 			if (velocity == 0) {
 				return;
 			}
-			if(activeQuantity() || !targetObj || !targetObj.stage || !targetObj.visible) {velocity=0;return;}
+			if(activeQuantity() || !targetObj || !targetObj.stage || !targetObj.visible) {releaseScroll();return;}
 			var now:int = getTimer();
-			if(now>=flingUntil || flingRemaining<=0) {velocity=0;return;}
+			if(now>=flingUntil || flingRemaining<=0) {releaseScroll();return;}
 			var dt:Number = Math.min(0.05,Math.max(0,(now - lastFrame) / 1000));
 			lastFrame = now;
 			var delta:Number=Math.min(flingRemaining,Math.abs(velocity*dt));
 			flingRemaining-=delta;
 			if (!scrollBy(velocity<0?-delta:delta)) {
-				velocity = 0;  // hit the end of the list
+				releaseScroll();  // hit the end of the list
 				return;
 			}
 			velocity *= Math.exp(-friction * dt);
 			if (Math.abs(velocity) < STOP_FLING) {
-				velocity = 0;
+				releaseScroll();
 			}
 		}
 

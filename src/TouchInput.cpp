@@ -190,7 +190,7 @@ namespace TouchInput
 		{
 			if(a_touch && LoadingContact(a_type,a_x,a_y,a_primary,a_id)) return;
 			std::scoped_lock l{ g_lock };
-			if (g_queue.size() > 512) {
+			if (g_queue.size() >= 512) {
 				// Never truncate a contact sequence into a false tap. Cancel the pending
 				// gesture; orphan moves/up are ignored by the game-thread recognizer.
 				g_queue.clear();
@@ -358,6 +358,7 @@ namespace TouchInput
 				if (g_contacts.contains(id)) {
 					return;
 				}
+				if(g_contacts.size()>=16) {CancelContacts();return;}
 				const bool first = g_contacts.empty();
 				if (first) {
 					if (g_mouseDown && g_downIsTouch) {
@@ -513,8 +514,8 @@ namespace TouchInput
 	void Drain(std::vector<Event>& a_out)
 	{
 		std::scoped_lock l{ g_lock };
-		a_out.insert(a_out.end(), g_queue.begin(), g_queue.end());
-		g_queue.clear();
+		if(a_out.empty()) a_out.swap(g_queue);
+		else {a_out.insert(a_out.end(),g_queue.begin(),g_queue.end());g_queue.clear();}
 	}
 
 	bool FingerActive(std::uint32_t a_holdMs)

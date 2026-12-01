@@ -55,6 +55,7 @@ namespace Menus
 		}
 
 		Gestures::Recognizer       g_gestures;
+		std::uintptr_t             g_gestureIdentity=0; // comparison only, never dereferenced
 		std::string                g_gestureMenu;  // menu the current gesture started in
 		std::vector<TouchInput::Event> g_events;
 
@@ -694,7 +695,7 @@ namespace Menus
                     g_navPair.Join(e.id,p,e.ms)) {
                     g_navOwned.insert(g_navPair.id[0]);g_navOwned.insert(e.id);
                     Bridge::Send(top.menu,"cancel",0,0,0,0,0,0,0,0);
-                    g_gestures=Gestures::Recognizer(Config::Get().gestures);
+                    g_gestures.Reset();
                     Pad::ClearPrompt();g_screenGestureValid=false;
                     if(Config::Get().logInput) REX::INFO("navigation: two-finger captured");
                     return true;
@@ -737,24 +738,27 @@ namespace Menus
 				}
 			}
 
-			if (!top.menu || top.name != g_gestureMenu) {
-				if (g_gestures.Down()) {  // menu closed or changed mid-gesture: end it quietly
-					g_gestures = Gestures::Recognizer(Config::Get().gestures);
+			const auto identity=reinterpret_cast<std::uintptr_t>(top.menu);
+			if(identity!=g_gestureIdentity || top.name!=g_gestureMenu) {
+				if(g_gestureIdentity && !g_gestureMenu.empty()) {
+					if(auto* ui=RE::UI::GetSingleton()) {
+						auto prev=ui->GetMenu(g_gestureMenu);
+						if(prev && reinterpret_cast<std::uintptr_t>(prev.get())==g_gestureIdentity) {
+							Bridge::Send(prev.get(),"suspend",0,0,0,0,0,0,0,0);
+							if(g_gestureMenu=="ExamineMenu" && prev->OnStack()) ClearExamine(static_cast<RE::ExamineMenu*>(prev.get()));
+						}
+					}
 				}
-				g_gestureMenu = top.menu ? top.name : std::string{};
-				g_turning=false;g_lockFingers.clear();
-				ScreenMap::EndGesture();
+				if(g_gestureMenu=="PipboyMenu") ScreenMap::ReleaseScratch();
+				else ScreenMap::EndGesture();
+				g_gestureIdentity=identity;
+				g_gestureMenu=top.menu?top.name:std::string{};
+				g_gestures.Reset();g_turning=false;g_lockFingers.clear();
 				ResetNavigation();
 				g_mapCapture=false;g_mapContacts.clear();g_mapCanceled=false;g_screenGestureValid=false;
-				ResetInventory(true);
-				Pad::ClearPrompt();
-				if(g_previewRotating) {
-					if(auto* ui=RE::UI::GetSingleton()) {
-						auto prev=ui->GetMenu<RE::ExamineMenu>();
-						ClearExamine(prev && prev->OnStack()?prev.get():nullptr);
-					} else ClearExamine(nullptr);
-				} else ClearExamine(nullptr);
+				ResetInventory(true);ClearExamine(nullptr);Pad::ClearPrompt();
 			}
+			if(!top.menu) return; // drained events; gameplay input remains native
 
 			for (const auto& e : g_events) {
 				if(top.menu && (!top.menu->OnStack() || TopTouchMenu().menu!=top.menu)) {Pad::ClearPulses();break;}
@@ -773,11 +777,11 @@ namespace Menus
 					continue;
 				}
 				if(top.menu && top.name=="ExamineMenu" && ControllerStyle() && Config::Get().examineModelTouch && ExamineTouch(top,e)) {
-					g_gestures=Gestures::Recognizer(Config::Get().gestures);
+					g_gestures.Reset();
 					continue;
 				}
 				if(top.menu && top.name=="PipboyMenu" && ControllerStyle() && Config::Get().inventoryModelTouch && InventoryTouch(top,e)) {
-					g_gestures=Gestures::Recognizer(Config::Get().gestures);
+					g_gestures.Reset();
 					continue;
 				}
 				// Give the map viewport first refusal on every contact, including secondary fingers.
@@ -804,7 +808,7 @@ namespace Menus
 					if(mapped && e.primary && e.type==TouchInput::Type::kDown &&
 						Bridge::Send(top.menu,"contactDown",x,y,static_cast<float>(e.id),1,0,0,0,0)) {
 						g_mapCapture=true;g_mapContacts.insert(e.id);g_mapCanceled=false;
-						g_gestures=Gestures::Recognizer(Config::Get().gestures);
+						g_gestures.Reset();
 						if(Config::Get().logInput) REX::INFO("map: captured contact {}",e.id);
 						continue;
 					}
@@ -814,7 +818,7 @@ namespace Menus
 					ResetNavigation();ScreenMap::EndGesture();
 					Pad::ClearPrompt();
 					g_lockFingers.clear();g_turning=false;
-					g_gestures = Gestures::Recognizer(Config::Get().gestures);
+					g_gestures.Reset();
 					if (top.menu) { Bridge::Send(top.menu, "cancel", 0, 0, 0, 0, 0, 0, 0, 0); }
 					continue;
 				}
@@ -860,7 +864,7 @@ namespace Menus
 				if(e.type==TouchInput::Type::kUp) ScreenMap::EndGesture();
 				const auto current=TopTouchMenu();
 				if(current.menu!=top.menu) {
-					g_gestures=Gestures::Recognizer(Config::Get().gestures);
+					g_gestures.Reset();
 					ScreenMap::EndGesture();ResetNavigation();
 					g_mapCapture=false;g_mapContacts.clear();g_mapCanceled=false;g_screenGestureValid=false;Pad::ClearPrompt();
 					return;
@@ -876,7 +880,7 @@ namespace Menus
 			ProcessingScope guard;if(!guard.owned) return;
 			ScreenMap::BeginFrame();
 			const auto top = TopTouchMenu();
-			if (top.menu && top.name == g_gestureMenu) {
+			if (top.menu && reinterpret_cast<std::uintptr_t>(top.menu)==g_gestureIdentity && top.name == g_gestureMenu && g_gestures.Down()) {
 				Dispatch(top, g_gestures.OnTick(TouchInput::NowMs()));
 			}
 		}

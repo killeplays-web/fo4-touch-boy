@@ -3,7 +3,7 @@
 includes("lib/commonlibf4")
 
 set_project("FO4TouchBoy")
-set_version("0.6.6")
+set_version("0.6.7")
 set_languages("c++23")
 add_rules("mode.debug", "mode.releasedbg")
 set_defaultmode("releasedbg")

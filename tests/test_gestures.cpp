@@ -275,6 +275,9 @@ static void RealMeshPicking()
     std::vector<Vertex> decoded;
     CHECK(Decode(raw,sizeof(raw),20,16,true,1,decoded));
     CHECK(decoded.size()==1 && decoded[0].p.z==3 && decoded[0].u==.5f && decoded[0].v==1.f);
+    const auto capacity=decoded.capacity();
+    for(int i=0;i<1000;++i) {CHECK(Decode(raw,sizeof(raw),20,16,true,1,decoded));CHECK(decoded.capacity()==capacity);}
+    CHECK(!Decode(raw,sizeof(raw),20,std::numeric_limits<std::size_t>::max(),true,1,decoded));CHECK(decoded.empty());
     CHECK(!Decode(raw,19,20,16,true,1,decoded));
     CHECK(!Decode(raw,sizeof(raw),20,19,true,1,decoded));
     CHECK(!Decode(raw,sizeof(raw),20,16,true,2,decoded));
@@ -283,6 +286,7 @@ static void RealMeshPicking()
     CHECK(decoded.size()==1 && decoded[0].p.z==3 && decoded[0].u==.5f);
     packed[4]=0x7e00;
     CHECK(!Decode(reinterpret_cast<const std::uint8_t*>(packed),sizeof(packed),12,8,false,1,decoded));
+    CHECK(decoded.empty());CHECK(decoded.capacity()==capacity);
 }
 
 static void MobileNavigation()
@@ -315,8 +319,18 @@ static void MobileNavigation()
     CHECK(p.End(1,{120,200},300)==0);CHECK(p.End(2,{380,200},320)==0);
 }
 
+static void ResetStress()
+{
+    Gestures::Recognizer r;
+    for(std::uint32_t i=0;i<20000;++i) {
+        r.OnDown(10,10,i*20);r.OnMove(50,10,i*20+5);r.Reset();
+        CHECK(!r.Down() && !r.Dragging());CHECK(r.OnUp(50,10,i*20+8).empty());
+    }
+}
+
 int main()
 {
+    ResetStress();
 	MobileNavigation();
 	RealMeshPicking();
 	LoadingDragOnly();

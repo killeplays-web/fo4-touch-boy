@@ -25,6 +25,7 @@
 namespace LegacyScreenMap
 {
 	void BeginFrame();
+	void ReleaseScratch();
 	int MeshMap(float,float,float,float,float&,float&,bool);
 	bool Map(const std::string&,float,float,float,float,float&,float&,bool);
 }
@@ -237,6 +238,7 @@ namespace ScreenMap
 void BeginFrame() {for(auto& c:g_pickCache)c.valid=false;g_pickIndex=0;LegacyScreenMap::BeginFrame();}
 	void BeginGesture(bool stableMap) {g_route=Route::undecided;g_gesture=true;g_stableMap=stableMap;BeginFrame();}
 	void EndGesture() {g_route=Route::undecided;g_gesture=false;g_stableMap=false;BeginFrame();}
+	void ReleaseScratch() {EndGesture();LegacyScreenMap::ReleaseScratch();}
 
 	bool Map(const std::string& menu,float fx,float fy,float cw,float ch,float& x,float& y,bool log)
 	{

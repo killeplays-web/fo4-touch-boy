@@ -7,7 +7,7 @@
 #include <RE/I/INPUT_DEVICE.h>
 #include <RE/P/PlayerControls.h>
 
-#include <vector>
+#include <array>
 
 // Outside touch menus, a tap on the Deck is a left click (fires the weapon) and a drag is mouse look.
 // PlayerControls receives the whole input queue; while a finger is on the screen we hand it the queue
@@ -57,16 +57,20 @@ namespace InputBlock
 			RE::InputEvent* event;
 			RE::InputEvent* next;
 		};
-		std::vector<Link> saved;
-		struct Restore {const std::vector<Link>& links;~Restore(){for(const auto& l:links) l.event->next=l.next;}};
+		std::array<Link,512> saved;
+		std::size_t count=0;
+		struct Restore {const Link* links;std::size_t count;~Restore(){for(std::size_t i=0;i<count;++i) links[i].event->next=links[i].next;}};
 		RE::InputEvent* head = nullptr;
 		RE::InputEvent* tail = nullptr;
 		std::uint32_t   removed = 0;
 		for (auto* e = const_cast<RE::InputEvent*>(a_queue); e; e = e->next) {
-			saved.push_back({ e, e->next });
+			// Do not mutate an oversized or cyclic queue; let the engine own it.
+			if(count==saved.size()) {a_fn(a_this,a_queue);return 0;}
+			saved[count++]={e,e->next};
 		}
-		Restore restore{saved};
-		for (const auto& link : saved) {
+		Restore restore{saved.data(),count};
+		for (std::size_t i=0;i<count;++i) {
+			const auto& link=saved[i];
 			if (*link.event->device == RE::INPUT_DEVICE::kMouse) {
 				++removed;
 				continue;

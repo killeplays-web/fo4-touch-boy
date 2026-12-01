@@ -25,18 +25,18 @@ namespace MeshPicking
         std::size_t count,std::vector<Vertex>& out) {
         out.clear();
         const std::size_t posBytes=full?12:6;
-        if(!data||!count||count>8192||stride<posBytes||stride>64||uvOffset<posBytes||uvOffset+4>stride||count>bytes/stride) return false;
-        std::vector<Vertex> temp;temp.reserve(count);
+        if(!data||!count||count>8192||stride<posBytes||stride>64||uvOffset<posBytes||uvOffset>stride || stride-uvOffset<4||count>bytes/stride) return false;
+        out.reserve(count);
         for(std::size_t i=0;i<count;++i) {
             const auto* p=data+i*stride;
             Vertex a{};
             if(full) {float xyz[3];std::memcpy(xyz,p,12);a.p={xyz[0],xyz[1],xyz[2]};}
             else {std::uint16_t xyz[3];std::memcpy(xyz,p,6);a.p={Half(xyz[0]),Half(xyz[1]),Half(xyz[2])};}
             std::uint16_t uv[2];std::memcpy(uv,p+uvOffset,4);a.u=Half(uv[0]);a.v=Half(uv[1]);
-            if(!Finite(a.p)||!std::isfinite(a.u)||!std::isfinite(a.v)||a.u<-.01f||a.u>1.01f||a.v<-.01f||a.v>1.01f) return false;
-            temp.push_back(a);
+            if(!Finite(a.p)||!std::isfinite(a.u)||!std::isfinite(a.v)||a.u<-.01f||a.u>1.01f||a.v<-.01f||a.v>1.01f) {out.clear();return false;}
+            out.push_back(a);
         }
-        out.swap(temp);return true;
+        return true;
     }
     // Ray/triangle intersection in local or world space; closest valid surface wins.
     // UVs use the actual barycentric weights, not screen-space interpolation.

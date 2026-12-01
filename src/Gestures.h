@@ -58,6 +58,7 @@ namespace Gestures
 		{}
 
 		void SetSettings(const Settings& a_settings) { _s = a_settings; }
+		void Reset() noexcept { _down=_dragging=_longFired=false;_samples.clear(); }
 		[[nodiscard]] bool Down() const noexcept { return _down; }
 		[[nodiscard]] bool Dragging() const noexcept { return _dragging; }
 
@@ -149,7 +150,7 @@ namespace Gestures
 		{
 			if(!_samples.empty() && _samples.back().ms==a_ms) _samples.back()={a_x,a_y,a_ms};
 			else _samples.push_back({ a_x, a_y, a_ms });
-			while (_samples.size() > 2 && a_ms - _samples.front().ms > _s.velocityWindowMs) {
+			while (_samples.size() > 2 && (a_ms - _samples.front().ms > _s.velocityWindowMs || _samples.size()>128)) {
 				_samples.pop_front();
 			}
 		}
