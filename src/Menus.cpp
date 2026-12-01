@@ -578,7 +578,7 @@ namespace Menus
 					continue;
 				}
 				if (on3D && g_screenGestureValid &&
-					ScreenMap::Map(a_top.name, a.x, a.y, size.w, size.h, mx, my, false) &&
+					ScreenMap::Map(a_top.name, a.x, a.y, size.w, size.h, mx, my, a.kind==Gestures::Kind::Begin && Config::Get().logInput) &&
 					((a.dx==0 && a.dy==0) ? (px=mx,py=my,true) :
 					 ScreenMap::Map(a_top.name, a.x - a.dx, a.y - a.dy, size.w, size.h, px, py, false)) &&
 					Bridge::ToStage(a_top.menu, TuneFor(a_top.name).menuW, TuneFor(a_top.name).menuH, mx, my) &&
@@ -674,7 +674,7 @@ namespace Menus
 					float x=0,y=0;
 					const auto& tune=TuneFor(top.name);
 					const bool mapped=e.type!=TouchInput::Type::kCancel &&
-						ScreenMap::Map(top.name,e.x,e.y,size.w,size.h,x,y,false) &&
+						ScreenMap::Map(top.name,e.x,e.y,size.w,size.h,x,y,e.type==TouchInput::Type::kDown && Config::Get().logInput) &&
 						Bridge::ToStage(top.menu,tune.menuW,tune.menuH,x,y);
 					if(mapped && (g_mapCapture || (e.primary && e.type==TouchInput::Type::kDown))) {
 						const char* kind=e.type==TouchInput::Type::kDown?"contactDown":e.type==TouchInput::Type::kMove?"contactMove":"contactUp";

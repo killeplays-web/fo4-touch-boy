@@ -71,9 +71,9 @@ package
 		private var showTouchProbe:Boolean=false;
 		private var probe:Sprite;
 		private var probeUntil:int=0;
-		private var quantityOverlay:Sprite;
-		private var acceptOverlay:Sprite;
-		private var cancelOverlay:Sprite;
+		private var quantityGesture:Object;
+		private var lastQuantity:Object;
+		private var quantityPreview:Rectangle;
 
 		public function TouchBoyBridge()
 		{
@@ -176,46 +176,6 @@ package
 			return 0;
 		}
 
-		private function overlayButton(label:String):Sprite
-		{
-			var s:Sprite=new Sprite();
-			s.graphics.beginFill(0x101010,0.9);
-			s.graphics.lineStyle(2,0xFFFFFF,0.85);
-			s.graphics.drawRoundRect(0,0,126,42,8,8);
-			s.graphics.endFill();
-			var tf:TextField=new TextField();
-			tf.defaultTextFormat=new TextFormat("_sans",18,0xFFFFFF,true,null,null,null,null,"center");
-			tf.width=126;tf.height=32;tf.y=9;tf.text=label;
-			tf.selectable=false;tf.mouseEnabled=false;
-			s.addChild(tf);s.mouseEnabled=false;s.mouseChildren=false;
-			return s;
-		}
-
-		private function updateQuantityOverlay():void
-		{
-			var q:Object=activeQuantity(),root:Object=menuRoot();
-			if(!q || !root || !(root.onQuantityAccepted is Function) || !(root.onQuantityCanceled is Function)) {
-				if(quantityOverlay) quantityOverlay.visible=false;
-				return;
-			}
-			if(!quantityOverlay) {
-				quantityOverlay=new Sprite();
-				quantityOverlay.mouseEnabled=false;quantityOverlay.mouseChildren=false;
-				acceptOverlay=overlayButton("CONFIRM");
-				cancelOverlay=overlayButton("CANCEL");cancelOverlay.x=138;
-				quantityOverlay.addChild(acceptOverlay);quantityOverlay.addChild(cancelOverlay);addChild(quantityOverlay);
-			}
-			var qd:DisplayObject=q as DisplayObject;
-			if(!qd) {quantityOverlay.visible=false;return;}
-			var r:Rectangle=qd.getBounds(stage);
-			var px:Number=Math.max(8,Math.min(stage.stageWidth-272,r.x+r.width/2-132));
-			var py:Number=r.bottom+8;
-			if(py+42>stage.stageHeight-10) py=r.top-50;
-			if(py<0) {quantityOverlay.visible=false;return;}
-			var pos:Point=globalToLocal(new Point(px,py));
-			quantityOverlay.x=pos.x;quantityOverlay.y=pos.y;quantityOverlay.visible=true;
-		}
-
 		private function drawProbe(p:Point):void
 		{
 			if(!showTouchProbe) return;
@@ -228,65 +188,159 @@ package
 			var q:Point=globalToLocal(p);probe.x=q.x;probe.y=q.y;probe.visible=true;probeUntil=getTimer()+1800;
 		}
 
-		private function activeQuantity():Object
+		// Detect the actual focused dialog. The SWF root is often a wrapper,
+		// not ContainerMenu itself (including FallUI/custom interfaces).
+		private function isQuantity(o:Object):Boolean
 		{
-			var focus:DisplayObject=stage?stage.focus:null;
-			for(var node:DisplayObject=focus;node;node=node.parent) {
-				var obj:Object=node;
-				if("Slider_mc" in obj && "count" in obj && getQualifiedClassName(obj).indexOf("QuantityMenuNEW")>=0 && node.visible) return obj;
-			}
-			var root:Object=menuRoot();
-			var page:Object=currentPipboyPage();
-			for each(var parentObj:Object in [root,page]) {
-				if(parentObj && "QuantityMenu_mc" in parentObj) {
-					var q:Object=parentObj.QuantityMenu_mc;
-					if(q && "opened" in q && q.opened) return q;
-				}
+			if(!o || !(o is DisplayObject)) return false;
+			var d:DisplayObject=o as DisplayObject;
+			for(var p:DisplayObject=d;p;p=p.parent) if(!p.visible || p.alpha<=0) return false;
+			if("opened" in o && "QuantityScrollbar_mc" in o) return Boolean(o.opened);
+			return "Slider_mc" in o && "count" in o && getQualifiedClassName(o).indexOf("QuantityMenuNEW")>=0;
+		}
+
+		private function findQuantity(c:DisplayObjectContainer,depth:int=0):Object
+		{
+			if(!c || depth>MAX_DEPTH || !c.visible || c.alpha<=0 || c==this || c==parent) return null;
+			if(isQuantity(c) && "opened" in c) return c;
+			var o:Object=c;
+			if("QuantityMenu_mc" in o && isQuantity(o.QuantityMenu_mc) && "opened" in o.QuantityMenu_mc) return o.QuantityMenu_mc;
+			for(var i:int=c.numChildren-1;i>=0;--i) {
+				var q:Object=findQuantity(c.getChildAt(i) as DisplayObjectContainer,depth+1);
+				if(q) return q;
 			}
 			return null;
 		}
 
+		private function activeQuantity():Object
+		{
+			for(var node:DisplayObject=stage?stage.focus:null;node;node=node.parent) {
+				if(isQuantity(node)) return node;
+			}
+			var root:Object=menuRoot(),page:Object=currentPipboyPage();
+			for each(var owner:Object in [root,page]) {
+				if(owner && "QuantityMenu_mc" in owner && isQuantity(owner.QuantityMenu_mc) && "opened" in owner.QuantityMenu_mc)
+					return owner.QuantityMenu_mc;
+			}
+			return findQuantity(host as DisplayObjectContainer);
+		}
+
+		private function quantityOwner(q:Object):Object
+		{
+			for(var p:DisplayObject=DisplayObject(q).parent;p;p=p.parent) {
+				var obj:Object=p;
+				if("onQuantityAccepted" in obj && "onQuantityCanceled" in obj &&
+					obj.onQuantityAccepted is Function && obj.onQuantityCanceled is Function) return obj;
+			}
+			return null;
+		}
+
+		private function childNamed(o:Object,name:String):DisplayObject
+		{
+			if(!o) return null;
+			if(name in o && o[name] is DisplayObject) return o[name] as DisplayObject;
+			return o is DisplayObjectContainer?DisplayObjectContainer(o).getChildByName(name):null;
+		}
+
+		private function sliderParts(q:Object):Object
+		{
+			if(!q) return null;
+			var modern:Boolean="Slider_mc" in q && "count" in q;
+			var bar:Object=modern?q.Slider_mc:("QuantityScrollbar_mc" in q?q.QuantityScrollbar_mc:null);
+			if(!bar) return null;
+			var track:DisplayObject=childNamed(bar,modern?"SliderBackground_mc":"Track_mc");
+			if(!track) track=childNamed(bar,modern?"SliderBackground_mc":"BarCatcher_mc");
+			var low:String=modern?"minValue":"MinValue",high:String=modern?"maxValue":"MaxValue";
+			if(!track || !(low in bar) || !(high in bar) || !("value" in bar)) return null;
+			var min:Number=Number(bar[low]),max:Number=Number(bar[high]);
+			if(!isFinite(min)||!isFinite(max)||max<1||max<min) return null;
+			return {bar:bar,track:track,min:min,max:max,modern:modern};
+		}
+
+		private function sliderHit(parts:Object,p:Point):Boolean
+		{
+			if(!parts) return false;
+			var r:Rectangle=DisplayObject(parts.track).getBounds(stage);
+			// The thumb can extend beyond the thin painted line. Give it a
+			// touch-sized vertical target without swallowing the preview.
+			r.inflate(10,18);
+			return r.contains(p.x,p.y);
+		}
+
 		private function quantityAt(q:Object,p:Point,allowOutside:Boolean=false):Boolean
 		{
-			if(!q) return false;
-			if("Slider_mc" in q && "count" in q) {
-				var modern:Object=q.Slider_mc;
-				if(!modern || !("SliderBackground_mc" in modern) || !("minValue" in modern) || !("maxValue" in modern) || !("value" in modern)) return false;
-				var bg:DisplayObject=modern.SliderBackground_mc as DisplayObject;
-				if(!bg || (!allowOutside && !visibleHit(bg,p))) return false;
-				var local:Point=bg.globalToLocal(p);
-				var rect:Rectangle=bg.getBounds(bg);
-				if(rect.width<=0 || !isFinite(Number(modern.maxValue))) return false;
-				var next:uint=Math.max(uint(modern.minValue),Math.min(uint(modern.maxValue),
-					Math.round((local.x-rect.x)/rect.width*Number(modern.maxValue))));
-				if(next!=uint(modern.value)) modern.value=next; // native setter dispatches Slider::ValueChanged
-				return true;
-			}
-			if(!("opened" in q) || !q.opened || !("QuantityScrollbar_mc" in q)) return false;
-			var bar:Object=q.QuantityScrollbar_mc;
-			if(!bar || !("Track_mc" in bar) || !("MinValue" in bar) || !("MaxValue" in bar) || !("value" in bar)) return false;
-			var track:DisplayObject=bar.Track_mc as DisplayObject;
-			if(!track || (!allowOutside && !visibleHit(track,p))) return false;
-			var bounds:Rectangle=track.getBounds(track);
-			var pt:Point=track.globalToLocal(p);
-			if(bounds.width<=0 || !isFinite(Number(bar.MaxValue))) return false;
-			var value:int=Math.round(Math.max(0,Math.min(1,(pt.x-bounds.left)/bounds.width))*(Number(bar.MaxValue)-Number(bar.MinValue))+Number(bar.MinValue));
-			value=Math.max(1,Math.min(int(bar.MaxValue),value));
-			if(value!=int(bar.value)) {
-				bar.value=value;
-				bar.dispatchEvent(new Event("Option_Scrollbar::VALUE_CHANGE",true,true));
-				// Old scrollbar's VALUE_CHANGE handler refreshes quantity/text but doesn't emit
-				// QuantityChanged; update native pickpocket info using the original event class.
-				try {
-					var domain:Object=DisplayObject(q).loaderInfo.applicationDomain;
-					if(domain.hasDefinition("Shared.CustomEvent")) {
-						var ce:Class=domain.getDefinition("Shared.CustomEvent") as Class;
-						q.dispatchEvent(new ce("QuantityChanged",value,true));
-					}
-				} catch(ignore:Error) {}
-				log("quantity: "+value);
+			if(!isQuantity(q)) return false;
+			var parts:Object=sliderParts(q);
+			if(!parts || (!allowOutside && !sliderHit(parts,p))) return false;
+			var track:DisplayObject=parts.track as DisplayObject;
+			var bounds:Rectangle=track.getBounds(track),pt:Point=track.globalToLocal(p);
+			if(bounds.width<=0) return false;
+			var fraction:Number=Math.max(0,Math.min(1,(pt.x-bounds.left)/bounds.width));
+			var next:int=Math.max(1,Math.min(int(parts.max),Math.round(parts.min+fraction*(parts.max-parts.min))));
+			if(next!=int(parts.bar.value)) {
+				parts.bar.value=next;
+				if(!parts.modern) {
+					parts.bar.dispatchEvent(new Event("Option_Scrollbar::VALUE_CHANGE",true,true));
+					try {
+						var domain:Object=DisplayObject(q).loaderInfo.applicationDomain;
+						if(domain.hasDefinition("Shared.CustomEvent")) {
+							var ce:Class=domain.getDefinition("Shared.CustomEvent") as Class;
+							q.dispatchEvent(new ce("QuantityChanged",next,true));
+						}
+					} catch(ignore:Error) {}
+				}
+				log("quantity: "+next+" / "+parts.max);
 			}
 			return true;
+		}
+
+		// Barter/storage have two list columns with a native item preview
+		// between them. Use their actual stage bounds, not fixed 1280x800
+		// coordinates. The slider and any quantity text take precedence.
+		private function previewRegion(q:Object):Rectangle
+		{
+			var owner:Object=quantityOwner(q);
+			if(!owner || !("PlayerInventory_mc" in owner) || !("ContainerList_mc" in owner)) return null;
+			var left:DisplayObject=childNamed(owner.PlayerInventory_mc,"PlayerList_mc");
+			var right:DisplayObject=owner.ContainerList_mc as DisplayObject;
+			if(!left || !right) return null;
+			var l:Rectangle=left.getBounds(stage),r:Rectangle=right.getBounds(stage);
+			if(l.x>r.x) {var temp:Rectangle=l;l=r;r=temp;}
+			var parts:Object=sliderParts(q);
+			var top:Number=Math.max(0,Math.min(l.top,r.top));
+			var bottom:Number=Math.min(stage.stageHeight,Math.max(l.bottom,r.bottom));
+			if(parts) bottom=Math.min(bottom,DisplayObject(parts.track).getBounds(stage).top-22);
+			else bottom=Math.min(bottom,DisplayObject(q).getBounds(stage).top-8);
+			var gap:Rectangle=new Rectangle(l.right+4,top,r.left-l.right-8,bottom-top);
+			return gap.width>=40 && gap.height>=40?gap:null;
+		}
+
+		private function quantityTap(q:Object,p:Point):void
+		{
+			if(quantityAt(q,p)) return;
+			var owner:Object=quantityOwner(q);
+			if(!owner) {log("quantity: no verified accept/cancel owner");return;}
+			var region:Rectangle=previewRegion(q);
+			// Only a positive preview hit can accept a transfer. If a
+			// custom layout has no verifiable preview region, cancel safely.
+			if(region && region.contains(p.x,p.y)) {
+				log("quantity: confirm preview tap");
+				owner.onQuantityAccepted();
+			} else {
+				log("quantity: cancel outside preview");
+				owner.onQuantityCanceled();
+			}
+		}
+
+		private function noteQuantity(q:Object):void
+		{
+			if(q==lastQuantity) return;
+			lastQuantity=q;
+			if(!q) return;
+			var parts:Object=sliderParts(q);
+			quantityPreview=previewRegion(q);
+			log("quantity open: "+getQualifiedClassName(q)+" owner="+(quantityOwner(q)!=null)+
+				" slider="+(parts?DisplayObject(parts.track).getBounds(stage):"unavailable")+" preview="+quantityPreview);
 		}
 
 		private function promptAt(parentObj:DisplayObjectContainer,p:Point,depth:int=0):Object
@@ -521,10 +575,16 @@ package
 						velocity = 0;
 						target=null;targetObj=null;targetKind=0;
 						swallowClick = wasFlinging;  // a touch that stops momentum is not a click
-						quantityDrag=activeQuantity();
-						headerKind=quantityDrag?0:headerHit(p,false);
+						quantityGesture=activeQuantity();
+						noteQuantity(quantityGesture);
+						quantityDrag=null;
+						headerKind=quantityGesture?0:headerHit(p,false);
 						headerStart=p.clone();
-						if(quantityDrag) { if(!quantityAt(quantityDrag,p)) quantityDrag=null; return true; }
+						if(quantityGesture) {
+							swallowClick=false;
+							if(quantityAt(quantityGesture,p)) quantityDrag=quantityGesture;
+							return true;
+						}
 						if(headerKind) return true;
 						if(capturePrompt(p)) return true;
 						pick(p);
@@ -534,7 +594,7 @@ package
 					case "cancel":
 						clearMap();
 						clearPromptCapture();
-						headerKind=0;quantityDrag=null;
+						headerKind=0;quantityDrag=null;quantityGesture=null;
 						velocity = 0;
 						accum = 0;
 						target = null;
@@ -547,7 +607,7 @@ package
 						break;
 					case "drag":
 						if(quantityDrag) { quantityAt(quantityDrag,p,true); break; }
-						if(activeQuantity() || headerKind) break;
+						if(quantityGesture || activeQuantity() || headerKind) break;
 						if(promptCapture) {
 							if(promptStick.length && promptCapture.ButtonVisible && helper && "DrivePrompt" in helper) {
 								helper.DrivePrompt(promptStick,(p.x-promptOrigin.x)/promptRadius,(promptOrigin.y-p.y)/promptRadius);
@@ -558,8 +618,8 @@ package
 						break;
 					case "end":
 						if(promptCapture) {clearPromptCapture();break;}
-						if(quantityDrag) { quantityDrag=null;break; }
-						if(activeQuantity()) break;
+						if(quantityDrag) { quantityAt(quantityDrag,p,true);quantityDrag=null;break; }
+						if(quantityGesture || activeQuantity()) break;
 						if(headerKind && headerStart) {
 							var dx:Number=p.x-headerStart.x,dy:Number=p.y-headerStart.y;
 							if(Math.abs(dx)>80 && Math.abs(dx)>2*Math.abs(dy)) {
@@ -595,26 +655,20 @@ package
 				// Modal, header and button prompts outrank item lists.
 				if(swallowClick) { swallowClick=false; return 3; }
 				var quantity:Object=activeQuantity();
+				noteQuantity(quantity);
 				if(quantity) {
-					updateQuantityOverlay();
-					var qr:Object=menuRoot();
-					if(quantityOverlay && quantityOverlay.visible && qr) {
-						if(visibleHit(acceptOverlay,p)) {quantityOverlay.visible=false;qr.onQuantityAccepted();return 3;}
-						if(visibleHit(cancelOverlay,p)) {quantityOverlay.visible=false;qr.onQuantityCanceled();return 3;}
-					}
-					if(quantityAt(quantity,p)) return 3;
+					// A touch beginning before this modal opened cannot commit it.
+					if(quantityGesture==quantity) quantityTap(quantity,p);
+					quantityGesture=null;
+					return 3;
 				}
+				if(quantityGesture) {quantityGesture=null;return 3;}
 				var root:Object=menuRoot();
 				if(!quantity && headerHit(p,true)) return 3;
 				var prompt:Object=promptAt(host as DisplayObjectContainer,p);
 				if(prompt) {
-					if(quantity) {
-						if(prompt.ButtonVisible && !prompt.ButtonDisabled) prompt.onTextClick(new MouseEvent(MouseEvent.CLICK));
-						return 3;
-					}
 					return invokePrompt(prompt,p);
 				}
-				if(quantity) return 3; // never click a background list while a quantity dialog is open
 				// every list counts here, also one too short to scroll
 				var hit:Object = null;
 				var page:DisplayObjectContainer = currentPipboyPage();
@@ -644,6 +698,15 @@ package
 				}
 				if(wasSelected) {
 					log("tap: entry " + hit.index + " already selected in " + where);
+					for(var n:DisplayObject=DisplayObject(list).parent;n;n=n.parent) {
+						var transfer:Object=n;
+						if("QuantityMenu_mc" in transfer && "ContainerList_mc" in transfer &&
+							"onAccept" in transfer && transfer.onAccept is Function && stage.focus==list) {
+							transfer.onAccept();
+							noteQuantity(activeQuantity());
+							return 3;
+						}
+					}
 					if("onEntryPress" in list && list.onEntryPress is Function) {
 						list.onEntryPress(new MouseEvent(MouseEvent.CLICK));return 3;
 					}
@@ -890,7 +953,6 @@ package
 
 		private function onFrame(a_event:Event):void
 		{
-			try {updateQuantityOverlay();} catch(e:Error) {if(quantityOverlay) quantityOverlay.visible=false;}
 			if(probe && getTimer()>probeUntil) probe.visible=false;
 			if (velocity == 0) {
 				return;

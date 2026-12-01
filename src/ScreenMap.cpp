@@ -118,15 +118,18 @@ namespace ScreenMap
 			Native& n;
 			RE::MenuCursor& cursor;
 			std::int32_t x,y;
+			std::uint32_t registrations;
 			RE::NiAVObject* target;
 			bool hit;
 			float u,v,du,dv,lastU,lastV;
 			PickState(Native& api,RE::MenuCursor& c):
-				n(api),cursor(c),x(c.cursorPosX),y(c.cursorPosY),target(*api.oldTarget),
-				hit(*api.hit),u(*api.u),v(*api.v),du(*api.du),dv(*api.dv),lastU(*api.lastU),lastV(*api.lastV) {}
+				n(api),cursor(c),x(c.cursorPosX),y(c.cursorPosY),registrations(c.registeredCursors),target(*api.oldTarget),
+				hit(*api.hit),u(*api.u),v(*api.v),du(*api.du),dv(*api.dv),lastU(*api.lastU),lastV(*api.lastV) {
+				if(!cursor.registeredCursors) cursor.registeredCursors=1;
+			}
 			~PickState()
 			{
-				cursor.cursorPosX=x;cursor.cursorPosY=y;
+				cursor.cursorPosX=x;cursor.cursorPosY=y;cursor.registeredCursors=registrations;
 				n.target(target);*n.hit=hit;*n.u=u;*n.v=v;*n.du=du;*n.dv=dv;*n.lastU=lastU;*n.lastV=lastV;
 			}
 		};
@@ -152,12 +155,15 @@ namespace ScreenMap
 			}
 			auto* cursor=RE::MenuCursor::GetSingleton();
 			auto* ui=RE::UI::GetSingleton();
-			if(!cursor || !ui || !cursor->registeredCursors || !*n.width || !*n.height) {
+			if(!cursor || !ui || !*n.width || !*n.height || *n.width>16384 || *n.height>16384) {
 				if(log) REX::INFO("native pick {} unavailable: cursor registrations={} dimensions={}x{}",menuName,cursor?cursor->registeredCursors:0,*n.width,*n.height);
 				return Result::unavailable;
 			}
 			auto menu=ui->GetMenu(menuName);
-			if(!menu || !menu->OnStack() || !menu->uiMovie) return Result::unavailable;
+			if(!menu || !menu->OnStack() || !menu->uiMovie) {
+				if(log) REX::INFO("native pick {} unavailable: menu not on stack or movie absent",menuName);
+				return Result::unavailable;
+			}
 			auto c=Context(n,menu.get(),menuName=="TerminalMenu");
 			if(!c.screen || !c.camera || !c.screen->IsGeometry() || !std::isfinite(c.thickness) || !std::isfinite(c.refraction)) {
 				if(log) REX::INFO("native pick {} unavailable: screen={} camera={}",menuName,c.screen!=nullptr,c.camera!=nullptr);
@@ -168,20 +174,26 @@ namespace ScreenMap
 			cursor->cursorPosY=static_cast<std::int32_t>(std::lround(fy/ch*float(*n.height)));
 			n.target(c.screen);
 			if(!n.pick(c.camera,c.firstPerson,c.thickness,c.refraction)) {
-				if(log) REX::INFO("native pick {} miss at ({:.0f},{:.0f})",menuName,fx,fy);
+				if(log) REX::INFO("native pick {} miss at ({:.0f},{:.0f}) screen '{}' camera={} registrations={} dimensions={}x{} glass={} strength={}",menuName,fx,fy,c.screen->GetName().c_str(),static_cast<void*>(c.camera),saved.registrations,*n.width,*n.height,c.thickness,c.refraction);
 				return Result::miss;
 			}
 			float u=0,v=0,du=0,dv=0;
-			if(!n.uv(&u,&v) || !n.refract(&du,&dv)) return Result::miss;
+			if(!n.uv(&u,&v) || !n.refract(&du,&dv)) {
+				if(log) REX::INFO("native pick {} coordinate getters rejected hit",menuName);
+				return Result::miss;
+			}
 			const auto& tune=menuName=="PipboyMenu"?Config::Get().pipboy:Config::Get().terminal;
 			// Existing Bridge expects coordinates normalized to its supplied
 			// image size; it uses the movie's actual buffer size/viewport.
-			if(!NativeScreenMath::ImagePoint(u,v,du,dv,tune.menuW,tune.menuH,x,y)) return Result::miss;
+			if(!NativeScreenMath::ImagePoint(u,v,du,dv,tune.menuW,tune.menuH,x,y)) {
+				if(log) REX::INFO("native pick {} outside image: uv=({},{}) correction=({},{})",menuName,u,v,du,dv);
+				return Result::miss;
+			}
 			if(log) REX::INFO("native pick {} hit UV ({:.5f},{:.5f}) refraction ({:.5f},{:.5f}) firstPerson={} -> ({:.1f},{:.1f})",
 				menuName,u,v,du,dv,c.firstPerson,x,y);
-			if(log && Config::Get().screenDiagnostics)
+			if(log)
 				REX::INFO("native pick diagnostics: screen '{}' renderer '{}' screen {}x{} cursor registrations={} glass={} strength={}",
-					c.screen->GetName().c_str(),menu->customRendererName.c_str(),*n.width,*n.height,cursor->registeredCursors,c.thickness,c.refraction);
+					c.screen->GetName().c_str(),menu->customRendererName.c_str(),*n.width,*n.height,saved.registrations,c.thickness,c.refraction);
 			return Result::hit;
 		}
 	}
