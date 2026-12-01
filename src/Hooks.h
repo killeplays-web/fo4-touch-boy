@@ -57,6 +57,7 @@ namespace Bridge
 
 namespace ScreenMap
 {
+	void SetVerifiedRuntime(bool a_supported); // set once from F4SE's load interface
 	bool Is3DMenu(const std::string& a_menu);  // drawn on a 3D screen: PipboyMenu, TerminalMenu
 	// an object's position on the display (0..1, top-down), using the camera of the scene it is in
 	bool ProjectObject(RE::NiAVObject* a_obj, float& a_x, float& a_y);

@@ -30,6 +30,7 @@ namespace ScreenMap
 	namespace
 	{
 		enum class Result { unavailable, miss, hit };
+		bool g_verifiedRuntime = false;
 
 		using TargetFn = void (*)(RE::NiAVObject*);
 		using PickFn = bool (*)(RE::NiCamera*, bool, float, float);
@@ -133,7 +134,7 @@ namespace ScreenMap
 		Result NativeMap(const std::string& menuName,float fx,float fy,float cw,float ch,float& x,float& y,bool log)
 		{
 			// Do not even resolve private picker IDs on an unverified runtime.
-			if(REL::Module::get().version()!=REL::Version{1,11,240,0}) return Result::unavailable;
+			if(!g_verifiedRuntime) return Result::unavailable;
 			static Native n;
 			static const bool verified=n.Valid();
 			static bool reported=false;
@@ -183,6 +184,12 @@ namespace ScreenMap
 					c.screen->GetName().c_str(),menu->customRendererName.c_str(),*n.width,*n.height,cursor->registeredCursors,c.thickness,c.refraction);
 			return Result::hit;
 		}
+	}
+
+	void SetVerifiedRuntime(bool a_supported)
+	{
+		g_verifiedRuntime = a_supported;
+		REX::INFO("native screen picker: supported runtime = {}", a_supported);
 	}
 
 	bool Is3DMenu(const std::string& menu)
