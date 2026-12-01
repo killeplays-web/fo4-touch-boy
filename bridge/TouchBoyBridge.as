@@ -64,6 +64,10 @@ package
 		private var mapEligible:Boolean=false;
 		private var mapMask:DisplayObject;
 		private var mapBlocked:Boolean=false;
+		private var promptCapture:Object;
+		private var promptOrigin:Point;
+		private var promptStick:String="";
+		private var promptRadius:Number=40;
 		private var showTouchProbe:Boolean=false;
 		private var probe:Sprite;
 		private var probeUntil:int=0;
@@ -312,10 +316,42 @@ package
 			var icon:Boolean=secondary || ("IconHolderInstance" in prompt && visibleHit(prompt.IconHolderInstance as DisplayObject,p));
 			if(icon && helper && "PressPrompt" in helper) {
 				var glyph:String=secondary?String(prompt.SecondaryControllerButton):String(prompt.ControllerButton);
-				if(helper.PressPrompt(glyph)) return 3;
+				var iconObj:DisplayObject=(secondary?prompt.SecondaryIconHolderInstance:prompt.IconHolderInstance) as DisplayObject;
+				var local:Point=iconObj.globalToLocal(p);
+				var bounds:Rectangle=iconObj.getBounds(iconObj);
+				if(bounds.width>0 && bounds.height>0 && helper.PressPrompt(glyph,
+					Math.max(0,Math.min(1,(local.x-bounds.x)/bounds.width)),
+					Math.max(0,Math.min(1,(local.y-bounds.y)/bounds.height)))) return 3;
+				// A neutral tap on a composite glyph must not call an unrelated callback.
+				if("JkhqrFKin".indexOf(glyph)>=0 && glyph.length==1) return 3;
 			}
 			if(!secondary) prompt.onTextClick(new MouseEvent(MouseEvent.CLICK));
 			return 3;
+		}
+
+		private function clearPromptCapture():void
+		{
+			if(promptStick.length && helper && "DrivePrompt" in helper) helper.DrivePrompt();
+			promptCapture=null;promptOrigin=null;promptStick="";
+		}
+
+		private function capturePrompt(p:Point):Boolean
+		{
+			clearPromptCapture();
+			var prompt:Object=promptAt(host as DisplayObjectContainer,p);
+			if(!prompt) return false;
+			promptCapture=prompt;promptOrigin=p.clone();
+			var secondary:Boolean="SecondaryIconHolderInstance" in prompt && visibleHit(prompt.SecondaryIconHolderInstance as DisplayObject,p);
+			var icon:DisplayObject=secondary?prompt.SecondaryIconHolderInstance as DisplayObject:("IconHolderInstance" in prompt?prompt.IconHolderInstance as DisplayObject:null);
+			if(prompt.ButtonVisible && !(secondary?prompt.SecondaryButtonDisabled:prompt.ButtonDisabled) && visibleHit(icon,p)) {
+				var glyph:String=secondary?String(prompt.SecondaryControllerButton):String(prompt.ControllerButton);
+				if(glyph.length==1 && "FKin".indexOf(glyph)>=0) {
+					promptStick=glyph;
+					var r:Rectangle=icon.getBounds(stage);
+					promptRadius=Math.max(28,Math.max(r.width,r.height)*1.5);
+				}
+			}
+			return true;
 		}
 
 		public function promptTap(a_x:Number,a_y:Number,a_clientW:Number,a_clientH:Number):int
@@ -327,6 +363,26 @@ package
 				return invokePrompt(prompt,p);
 			} catch(e:Error) {log("promptTap: "+e.toString());}
 			return 0;
+		}
+
+		private function inventoryPage():Boolean
+		{
+			var page:Object=currentPipboyPage();
+			if(!page || getQualifiedClassName(page).indexOf("Pipboy_InvPage")<0 || activeQuantity()) return false;
+			if("ModalFadeRect_mc" in page && page.ModalFadeRect_mc && page.ModalFadeRect_mc.visible) return false;
+			return true;
+		}
+
+		private function inventoryHit(p:Point):Boolean
+		{
+			if(!inventoryPage() || headerHit(p,false) || promptAt(host as DisplayObjectContainer,p)) return false;
+			var page:DisplayObjectContainer=currentPipboyPage();
+			if(entryAt(page,p,0)) return false;
+			var lists:Array=[];collect(page,0,lists);
+			for each(var list:Object in lists) if(list.bounds.contains(p.x,p.y)) return false;
+			// Model itself is native 3D, not a Flash display object. The C++ side
+			// additionally checks the live model centre and renderer state.
+			return true;
 		}
 
 		private function examineHit(p:Point):Boolean
@@ -344,7 +400,7 @@ package
 		private function currentMap(p:Point):Object
 		{
 			var page:Object=currentPipboyPage(), root:Object=menuRoot();
-			if(!page || !root || activeQuantity() || !("DataObj" in root) || !root.DataObj || !("WorldMapHolder_mc" in page) || !("LocalMapHolder_mc" in page)) return null;
+			if(!page || !root || activeQuantity() || promptAt(host as DisplayObjectContainer,p) || headerHit(p,false) || !("DataObj" in root) || !root.DataObj || !("WorldMapHolder_mc" in page) || !("LocalMapHolder_mc" in page)) return null;
 			var local:Boolean=int(root.DataObj.CurrentTab)==1;
 			var holder:Object=local?page.LocalMapHolder_mc:page.WorldMapHolder_mc;
 			var mask:DisplayObject=(local?page.LocalMapMask_mc:page.WorldMapMask_mc) as DisplayObject;
@@ -449,6 +505,8 @@ package
 					return mapContact(a_kind,p,String(uint(a_dx)));
 				}
 				if(a_kind=="previewHit") return examineHit(p);
+				if(a_kind=="inventoryPreviewPage") return inventoryPage();
+				if(a_kind=="inventoryPreviewHit") return inventoryHit(p);
 				if(a_kind=="previewZoomIn" || a_kind=="previewZoomOut") {
 					var obj:Object=menuRoot();
 					var fn:String=a_kind=="previewZoomIn"?"ZoomIn":"ZoomOut";
@@ -459,6 +517,7 @@ package
 				switch (a_kind) {
 					case "begin":
 						var wasFlinging:Boolean = velocity != 0;
+						clearPromptCapture();
 						velocity = 0;
 						target=null;targetObj=null;targetKind=0;
 						swallowClick = wasFlinging;  // a touch that stops momentum is not a click
@@ -467,12 +526,14 @@ package
 						headerStart=p.clone();
 						if(quantityDrag) { if(!quantityAt(quantityDrag,p)) quantityDrag=null; return true; }
 						if(headerKind) return true;
+						if(capturePrompt(p)) return true;
 						pick(p);
 						log("begin at stage (" + int(p.x) + ", " + int(p.y) + "), mouse (" + int(stage.mouseX) + ", "
 							+ int(stage.mouseY) + "), " + candidates + " scrollable(s), target " + describe());
 						break;
 					case "cancel":
 						clearMap();
+						clearPromptCapture();
 						headerKind=0;quantityDrag=null;
 						velocity = 0;
 						accum = 0;
@@ -487,9 +548,16 @@ package
 					case "drag":
 						if(quantityDrag) { quantityAt(quantityDrag,p,true); break; }
 						if(activeQuantity() || headerKind) break;
+						if(promptCapture) {
+							if(promptStick.length && promptCapture.ButtonVisible && helper && "DrivePrompt" in helper) {
+								helper.DrivePrompt(promptStick,(p.x-promptOrigin.x)/promptRadius,(promptOrigin.y-p.y)/promptRadius);
+							}
+							break;
+						}
 						scrollBy(-a_dy / scale);
 						break;
 					case "end":
+						if(promptCapture) {clearPromptCapture();break;}
 						if(quantityDrag) { quantityDrag=null;break; }
 						if(activeQuantity()) break;
 						if(headerKind && headerStart) {

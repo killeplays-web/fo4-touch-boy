@@ -63,6 +63,8 @@ namespace Config
 		bool                  showTouchProbe{ false }; // visualize mapped stage coordinate
 		bool                  loadingModelTouch{ true };
 		bool                  examineModelTouch{ true };
+		bool                  inventoryModelTouch{ false }; // experimental, explicit opt-in
+		bool                  screenDiagnostics{ false };
 		bool                  logInput{ true };       // verbose input diagnostics (first builds)
 		std::set<std::string> menus;                  // menus that take touch
 	};

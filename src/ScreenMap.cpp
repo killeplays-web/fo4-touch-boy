@@ -131,7 +131,7 @@ namespace ScreenMap
 		bool Project(RE::NiCamera* a_cam, const RE::NiPoint3& a_pt, Screen2D& a_out)
 		{
 			float x = 0, y = 0, z = 0;
-			if (!a_cam->WorldPtToScreenPt3(a_pt, x, y, z, 1e-5f) || z < 0) {
+			if (!a_cam || !a_cam->WorldPtToScreenPt3(a_pt, x, y, z, 1e-5f) || z < 0 || !std::isfinite(x) || !std::isfinite(y)) {
 				return false;
 			}
 			a_out = { x, 1.0f - y };  // port is bottom-up; the finger is top-down
@@ -353,6 +353,41 @@ namespace ScreenMap
 			for(unsigned i=0;i<out->tris*3;++i) if(out->indices[i]>=out->count) return false;
 			return true;
 		}
+		void ScreenDiagnostics(RE::BSGeometry* screen,RE::NiCamera* scene)
+		{
+			static unsigned logged=0;
+			if(logged++>=24) return;
+			auto* tri=screen->IsTriShape();
+			auto desc=screen->vertexDesc;
+			REX::INFO("screen diagnostics: mesh '{}' skin={} flags={:X} stride={} vertices={} tris={}",
+				screen->GetName().c_str(),bool(screen->skinInstance),static_cast<unsigned>(desc.GetFlags()),desc.GetSize(),
+				tri?tri->numVertices:0,tri?tri->numTriangles:0);
+			if(tri && !screen->skinInstance && screen->rendererData) {
+				auto* data=static_cast<RE::BSGraphics::TriShape*>(screen->rendererData);
+				for(auto* buffer:{static_cast<RE::BSGraphics::Buffer*>(data->vertexBuffer),static_cast<RE::BSGraphics::Buffer*>(data->indexBuffer)}) {
+					if(buffer) REX::INFO("screen diagnostics: buffer cpu={} gpu={} invalid={} size={} offset={}",
+						buffer->data!=nullptr,buffer->buffer!=nullptr,buffer->invalidCpuData,buffer->dataSize,buffer->dataOffset);
+				}
+			}
+			auto* graphics=RE::BSGraphics::State::GetSingleton();
+			if(graphics) {
+				auto& state=graphics->cameraState;
+				auto* ref=state.referenceCamera;
+				float projection[16]{},inverseFP[16]{};
+				std::memcpy(projection,state.camViewData.projMat,sizeof(projection));
+				std::memcpy(inverseFP,state.camViewData.inv1stPersonProjMat,sizeof(inverseFP));
+				REX::INFO("screen diagnostics: renderer frame={} buffer={}x{} camera={} scene={} world={} jitter={} cached={} proj diag ({},{},{},{}) invFP diag ({},{},{},{})",
+					graphics->frameID,graphics->backBufferWidth,graphics->backBufferHeight,static_cast<const void*>(ref),
+					static_cast<void*>(scene),static_cast<void*>(RE::Main::WorldRootCamera()),state.useJitter,
+					graphics->cameraDataCache.size(),projection[0],projection[5],projection[10],projection[15],
+					inverseFP[0],inverseFP[5],inverseFP[10],inverseFP[15]);
+			}
+		}
+		void SafeScreenDiagnostics(RE::BSGeometry* screen,RE::NiCamera* scene)
+		{
+			__try {ScreenDiagnostics(screen,scene);}
+			__except(EXCEPTION_EXECUTE_HANDLER) {}
+		}
 		bool SafeReadMesh(RE::BSGeometry* screen, MeshData* out)
 		{
 			__try { return ReadMesh(screen,out); }
@@ -397,6 +432,7 @@ namespace ScreenMap
 		auto* exact = FindNamed(root, "Screen:0");
 		auto* screen = exact && exact->IsGeometry() ? exact->IsGeometry() : FindScreen(root);
 		auto* cam = screen ? SceneCamera(screen) : nullptr;
+		if(screen && !pipboy && !cam) cam=RE::Main::WorldRootCamera();
 		View  fpView{};
 		const bool useView = pipboy && screen && FirstPersonView(root, fpView, a_log);
 		auto project = [&](const RE::NiPoint3& a_pt, Screen2D& a_out) {
@@ -410,6 +446,7 @@ namespace ScreenMap
 			return false;
 		}
 
+		if(a_log && cfg.screenDiagnostics) SafeScreenDiagnostics(screen,cam);
 		const auto& world = screen->world;
 		MeshData mesh{};
 		if (SafeReadMesh(screen,&mesh)) {

@@ -59,13 +59,16 @@ namespace Pad
 			BYTE lt{},rt{};
 			bool operator==(const Axes&) const = default;
 		};
-		Axes g_loadingAxes{},g_lastAxes{};
+		Axes g_loadingAxes{},g_lastAxes{},g_promptAxes{};
+		std::uint32_t g_promptTime=0;
 		std::uint32_t g_axesTime=0;
 		Axes CurrentAxes()
 		{
 			std::scoped_lock l{g_lock};
-			if(!Menus::LoadingPreviewActive() || TouchInput::NowMs()-g_axesTime>65) return {};
-			return g_loadingAxes;
+			const auto now=TouchInput::NowMs();
+			if(Menus::LoadingPreviewActive()) return now-g_axesTime<=65?g_loadingAxes:Axes{};
+			if(TouchInput::FingerActive(0) && now-g_promptTime<=65) return g_promptAxes;
+			return {};
 		}
 
 		constexpr std::uint32_t kHoldMs = 70;  // long enough for a few game polls
@@ -215,6 +218,22 @@ namespace Pad
 		g_axesTime=0;
 	}
 
+	void DrivePrompt(bool right,float x,float y)
+	{
+		if(!g_installed || !std::isfinite(x) || !std::isfinite(y)) return;
+		auto stick=[](float v){return static_cast<SHORT>(std::lround(std::clamp(v,-1.0f,1.0f)*32767));};
+		std::scoped_lock l{g_lock};
+		g_promptAxes={};
+		if(right) {g_promptAxes.rx=stick(x);g_promptAxes.ry=stick(y);}
+		else {g_promptAxes.lx=stick(x);g_promptAxes.ly=stick(y);}
+		g_promptTime=TouchInput::NowMs();
+	}
+	void ClearPrompt()
+	{
+		std::scoped_lock l{g_lock};
+		g_promptAxes={};g_promptTime=0;
+	}
+
 	bool Installed()
 	{
 		return g_installed;
@@ -224,6 +243,7 @@ namespace Pad
 	{
 		std::scoped_lock l{g_lock};
 		g_pulses.clear();
+		g_promptAxes={};g_promptTime=0;
 	}
 	void PressTrigger(bool right,const char* why)
 	{

@@ -115,6 +115,8 @@ namespace Config
 		s.showTouchProbe = Int(L"Debug", L"bShowTouchProbe", 0) != 0;
 		s.loadingModelTouch = Int(L"ModelPreview", L"bLoadingScreenTouch", 1) != 0;
 		s.examineModelTouch = Int(L"ModelPreview", L"bExamineTouch", 1) != 0;
+		s.inventoryModelTouch = Int(L"ModelPreview", L"bInventoryTouch", 0) != 0;
+		s.screenDiagnostics = Int(L"Debug", L"bScreenDiagnostics", 0) != 0;
 
 		std::stringstream list(String("General", "sMenus", kDefaultMenus));
 		for (std::string item; std::getline(list, item, ',');) {

@@ -1,5 +1,6 @@
 #include "Gestures.h"
 #include "ScreenProjection.h"
+#include "PromptInput.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -155,8 +156,24 @@ static void TriangleMapping()
 	CHECK(!Triangle(tri,{0.9f,0.9f},u,v));
 }
 
+static void CompositePrompts()
+{
+	using namespace PromptInput;
+	CHECK(Split('J',0.2f,0.5f)=='I');
+	CHECK(Split('J',0.8f,0.5f)=='N');
+	CHECK(Split('J',0.5f,0.5f)==0);
+	CHECK(Split('q',0.1f,0.5f)=='T');
+	CHECK(Split('r',0.5f,0.1f)=='W');
+	CHECK(Split('r',0.5f,0.9f)=='V');
+	CHECK(Split('h',0.8f,0.5f)=='L');
+	CHECK(Split('A',0.5f,0.5f)=='A');
+	CHECK(Split('J',-1,0.5f)==0);
+	CHECK(Stick('F')==1 && Stick('n')==2 && Stick('A')==0);
+}
+
 int main()
 {
+	CompositePrompts();
 	TriangleMapping();
 	PerspectiveMapping();
 	Tap();

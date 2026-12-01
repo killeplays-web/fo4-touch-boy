@@ -2,6 +2,8 @@
 
 #include "Config.h"
 #include "Pad.h"
+#include "PromptInput.h"
+#include "TouchInput.h"
 
 #include <F4SE/F4SE.h>
 #include <Scaleform/G/GFx_MovieDef.h>
@@ -82,11 +84,14 @@ namespace Bridge
 			{
 				if(!p.retVal) return;
 				*p.retVal=Scaleform::GFx::Value(false);
-				if(Config::Get().inputStyle!=Config::InputStyle::kController || !Pad::Installed() || p.argCount!=1 || !p.args[0].IsString()) return;
+				if(Config::Get().inputStyle!=Config::InputStyle::kController || !Pad::Installed() || (p.argCount!=1 && p.argCount!=3) || !p.args[0].IsString()) return;
 				const std::string glyph=p.args[0].GetString();
 				if(glyph.size()!=1) return;
+				char code=glyph[0];
+				if(p.argCount==3 && p.args[1].IsNumber() && p.args[2].IsNumber())
+					code=PromptInput::Split(code,static_cast<float>(p.args[1].GetNumber()),static_cast<float>(p.args[2].GetNumber()));
 				std::uint16_t key=0;
-				switch(glyph[0]) {
+				switch(code) {
 					case 'A':case 'a':key=Pad::kA;break;
 					case 'B':case 'd':key=Pad::kB;break;
 					case 'C':case 'c':key=Pad::kX;break;
@@ -106,6 +111,23 @@ namespace Bridge
 					default:return;
 				}
 				if(key) Pad::Press(key,"visible prompt");
+				*p.retVal=Scaleform::GFx::Value(true);
+			}
+		};
+		class DrivePromptFn : public Scaleform::GFx::FunctionHandler
+		{
+		public:
+			void Call(const Params& p) override
+			{
+				if(!p.retVal) return;
+				*p.retVal=Scaleform::GFx::Value(false);
+				if(p.argCount==0) {Pad::ClearPrompt();return;}
+				if(!Config::Get().enabled || Config::Get().inputStyle!=Config::InputStyle::kController ||
+					!Pad::Installed() || !TouchInput::FingerActive(0) || p.argCount!=3 ||
+					!p.args[0].IsString() || !p.args[1].IsNumber() || !p.args[2].IsNumber()) return;
+				const std::string glyph=p.args[0].GetString();
+				if(glyph.size()!=1 || !PromptInput::Stick(glyph[0])) return;
+				Pad::DrivePrompt(PromptInput::Stick(glyph[0])==2,static_cast<float>(p.args[1].GetNumber()),static_cast<float>(p.args[2].GetNumber()));
 				*p.retVal=Scaleform::GFx::Value(true);
 			}
 		};
@@ -168,6 +190,7 @@ namespace Bridge
 			AddFunction<GetSettingsFn>(a_movie, a_f4seObj, "GetSettings");
 			AddFunction<MoveMouseFn>(a_movie, a_f4seObj, "MoveMouse");
 			AddFunction<PressPromptFn>(a_movie,a_f4seObj,"PressPrompt");
+			AddFunction<DrivePromptFn>(a_movie,a_f4seObj,"DrivePrompt");
 			const auto name = MovieName(a_movie);
 			if (Config::Get().logInput) {
 				REX::INFO("movie loaded: {}", name);

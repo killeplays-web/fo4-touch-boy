@@ -13,6 +13,8 @@
 #include <RE/B/ButtonEvent.h>
 #include <RE/L/LockpickingMenu.h>
 #include <RE/E/ExamineMenu.h>
+#include <RE/P/PipboyManager.h>
+#include <RE/T/ThumbstickEvent.h>
 #include <RE/C/ControlMap.h>
 
 #include <cmath>
@@ -131,6 +133,116 @@ namespace Menus
 				}
 			}
 			it->second={e.x,e.y};return true;
+		}
+		// Experimental inventory preview path: native setters, live model identity checks.
+		struct InventoryPreview {
+			RE::TESForm* item=nullptr;
+			std::uint32_t extra=0;
+			float baseScale=0,lastScale=0;
+			RE::NiPoint3 basePos{},lastPos{};
+			std::map<std::uint32_t,PreviewPoint> points;
+			bool changedScale=false,changedPos=false,stick=false;
+		} g_inventory;
+		RE::Inventory3DManager* InventoryManager()
+		{
+			auto* pm=RE::PipboyManager::GetSingleton();
+			return pm?&pm->inv3DModelManager:nullptr;
+		}
+		bool SameInventory(RE::Inventory3DManager* mgr)
+		{
+			return mgr && g_inventory.item && mgr->itemBase==g_inventory.item && mgr->itemExtraIndex==g_inventory.extra;
+		}
+		bool InventoryStick(RE::Inventory3DManager* mgr,float x,float y)
+		{
+			RE::ThumbstickEvent ev{};
+			ev.device=RE::INPUT_DEVICE::kGamepad;
+			ev.eventType=RE::INPUT_EVENT_TYPE::kThumbstick;
+			ev.idCode=RE::ThumbstickEvent::kRight;
+			ev.xValue=std::clamp(x,-1.0f,1.0f);ev.yValue=std::clamp(y,-1.0f,1.0f);
+			// Use the manager's own virtual dispatch only if it accepts this input.
+			if(!mgr->ShouldHandleEvent(&ev)) return false;
+			mgr->OnThumbstickEvent(&ev);return true;
+		}
+		void ResetInventory(bool restore)
+		{
+			if(g_inventory.item) {
+				auto* mgr=InventoryManager();
+				if(SameInventory(mgr)) {
+					if(g_inventory.stick) InventoryStick(mgr,0,0);
+					if(restore && g_inventory.changedScale && std::abs(mgr->modelScale-g_inventory.lastScale)<0.001f)
+						mgr->SetModelScale(g_inventory.baseScale);
+					if(restore && g_inventory.changedPos && mgr->modelPositionInScreenCoords && mgr->modelPosition==g_inventory.lastPos)
+						mgr->SetModelScreenPosition(g_inventory.basePos,true);
+				}
+			}
+			g_inventory={};
+		}
+		bool InventoryTouch(const Top& top,const TouchInput::Event& e)
+		{
+			auto* mgr=InventoryManager();
+			if(e.type==TouchInput::Type::kCancel) {
+				bool captured=!g_inventory.points.empty();ResetInventory(true);return captured;
+			}
+			if(g_inventory.item && !SameInventory(mgr)) ResetInventory(false);
+			if(!mgr || !mgr->itemBase || !mgr->loadedModels.size() || mgr->queueShowItem ||
+				mgr->disableInputUserCount>0 || !mgr->modelPositionInScreenCoords ||
+				!std::isfinite(mgr->modelScale) || mgr->modelScale<=0 ||
+				!std::isfinite(mgr->modelPosition.x) || !std::isfinite(mgr->modelPosition.y) ||
+				mgr->modelPosition.x<0 || mgr->modelPosition.x>1 || mgr->modelPosition.y<0 || mgr->modelPosition.y>1) {
+				bool captured=!g_inventory.points.empty();ResetInventory(false);return captured;
+			}
+			const auto size=TouchInput::GetClientSize();
+			const auto& tune=Config::Get().pipboy;
+			float x=0,y=0;
+			if(!ScreenMap::Map(top.name,e.x,e.y,size.w,size.h,x,y,false)) {
+				bool captured=!g_inventory.points.empty();if(captured) ResetInventory(true);return captured;
+			}
+			const float nx=x/tune.menuW,ny=y/tune.menuH;
+			if(e.type==TouchInput::Type::kDown) {
+				if(g_inventory.points.empty()) {
+					float sx=x,sy=y;
+					const bool near=std::abs(nx-mgr->modelPosition.x)<0.17f && std::abs(ny-mgr->modelPosition.y)<0.20f;
+					if(!e.primary || !near || !Bridge::ToStage(top.menu,tune.menuW,tune.menuH,sx,sy) ||
+						!Bridge::Send(top.menu,"inventoryPreviewHit",sx,sy,0,0,0,0,0,0)) {
+						if(e.primary) ResetInventory(true);
+						return false;
+					}
+					if(!g_inventory.item) {
+						g_inventory.item=mgr->itemBase;g_inventory.extra=mgr->itemExtraIndex;
+						g_inventory.baseScale=g_inventory.lastScale=mgr->modelScale;
+						g_inventory.basePos=g_inventory.lastPos=mgr->modelPosition;
+						REX::INFO("preview: captured item model scale {} pos ({},{},{})",mgr->modelScale,mgr->modelPosition.x,mgr->modelPosition.y,mgr->modelPosition.z);
+					}
+				}
+				g_inventory.points[e.id]={nx,ny};return true;
+			}
+			auto it=g_inventory.points.find(e.id);
+			if(it==g_inventory.points.end()) return false;
+			if(!Bridge::Send(top.menu,"inventoryPreviewPage",0,0,0,0,0,0,0,0)) {ResetInventory(true);return true;}
+			if(e.type==TouchInput::Type::kUp) {
+				g_inventory.points.erase(it);
+				if(g_inventory.stick) InventoryStick(mgr,0,0);
+				g_inventory.stick=false;return true;
+			}
+			const auto old=it->second;
+			if(g_inventory.points.size()==1) {
+				g_inventory.stick=InventoryStick(mgr,(nx-old.x)*16,(old.y-ny)*16) || g_inventory.stick;
+			} else if(g_inventory.points.size()==2) {
+				if(g_inventory.stick) {InventoryStick(mgr,0,0);g_inventory.stick=false;}
+				auto other=g_inventory.points.begin();if(other==it) ++other;
+				const float before=std::hypot((old.x-other->second.x)*tune.menuW,(old.y-other->second.y)*tune.menuH);
+				const float after=std::hypot((nx-other->second.x)*tune.menuW,(ny-other->second.y)*tune.menuH);
+				if(before>8 && after>8) {
+					const float scale=std::clamp(mgr->modelScale*std::clamp(after/before,0.85f,1.15f),
+						g_inventory.baseScale*0.5f,g_inventory.baseScale*1.8f);
+					mgr->SetModelScale(scale);g_inventory.lastScale=mgr->modelScale;g_inventory.changedScale=true;
+				}
+				auto pos=mgr->modelPosition;
+				pos.x=std::clamp(pos.x+(nx-old.x)*0.5f,0.1f,0.9f);
+				pos.y=std::clamp(pos.y+(ny-old.y)*0.5f,0.1f,0.9f);
+				mgr->SetModelScreenPosition(pos,true);g_inventory.lastPos=mgr->modelPosition;g_inventory.changedPos=true;
+			}
+			it->second={nx,ny};return true;
 		}
 		float g_beginX = 0, g_beginY = 0;  // where the current gesture started (client pixels)
 
@@ -553,6 +665,8 @@ namespace Menus
 				}
 				g_gestureMenu = top.menu ? top.name : std::string{};
 				g_mapCapture=false;
+				ResetInventory(true);
+				Pad::ClearPrompt();
 				if(g_previewRotating) {
 					if(auto* ui=RE::UI::GetSingleton()) {
 						auto prev=ui->GetMenu<RE::ExamineMenu>();
@@ -572,6 +686,10 @@ namespace Menus
 					continue;
 				}
 				if(top.menu && top.name=="ExamineMenu" && ControllerStyle() && Config::Get().examineModelTouch && ExamineTouch(top,e)) {
+					g_gestures=Gestures::Recognizer(Config::Get().gestures);
+					continue;
+				}
+				if(top.menu && top.name=="PipboyMenu" && ControllerStyle() && Config::Get().inventoryModelTouch && InventoryTouch(top,e)) {
 					g_gestures=Gestures::Recognizer(Config::Get().gestures);
 					continue;
 				}
@@ -599,6 +717,7 @@ namespace Menus
 					}
 				}
 				if (e.type == TouchInput::Type::kCancel) {
+					Pad::ClearPrompt();
 					g_lockFingers.clear();g_turning=false;
 					g_gestures = Gestures::Recognizer(Config::Get().gestures);
 					if (top.menu) { Bridge::Send(top.menu, "cancel", 0, 0, 0, 0, 0, 0, 0, 0); }
