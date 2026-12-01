@@ -46,6 +46,8 @@ package
 		private var verbose:Boolean = true;
 		private var pipboyTabsCompatibility:Boolean=true;
 		private var continuousTabSwipe:Boolean=true;
+		private var controllerStyle:Boolean=true;
+		private var perkGesture:Object;
 
 		private var target:Object = null;     // what this gesture scrolls
 		private var targetKind:int = 0;       // 1 list, 2 text, 3 wheel
@@ -131,6 +133,7 @@ package
 				showTouchProbe=Boolean(s.showTouchProbe);
 				if("pipboyTabsCompatibility" in s) pipboyTabsCompatibility=Boolean(s.pipboyTabsCompatibility);
 				if("continuousTabSwipe" in s) continuousTabSwipe=Boolean(s.continuousTabSwipe);
+				if("controllerStyle" in s) controllerStyle=Boolean(s.controllerStyle);
 			} catch (e:Error) {
 				helper = null;
 			}
@@ -149,7 +152,7 @@ package
 				stage.removeEventListener("BSScrollingList::itemPress", guardClick, true);
 			}
 			removeEventListener(Event.REMOVED_FROM_STAGE,dispose);
-			clearMap();clearPromptCapture();
+			clearMap();clearPromptCapture();perkGesture=null;
 			velocity=pendingScroll=0;target=null;targetObj=null;quantityDrag=null;quantityGesture=null;
 			lastQuantity=null;quantityPreview=null;headerButton=null;headerStart=null;tradeAtDown=null;
 			navStart=null;navPage=null;bookStart=null;newAtDown=null;resetNavRepeat();barterSwipe=null;resetMapTap();mapDialogAtDown=null;mapDialogOutside=false;
@@ -1119,6 +1122,212 @@ package
 			return true;
 		}
 
+		// LevelUpMenu v28: public GridView_mc.MoveGrid, gridEntries,
+		// selectedPerkEntry/Clip and ProcessUserEvent. Selection itself is
+		// protected; its registered PerkAnimHolder::mouse_over event is the
+		// supported route, gated by the grid's write-only platform property.
+		private function perkRoot(c:DisplayObjectContainer,depth:int=0):Object
+		{
+			if(!c || depth>5 || !c.visible || c.alpha<=0 || c==this || c==parent) return null;
+			var o:Object=c;
+			if("GridView_mc" in o && "PerkInfo_mc" in o && "ButtonHintBar_mc" in o &&
+				"ProcessUserEvent" in o && "uiPlatform" in o && "perkCount" in o) return o;
+			// Do not scan unrelated menus' display trees on every gesture.
+			if(depth==0 && getQualifiedClassName(c).indexOf("LevelUpMenu")<0 &&
+				!("Menu_mc" in c)) return null;
+			for(var i:int=0;i<Math.min(c.numChildren,32);++i) {
+				var child:DisplayObjectContainer=c.getChildAt(i) as DisplayObjectContainer;
+				if(child) {var found:Object=perkRoot(child,depth+1);if(found) return found;}
+			}
+			return null;
+		}
+
+		private function perkConfirming(root:Object):Boolean
+		{
+			var confirm:DisplayObject=childNamed(root.PerkInfo_mc,"Confirm_tf");
+			return confirm && confirm.visible && root.PerkInfo_mc.visible;
+		}
+
+		private function perkPromptKey(prompt:Object):String
+		{
+			if(!prompt || !("PCKey" in prompt)) return "";
+			var key:String=String(prompt.PCKey).toLowerCase().replace(/[^a-z]/g,"");
+			if(key=="enter") return "Accept";
+			if(key=="tab") return "Cancel";
+			if(key=="ctrl" || key=="control") return "PrevPerk";
+			if(key=="alt") return "NextPerk";
+			return "";
+		}
+
+		private function perkPrompt(root:Object,action:String,c:DisplayObjectContainer=null,depth:int=0):Object
+		{
+			if(!c) c=root.ButtonHintBar_mc as DisplayObjectContainer;
+			if(!c || !c.stage || !c.visible || c.alpha<=0 || depth>7) return null;
+			var o:Object=c;
+			if("ButtonVisible" in o && "ButtonDisabled" in o && "onTextClick" in o &&
+				perkPromptKey(o)==action && o.ButtonVisible && !o.ButtonDisabled) return o;
+			for(var i:int=0;i<Math.min(c.numChildren,64);++i) {
+				var child:DisplayObjectContainer=c.getChildAt(i) as DisplayObjectContainer;
+				if(child) {var found:Object=perkPrompt(root,action,child,depth+1);if(found) return found;}
+			}
+			return null;
+		}
+
+		private function perkHit(root:Object,p:Point):Object
+		{
+			var grid:Object=root.GridView_mc;
+			var holder:DisplayObjectContainer=childNamed(grid,"PerksHolder_mc") as DisplayObjectContainer;
+			if(!grid || !holder || !holder.stage || !holder.visible || !grid.visible || !("gridEntries" in grid)) return null;
+			var rows:Array=grid.gridEntries as Array;
+			if(!rows) return null;
+			// Prefer the exact border hitArea assigned by PerkAnimHolder.
+			var best:Object=null,bestScore:Number=Number.POSITIVE_INFINITY;
+			for(var i:int=0;i<Math.min(holder.numChildren,256);++i) {
+				var clip:DisplayObject=holder.getChildAt(i),o:Object=clip;
+				if(!clip.visible || clip.alpha<=0 || clip.name.indexOf("PerkAnim_")!=0 ||
+					!("row" in o) || !("col" in o)) continue;
+				// Live clip names are authoritative before GetClipByRowCol
+				// initializes their row/col properties; validate both.
+				var match:Array=/^PerkAnim_(\d+)_(\d+)$/.exec(clip.name);
+				if(!match) continue;
+				var row:int=int(match[1]),col:int=int(match[2]);
+				if(row<0 || row>=rows.length || !rows[row] || col<0 || col>=rows[row].length || !rows[row][col]) continue;
+				var border:DisplayObject=childNamed(o,"border");
+				var r:Rectangle=border && border.stage?border.getBounds(stage):clip.getBounds(stage);
+				if(r.width<=0 || r.height<=0 || !r.contains(p.x,p.y)) continue;
+				var score:Number=Point.distance(p,new Point(r.x+r.width*.5,r.y+r.height*.5));
+				if(score<bestScore) {best={clip:clip,row:row,col:col,entry:rows[row][col]};bestScore=score;}
+			}
+			return best;
+		}
+
+		private function perkSelect(root:Object,hit:Object):Boolean
+		{
+			var grid:Object=root.GridView_mc;
+			if(!hit || !hit.clip.stage || perkConfirming(root) || !grid.visible) return false;
+			if(grid.selectedPerkClip==hit.clip && grid.selectedPerkEntry==hit.entry) return true;
+			var previous:uint=uint(root.uiPlatform);
+			// Only the grid's private hover gate is changed. No SetPlatform
+			// broadcast, no native device change and no permanent UI override.
+			try {
+				grid.platform=0; // PLATFORM_PC_KB_MOUSE, verified in supplied ABC
+				hit.clip.dispatchEvent(new Event("PerkAnimHolder::mouse_over",true,true));
+			} finally {grid.platform=previous;}
+			var ok:Boolean=grid.selectedPerkClip==hit.clip && grid.selectedPerkEntry==hit.entry;
+			log("perk: select row="+hit.row+" col="+hit.col+" ok="+ok);
+			return ok;
+		}
+
+		private function perkAction(root:Object,action:String,confirming:Boolean,entry:Object):void
+		{
+			if(!root || perkConfirming(root)!=confirming || root.GridView_mc.selectedPerkEntry!==entry) return;
+			var enabledPrompt:Object=perkPrompt(root,action);
+			if(!enabledPrompt) return;
+			if(action=="Accept") {
+				if(!entry || entry.available!==true || !(Number(root.perkCount)>0)) return;
+				// ButtonText is the native unlocalized BSButtonHintData string:
+				// "$Choose (N)" before confirmation and "$ACCEPT" during it.
+				// If modded UI disagrees with Confirm_tf, fail closed.
+				var label:String=String(enabledPrompt.ButtonText).toUpperCase();
+				if(confirming?label!="$ACCEPT":label.indexOf("$CHOOSE (")!=0) {
+					log("perk: rejected ambiguous purchase state "+label);
+					return;
+				}
+				// Native ProcessUserEvent first enters confirmation, then
+				// accepts only on a separate intentional release.
+				var oldSwallow:Boolean=swallowClick;
+				swallowClick=false;
+				try {root.ProcessUserEvent("Accept",false);}
+				finally {swallowClick=oldSwallow;}
+				log("perk: "+(confirming?"accept":"choose")+" native action");
+			} else if(action=="Cancel") {
+				// LevelUpMenu remembers Cancel press, then acts on release.
+				root.ProcessUserEvent("Cancel",true);
+				root.ProcessUserEvent("Cancel",false);
+				log("perk: cancel native action");
+			} else if(!confirming && entry && (action=="PrevPerk" || action=="NextPerk")) {
+				root.ProcessUserEvent(action,false);
+				log("perk: rank preview "+action);
+			}
+		}
+
+		private function perkBegin(root:Object,p:Point):void
+		{
+			clearPromptCapture();velocity=0;pendingScroll=0;flingRemaining=0;
+			target=null;targetObj=null;targetKind=0;swallowClick=false;
+			var confirming:Boolean=perkConfirming(root);
+			var grid:Object=root.GridView_mc,entry:Object=grid.selectedPerkEntry;
+			var prompt:Object=promptAt(root.ButtonHintBar_mc as DisplayObjectContainer,p);
+			var action:String=perkPromptKey(prompt);
+			var info:DisplayObject=childNamed(root.PerkInfo_mc,"Background_mc");
+			var mode:String=action.length?"prompt":confirming?"modal":visibleHit(info,p)?"rank":
+				(grid.visible && p.x>=0 && p.x<=stage.stageWidth && p.y>=0 && p.y<=stage.stageHeight?"grid":"blocked");
+			var hit:Object=mode=="grid"?perkHit(root,p):null;
+			perkGesture={root:root,grid:grid,entry:entry,confirming:confirming,
+				mode:mode,action:action,prompt:prompt,hit:hit,start:p.clone(),last:p.clone(),
+				dragged:false,axis:0,ended:false};
+		}
+
+		private function perkMove(p:Point):void
+		{
+			var g:Object=perkGesture;
+			if(!g || g.ended) return;
+			g.dragged=true;swallowClick=true;
+			if(!g.grid.stage || !g.grid.visible || perkConfirming(g.root)!=g.confirming || g.confirming) return;
+			var dx:Number=p.x-g.start.x,dy:Number=p.y-g.start.y;
+			if(g.mode=="rank" && g.axis==0) {
+				if(Math.abs(dx)>=1.5*Math.abs(dy) && Math.abs(dx)>=12) g.axis=1;
+				else if(Math.abs(dy)>=1.2*Math.abs(dx) && Math.abs(dy)>=12) g.axis=2;
+				else if(Math.sqrt(dx*dx+dy*dy)>=30) g.axis=2;
+			}
+			if(g.mode!="grid" && !(g.mode=="rank" && g.axis==2)) return;
+			if(g.grid.MoveGrid is Function) {
+				var gridDisplay:DisplayObject=g.grid as DisplayObject;
+				var parentDisplay:DisplayObject=gridDisplay.parent;
+				if(!parentDisplay) return;
+				var a:Point=parentDisplay.globalToLocal(g.last);
+				var b:Point=parentDisplay.globalToLocal(p);
+				if(isFinite(b.x-a.x) && isFinite(b.y-a.y)) g.grid.MoveGrid(b.x-a.x,b.y-a.y,false);
+			}
+			g.last=p.clone();
+		}
+
+		private function perkEnd(p:Point):void
+		{
+			var g:Object=perkGesture;
+			if(!g) return;
+			g.ended=true;g.endMs=getTimer();
+			if(!g.dragged) return; // the recognizer supplies a separate Tap
+			perkGesture=null;swallowClick=true;
+			var dx:Number=p.x-g.start.x,dy:Number=p.y-g.start.y;
+			if(g.mode=="rank" && g.axis==1 && Math.abs(dx)>=Math.max(44,stage.stageWidth*.045) &&
+				Math.abs(dx)>=1.5*Math.abs(dy) && !g.confirming)
+				perkAction(g.root,dx<0?"NextPerk":"PrevPerk",false,g.entry);
+		}
+
+		private function perkTap(root:Object,p:Point):int
+		{
+			var g:Object=perkGesture;perkGesture=null;
+			try {
+				if(!g || !g.ended || getTimer()-g.endMs>350 || g.dragged || g.root!==root || g.grid!==root.GridView_mc ||
+					perkConfirming(root)!=g.confirming || g.grid.selectedPerkEntry!==g.entry) return 3;
+				if(g.mode=="prompt") {
+					var prompt:Object=promptAt(root.ButtonHintBar_mc as DisplayObjectContainer,p);
+					if(prompt && prompt===g.prompt && perkPromptKey(prompt)==g.action && prompt.ButtonVisible && !prompt.ButtonDisabled)
+						perkAction(root,g.action,g.confirming,g.entry);
+				} else if(g.mode=="grid" && !g.confirming) {
+					var hit:Object=perkHit(root,p);
+					if(!hit || !g.hit || hit.clip!==g.hit.clip || hit.entry!==g.hit.entry) return 3;
+					// First tap selects. Re-tapping the selected cell can
+					// open confirmation but cannot accept a purchase.
+					if(g.entry===hit.entry && g.grid.selectedPerkClip===hit.clip)
+						perkAction(root,"Accept",false,hit.entry);
+					else perkSelect(root,hit);
+				}
+			} catch(e:Error) {log("perk: tap rejected "+e);}
+			return 3; // never fall through to a synthetic raw click
+		}
+
 		private function examineRoot(c:DisplayObjectContainer,depth:int=0):Object
 		{
 			if(!c || depth>6 || !c.visible || c.alpha<=0 || c==this) return null;
@@ -1427,6 +1636,20 @@ package
 					return false;
 				}
 				if(a_kind=="begin") drawProbe(p);
+				if(controllerStyle) {
+					if(a_kind=="cancel" && perkGesture) {perkGesture=null;swallowClick=false;return true;}
+					if(a_kind=="begin") {
+						perkGesture=null;
+						var perk:Object=perkRoot(menuRoot() as DisplayObjectContainer);
+						if(perk) {perkBegin(perk,p);return true;}
+					} else if(perkGesture) {
+						if(a_kind=="drag") perkMove(p);
+						else if(a_kind=="dragStart") {perkGesture.dragged=true;swallowClick=true;}
+						else if(a_kind=="end") perkEnd(p);
+						else if(a_kind=="longPress") {perkGesture=null;swallowClick=true;}
+						return true;
+					}
+				}
 				switch (a_kind) {
 					case "begin":
 						var wasFlinging:Boolean = velocity != 0;
@@ -1574,7 +1797,9 @@ package
 			try {
 				var p:Point = toStage(a_x, a_y, a_clientW, a_clientH);
 				// Modal, header and button prompts outrank item lists.
-				if(swallowClick) { swallowClick=false; return 3; }
+				if(swallowClick) { swallowClick=false;perkGesture=null;return 3; }
+				var levelMenu:Object=controllerStyle?perkRoot(menuRoot() as DisplayObjectContainer):null;
+				if(levelMenu) return perkTap(levelMenu,p);
 				var quantity:Object=activeQuantity();
 				noteQuantity(quantity);
 				if(quantity) {
@@ -1938,6 +2163,8 @@ package
 		private function onFrame(a_event:Event):void
 		{
 			if(probe && getTimer()>probeUntil) probe.visible=false;
+			if(perkGesture && (!perkGesture.grid.stage || !perkGesture.grid.visible ||
+				(perkGesture.ended && getTimer()-perkGesture.endMs>350))) perkGesture=null;
 			if(mapTapPoint && (getTimer()-mapTapTime>420 || !mapPageActive())) resetMapTap();
 			flushMapPinch();
 			flushScroll();

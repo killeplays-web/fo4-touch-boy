@@ -56,6 +56,7 @@ namespace Bridge
 				a_params.retVal->SetMember("showTouchProbe", Scaleform::GFx::Value(cfg.showTouchProbe));
 				a_params.retVal->SetMember("pipboyTabsCompatibility", Scaleform::GFx::Value(cfg.pipboyTabsCompatibility));
 				a_params.retVal->SetMember("continuousTabSwipe", Scaleform::GFx::Value(cfg.continuousTabSwipe));
+				a_params.retVal->SetMember("controllerStyle", Scaleform::GFx::Value(cfg.inputStyle==Config::InputStyle::kController));
 			}
 		};
 
