@@ -1226,10 +1226,10 @@ package
 			if(action=="Accept") {
 				if(!entry || entry.available!==true || !(Number(root.perkCount)>0)) return;
 				// ButtonText is the native unlocalized BSButtonHintData string:
-				// "$Choose (N)" before confirmation and "$ACCEPT" during it.
+				// "$$Choose (N)" before confirmation and "$ACCEPT" during it.
 				// If modded UI disagrees with Confirm_tf, fail closed.
 				var label:String=String(enabledPrompt.ButtonText).toUpperCase();
-				if(confirming?label!="$ACCEPT":label.indexOf("$CHOOSE (")!=0) {
+				if(confirming?label!="$ACCEPT":label.indexOf("$$CHOOSE (")!=0) {
 					log("perk: rejected ambiguous purchase state "+label);
 					return;
 				}
