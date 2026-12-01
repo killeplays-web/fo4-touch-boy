@@ -1,6 +1,7 @@
 #include "Gestures.h"
 #include "LoadingMotion.h"
 #include "MeshPicking.h"
+#include "MobileSwipe.h"
 #include "ScreenProjection.h"
 #include "PromptInput.h"
 #include "NativeScreenMath.h"
@@ -284,8 +285,39 @@ static void RealMeshPicking()
     CHECK(!Decode(reinterpret_cast<const std::uint8_t*>(packed),sizeof(packed),12,8,false,1,decoded));
 }
 
+static void MobileNavigation()
+{
+    using namespace MobileSwipe;
+    CHECK(Lock({2,3},12)==Axis::undecided);
+    CHECK(Lock({20,4},12)==Axis::horizontal);
+    CHECK(Lock({4,20},12)==Axis::vertical);
+    CHECK(Lock({12,12},12)==Axis::undecided);
+    CHECK(Lock({30,30},12)==Axis::vertical);
+    CHECK(Direction({-80,5},{-90,8},55)==1);
+    CHECK(Direction({80,5},{90,8},55)==-1);
+    CHECK(Direction({80,5},{-90,8},55)==0);
+    CHECK(Direction({80,5},{10,8},55)==0);
+    CHECK(Direction({80,80},{90,90},55)==0);
+    CHECK(Direction({80,5},{180,8},55)==0);
+    Pair p;
+    p.Begin(1,{200,200},100);
+    CHECK(p.Join(2,{300,200},160));
+    p.Move(1,{120,201});p.Move(2,{220,203});
+    CHECK(p.End(1,{120,201},300)==0 && p.active);
+    CHECK(p.End(2,{220,203},320)==1 && !p.active);
+    p.Begin(1,{200,200},100);CHECK(!p.Join(2,{300,200},400));
+    p.Begin(1,{200,200},100);p.Move(1,{230,200});CHECK(!p.Join(2,{300,200},150));
+    p.Begin(1,{200,200},100);CHECK(p.Join(2,{300,200},150));p.bad=true;
+    CHECK(p.End(1,{120,200},300)==0);CHECK(p.End(2,{220,200},320)==0);
+    p.Begin(1,{200,200},100);CHECK(p.Join(2,{300,200},150));
+    CHECK(p.End(1,{120,200},300)==0);CHECK(p.End(2,{220,200},600)==0);
+    p.Begin(1,{200,200},100);CHECK(p.Join(2,{300,200},150));
+    CHECK(p.End(1,{120,200},300)==0);CHECK(p.End(2,{380,200},320)==0);
+}
+
 int main()
 {
+	MobileNavigation();
 	RealMeshPicking();
 	LoadingDragOnly();
 	RuntimeBackendSelection();

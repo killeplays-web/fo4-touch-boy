@@ -57,6 +57,14 @@ package
 		private var candidates:int = 0;
 		private var headerKind:int=0;
 		private var headerStart:Point;
+		private var navStart:Point;
+		private var navPage:Object;
+		private var navAxis:int=0;
+		private var navDX:Number=0,navDY:Number=0;
+		private var navStartMs:int=0;
+		private var bookStart:Object;
+		private var bookOutside:Boolean=false;
+		private var newAtDown:Object;
 		private var quantityDrag:Object;
 		private var mapTarget:Object;
 		private var mapPoints:Object={};
@@ -179,6 +187,132 @@ package
 				if(!activate && visibleHit(hdr.TabHeader_mc as DisplayObject,p)) return 2;
 			}
 			return 0;
+		}
+
+		// Use the native live page and tab data, never a fixed vanilla tab count.
+		private function navAllowed():Boolean
+		{
+			var root:Object=menuRoot(),page:Object=currentPipboyPage();
+			if(!root || !page || !("DataObj" in root) || !root.DataObj ||
+				!("TryToSetTab" in root) || !("TryToSetPage" in root) || activeQuantity()) return false;
+			if("ModalFadeRect_mc" in page && page.ModalFadeRect_mc && page.ModalFadeRect_mc.visible) return false;
+			if("MessageHolder_mc" in page && page.MessageHolder_mc && page.MessageHolder_mc.visible) return false;
+			if("MessageBoxIsActive" in root && root.MessageBoxIsActive) return false;
+			if("CanSwitchFromCurrentPage" in page && page.CanSwitchFromCurrentPage is Function && !page.CanSwitchFromCurrentPage()) return false;
+			if("CanLowerPipboy" in page && page.CanLowerPipboy is Function && !page.CanLowerPipboy()) return false;
+			return true;
+		}
+		private function navCanStart(p:Point):Boolean
+		{
+			return navAllowed() && !promptAt(host as DisplayObjectContainer,p) && !currentMap(p);
+		}
+		private function changeTab(direction:int,main:Boolean):Boolean
+		{
+			if(!navAllowed() || Math.abs(direction)!=1) return false;
+			var root:Object=menuRoot(),page:Object=currentPipboyPage();
+			var next:int=int(main?root.DataObj.CurrentPage:root.DataObj.CurrentTab)+direction;
+			if(next<0) return false;
+			if(main) {
+				if(next>=5) return false;
+				root.TryToSetPage(next);
+			} else {
+				if("TabNames" in page && page.TabNames && next>=page.TabNames.length) return false;
+				if("CanSwitchTabs" in page && page.CanSwitchTabs is Function && !page.CanSwitchTabs(next)) return false;
+				root.TryToSetTab(next);
+			}
+			log("navigation: "+(main?"main":"sub")+" tab request "+next);
+			return true;
+		}
+
+		// A separately injected NEW tab may not be in the vanilla five text slots.
+		// Prefer its real click target; otherwise use an exact live TabNames match.
+		private function newTabHit(c:DisplayObjectContainer,p:Point,depth:int=0):Object
+		{
+			if(!c || depth>MAX_DEPTH || !c.visible || c.alpha<=0 || c==this) return null;
+			for(var i:int=c.numChildren-1;i>=0;--i) {
+				var d:DisplayObject=c.getChildAt(i);
+				if(!d || !d.visible || d.alpha<=0) continue;
+				var o:Object=d;
+				if("entryList" in o && "selectedIndex" in o) continue;
+				if(d is TextField && visibleHit(d,p)) {
+					var label:String=TextField(d).text.replace(/^\s+|\s+$/g,"").toUpperCase();
+					if(label=="NEW" || label=="$NEW") {
+						var root:Object=menuRoot(),page:Object=currentPipboyPage();
+						var index:int=-1;
+						if(page && "TabNames" in page && page.TabNames)
+							for(var j:int=0;j<page.TabNames.length;++j) if(String(page.TabNames[j]).toUpperCase().replace(/^\$/,"")=="NEW") {index=j;break;}
+						// Only consider actual click listeners on the label or a nearby
+						// containing control; don't treat arbitrary NEW item text as a tab.
+						var n:DisplayObject=d;
+						for(var k:int=0;n && n!=c.parent && k<4;++k,n=n.parent) {
+							var candidate:Object=n;
+							if("enabled" in candidate && !candidate.enabled) continue;
+							if(n.hasEventListener(MouseEvent.CLICK)) return {label:d,obj:n,event:MouseEvent.CLICK,index:index};
+							if(n.hasEventListener(MouseEvent.MOUSE_UP)) return {label:d,obj:n,event:MouseEvent.MOUSE_UP,index:index};
+						}
+						if(index>=0 && root && root.TryToSetTab is Function) return {label:d,obj:null,index:index};
+					}
+				}
+				if(d is DisplayObjectContainer) {
+					var hit:Object=newTabHit(d as DisplayObjectContainer,p,depth+1);
+					if(hit) return hit;
+				}
+			}
+			return null;
+		}
+		private function newTabAt(p:Point):Object
+		{
+			var root:Object=menuRoot();
+			if(!root || !("DataObj" in root) || !root.DataObj || int(root.DataObj.CurrentPage)!=1 || !navAllowed()) return null;
+			// Restrict scan to the header and inventory page, skipping entry lists.
+			var hdr:DisplayObjectContainer=childNamed(root,"Header_mc") as DisplayObjectContainer;
+			var hit:Object=newTabHit(hdr,p);
+			return hit?hit:newTabHit(currentPipboyPage(),p);
+		}
+		private function activateNew(hit:Object,p:Point):void
+		{
+			var root:Object=menuRoot(),page:Object=currentPipboyPage();
+			if(!navAllowed() || !hit) return;
+			if(hit.index>=0 && page && page.CanSwitchTabs is Function && page.CanSwitchTabs(hit.index)) {
+				root.TryToSetTab(hit.index);log("NEW: live tab index "+hit.index);return;
+			}
+			var obj:DisplayObject=hit.obj as DisplayObject;
+			if(obj && obj.stage) {
+				var local:Point=obj.globalToLocal(p);
+				obj.dispatchEvent(new MouseEvent(hit.event,true,true,local.x,local.y));
+				log("NEW: native control "+obj.name+" "+hit.event);
+			}
+		}
+
+		private function bookRoot():Object
+		{
+			var root:Object=menuRoot();
+			return root && "TurnPage" in root && root.TurnPage is Function &&
+				"ReferenceTextInstance" in root?root:null;
+		}
+		// Book.swf draws text over a 3D paper model. Use only visible live
+		// RefText page fields, not the hidden pagination reference field.
+		private function bookBounds(root:Object):Rectangle
+		{
+			var c:DisplayObjectContainer=root as DisplayObjectContainer;
+			if(!c) return null;
+			var r:Rectangle=null;
+			for(var i:int=0;i<c.numChildren;++i) {
+				var d:DisplayObject=c.getChildAt(i),o:Object=d;
+				if(!d || !d.visible || d.alpha<=0 || !("pageNum" in o)) continue;
+				var tf:DisplayObject=childNamed(o,"PageTextField");
+				if(!tf || !tf.visible || tf.alpha<=0) continue;
+				var bounds:Rectangle=tf.getBounds(stage);
+				if(bounds.width>4 && bounds.height>4) r=r?r.union(bounds):bounds;
+			}
+			if(r) r.inflate(Math.max(36,r.width*.15),Math.max(54,r.height*.25));
+			return r;
+		}
+		private function bookSwipe(direction:int):void
+		{
+			// The engine owns pagination and any page-turn animation.
+			// BookMenu's AS button callbacks are trace-only stubs.
+			if(bookRoot() && helper && helper.PressPrompt(direction>0?"N":"I")) log("book: page swipe "+direction);
 		}
 
 		private function drawProbe(p:Point):void
@@ -523,15 +657,6 @@ package
 		{
 			try {
 				var p:Point=toStage(a_x,a_y,a_clientW,a_clientH);
-				if(tradeAtDown) {
-					var counter:Object=tradeCounterHit(p);
-					var started:Object=tradeAtDown;tradeAtDown=null;
-					if(counter && counter.box==started.box && counter.owner==started.owner && validTrade(counter.owner)) {
-						log("trade: price counter tap -> native accept trade");
-						counter.owner.onAcceptTrade();
-					} else log("trade: counter tap rejected (moved, hidden or invalid)");
-					return 3;
-				}
 				var prompt:Object=promptAt(host as DisplayObjectContainer,p);
 				if(!prompt) return 0;
 				return invokePrompt(prompt,p);
@@ -678,6 +803,8 @@ package
 					if(a_kind=="contactDown") drawProbe(p);
 					return mapContact(a_kind,p,String(uint(a_dx)));
 				}
+				if(a_kind=="navCanStart") return navCanStart(p);
+				if(a_kind=="mainSwipe") return changeTab(int(a_dx),true);
 				if(a_kind=="previewHit") return examineHit(p);
 				if(a_kind=="inventoryPreviewPage") return inventoryPage();
 				if(a_kind=="inventoryPreviewHit") return inventoryHit(p);
@@ -701,13 +828,25 @@ package
 						quantitySliderCaptured=false;
 						headerKind=quantityGesture?0:headerHit(p,false);
 						headerStart=p.clone();
+						navStart=null;navPage=null;navAxis=0;navDX=navDY=0;navStartMs=getTimer();
+						bookStart=null;bookOutside=false;newAtDown=null;
 						if(quantityGesture) {
 							swallowClick=false;
 							if(quantityAt(quantityGesture,p)) {quantityDrag=quantityGesture;quantitySliderCaptured=true;}
 							return true;
 						}
-						if(headerKind) return true;
+						// Explicit controls win before a general navigation gesture.
+						newAtDown=newTabAt(p);
+						if(newAtDown) return true;
 						if(capturePrompt(p)) return true;
+						bookStart=bookRoot();
+						if(bookStart) {
+							var paper:Rectangle=bookBounds(bookStart);
+							bookOutside=paper!=null && !paper.contains(p.x,p.y);
+							navStart=p.clone();return true;
+						}
+						if(navCanStart(p)) {navStart=p.clone();navPage=currentPipboyPage();}
+						if(headerKind) return true;
 						headerButton=hitHeader(menuRoot(),p);
 						if(headerButton) return true;
 						tradeAtDown=tradeCounterHit(p);
@@ -720,6 +859,7 @@ package
 						clearMap();
 						clearPromptCapture();
 						headerKind=0;quantityDrag=null;quantityGesture=null;quantitySliderCaptured=false;
+						navStart=null;navPage=null;navAxis=0;navDX=navDY=0;bookStart=null;bookOutside=false;newAtDown=null;
 						velocity = 0;pendingScroll=0;flingRemaining=0;tradeAtDown=null;headerButton=null;
 						accum = 0;
 						target = null;
@@ -732,29 +872,51 @@ package
 						break;
 					case "drag":
 						if(quantityDrag) { quantityAt(quantityDrag,p,true); break; }
-						if(quantityGesture || headerKind || headerButton || tradeAtDown) break;
+						if(quantityGesture || headerButton || tradeAtDown || newAtDown) break;
 						if(promptCapture) {
 							if(promptStick.length && promptCapture.ButtonVisible && helper && "DrivePrompt" in helper) {
 								helper.DrivePrompt(promptStick,(p.x-promptOrigin.x)/promptRadius,(promptOrigin.y-p.y)/promptRadius);
 							}
 							break;
 						}
-						if(target) pendingScroll += -a_dy / scale;
+						if(navStart) {
+							// Lock one axis per gesture. Buffer the initial vertical delta
+							// until intent is clear, so a horizontal swipe cannot scroll a list.
+							navDX+=a_dx;navDY+=a_dy;
+							if(navAxis==0) {
+								var ax:Number=Math.abs(navDX),ay:Number=Math.abs(navDY);
+								if(Math.sqrt(ax*ax+ay*ay)>=12) {
+									if(ax>=1.4*ay) navAxis=1;
+									else if(ay>=1.2*ax || Math.sqrt(ax*ax+ay*ay)>=30) {
+										navAxis=2;
+										if(target && !headerKind && !bookStart) pendingScroll+=-navDY/scale;
+									}
+								}
+							} else if(navAxis==2 && target && !headerKind && !bookStart) pendingScroll+=-a_dy/scale;
+							break;
+						}
+						if(!headerKind && target) pendingScroll += -a_dy / scale;
 						break;
 					case "end":
 						if(promptCapture) {clearPromptCapture();break;}
 						if(quantityDrag) { quantityAt(quantityDrag,p,true);quantityDrag=null;break; }
 						if(quantityGesture || activeQuantity()) {pendingScroll=0;break;}
-						if(headerButton || tradeAtDown) break;
-						if(headerKind && headerStart) {
-							var dx:Number=p.x-headerStart.x,dy:Number=p.y-headerStart.y;
-							if(Math.abs(dx)>80 && Math.abs(dx)>2*Math.abs(dy)) {
-								var root:Object=menuRoot();
-								var name:String=headerKind==1?(dx<0?"gotoNextPage":"gotoPrevPage"):(dx<0?"gotoNextTab":"gotoPrevTab");
-								if(root && root[name] is Function) root[name]();
+						if(headerButton || tradeAtDown || newAtDown) break;
+						if(navStart) {
+							var elapsed:int=getTimer()-navStartMs;
+							// Mobile-style swipe: either deliberate distance or a short fast flick.
+							var dist:Number=Math.abs(navDX);
+							var horizontal:Boolean=navAxis==1 && dist>=1.5*Math.abs(navDY) &&
+								(dist>=Math.max(52,stage.stageWidth*.075) || (dist>=30 && elapsed<=350 && Math.abs(a_vx)>250));
+							if(horizontal) {
+								velocity=0;pendingScroll=0;swallowClick=true;
+								if(bookStart && bookRoot()==bookStart) bookSwipe(navDX<0?1:-1);
+								else if(navPage && currentPipboyPage()==navPage) changeTab(navDX<0?1:-1,false);
+								break;
 							}
-							break;
+							if(bookStart || headerKind || navAxis!=2) {pendingScroll=0;break;}
 						}
+						if(headerKind) break;
 						flushScroll();
 						if (Math.abs(a_vy / scale) >= MIN_FLING && target && isFinite(a_vy)) {
 							velocity = Math.max(-650,Math.min(650,-a_vy / scale));
@@ -791,11 +953,36 @@ package
 				}
 				if(quantityGesture) {quantityGesture=null;return 3;}
 				var root:Object=menuRoot();
+				if(bookStart) {
+					var book:Object=bookRoot(),outside:Boolean=bookOutside;
+					bookStart=null;bookOutside=false;
+					if(book) {
+						var bookPrompt:Object=promptAt(host as DisplayObjectContainer,p);
+						if(bookPrompt) return invokePrompt(bookPrompt,p);
+						var paper:Rectangle=bookBounds(book);
+						if(outside && paper && !paper.contains(p.x,p.y) && helper && helper.PressPrompt("B")) log("book: outside tap -> put away");
+					}
+					return 3;
+				}
+				if(newAtDown) {
+					var newHit:Object=newTabAt(p),oldNew:Object=newAtDown;newAtDown=null;
+					if(newHit && newHit.label==oldNew.label) activateNew(newHit,p);
+					return 3;
+				}
 				if(!quantity && headerHit(p,true)) return 3;
 				if(headerButton) {
 					var currentHeader:Object=hitHeader(root,p);
 					if(currentHeader && currentHeader.obj==headerButton.obj) activateHeader(currentHeader,p);
 					headerButton=null;return 3;
+				}
+				if(tradeAtDown) {
+					var counter:Object=tradeCounterHit(p);
+					var started:Object=tradeAtDown;tradeAtDown=null;
+					if(counter && counter.box==started.box && counter.owner==started.owner && validTrade(counter.owner)) {
+						log("trade: price counter tap -> native accept trade");
+						counter.owner.onAcceptTrade();
+					} else log("trade: counter tap rejected (moved, hidden or invalid)");
+					return 3;
 				}
 				var prompt:Object=promptAt(host as DisplayObjectContainer,p);
 				if(prompt) {

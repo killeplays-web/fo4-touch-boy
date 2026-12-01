@@ -2,6 +2,7 @@
 
 #include "Config.h"
 #include "Gestures.h"
+#include "MobileSwipe.h"
 #include "Pad.h"
 #include "TouchInput.h"
 
@@ -78,6 +79,9 @@ namespace Menus
 		bool g_mapCapture = false;
 		std::set<std::uint32_t> g_mapContacts;
 		bool g_mapCanceled = false;
+		MobileSwipe::Pair g_navPair;
+		std::set<std::uint32_t> g_navOwned;
+		bool g_navBad=false;
 		struct PreviewPoint { float x,y; };
 		std::map<std::uint32_t,PreviewPoint> g_previewPoints;
 		bool g_previewRotating=false;
@@ -630,6 +634,78 @@ namespace Menus
 			}
 		}
 
+        void ResetNavigation()
+        {
+            g_navPair.Reset();g_navOwned.clear();g_navBad=false;
+        }
+
+        // Map/preview ownership is decided before this path. The first finger
+        // continues as a normal gesture until a second eligible finger joins.
+        bool NavigationContact(const Top& top,const TouchInput::Event& e)
+        {
+            if(top.name!="PipboyMenu"||!ControllerStyle()||!Config::Get().enabled) return false;
+            if(e.type==TouchInput::Type::kCancel) {
+                const bool captured=!g_navOwned.empty();
+                ResetNavigation();
+                if(captured) {Bridge::Send(top.menu,"cancel",0,0,0,0,0,0,0,0);ScreenMap::EndGesture();}
+                return captured;
+            }
+            const auto size=TouchInput::GetClientSize();
+            auto point=[&](MobileSwipe::Point& p) {
+                return ScreenMap::Map(top.name,e.x,e.y,size.w,size.h,p.x,p.y,false) &&
+                    Bridge::ToStage(top.menu,TuneFor(top.name).menuW,TuneFor(top.name).menuH,p.x,p.y);
+            };
+            if(!g_navOwned.empty()) {
+                if(e.type==TouchInput::Type::kDown) {g_navOwned.insert(e.id);g_navBad=true;g_navPair.bad=true;return true;}
+                if(!g_navOwned.contains(e.id)) return true;
+                MobileSwipe::Point p{};
+                if(!point(p)) {g_navBad=true;g_navPair.bad=true;}
+                int direction=0;
+                if(e.type==TouchInput::Type::kMove) g_navPair.Move(e.id,p);
+                if(e.type==TouchInput::Type::kUp) {
+                    direction=g_navPair.End(e.id,p,e.ms);
+                    g_navOwned.erase(e.id);
+                    if(g_navOwned.empty()) {
+                        if(direction&&!g_navBad) {
+                            Bridge::Send(top.menu,"mainSwipe",0,0,float(direction),0,0,0,0,0);
+                            if(Config::Get().logInput) REX::INFO("navigation: two-finger main page swipe {}",direction);
+                        }
+                        ResetNavigation();ScreenMap::EndGesture();
+                    }
+                }
+                return true;
+            }
+            if(e.type==TouchInput::Type::kDown&&e.primary) {
+                ResetNavigation();
+                MobileSwipe::Point p{};
+                if(point(p)&&Bridge::Send(top.menu,"navCanStart",p.x,p.y,0,0,0,0,0,0)) g_navPair.Begin(e.id,p,e.ms);
+                return false;
+            }
+            if(!g_navPair.candidate) return false;
+            if(e.type==TouchInput::Type::kDown&&!e.primary) {
+                MobileSwipe::Point p{};
+                if(!g_gestures.Dragging() && point(p) && Bridge::Send(top.menu,"navCanStart",p.x,p.y,0,0,0,0,0,0) &&
+                    g_navPair.Join(e.id,p,e.ms)) {
+                    g_navOwned.insert(g_navPair.id[0]);g_navOwned.insert(e.id);
+                    Bridge::Send(top.menu,"cancel",0,0,0,0,0,0,0,0);
+                    g_gestures=Gestures::Recognizer(Config::Get().gestures);
+                    Pad::ClearPrompt();g_screenGestureValid=false;
+                    if(Config::Get().logInput) REX::INFO("navigation: two-finger captured");
+                    return true;
+                }
+                g_navPair.Reset();
+                return false;
+            }
+            if(e.id==g_navPair.id[0]) {
+                if(e.type==TouchInput::Type::kUp) g_navPair.Reset();
+                else if(e.type==TouchInput::Type::kMove) {
+                    MobileSwipe::Point p{};
+                    if(point(p)) g_navPair.Move(e.id,p);else g_navPair.Reset();
+                }
+            }
+            return false;
+        }
+
 		// Once per frame on the game thread, before the UI processes input.
 		void ProcessTouch()
 		{
@@ -660,6 +736,7 @@ namespace Menus
 				}
 				g_gestureMenu = top.menu ? top.name : std::string{};
 				ScreenMap::EndGesture();
+				ResetNavigation();
 				g_mapCapture=false;g_mapContacts.clear();g_mapCanceled=false;g_screenGestureValid=false;
 				ResetInventory(true);
 				Pad::ClearPrompt();
@@ -676,7 +753,8 @@ namespace Menus
 					continue;  // real mouse / trackpad: the game handles it as always
 				}
 				if(top.name=="LoadingMenu") continue;
-				if(top.name=="PipboyMenu" && ControllerStyle() && e.primary && e.type==TouchInput::Type::kDown && !g_mapCapture) ScreenMap::BeginGesture();
+				if(top.name=="PipboyMenu" && ControllerStyle() && e.primary && e.type==TouchInput::Type::kDown && !g_mapCapture && g_navOwned.empty()) ScreenMap::BeginGesture();
+				if(!g_navOwned.empty() && NavigationContact(top,e)) continue;
 				if (top.menu && top.name == "LockpickingMenu" && Config::Get().lockpickTouch && Config::Get().enabled) {
 					if(e.type==TouchInput::Type::kCancel) {g_lockFingers.clear();g_turning=false;continue;}
 					LockpickFinger(top.menu, e);  // every finger, each on its own
@@ -719,8 +797,9 @@ namespace Menus
 						continue;
 					}
 				}
+				if(NavigationContact(top,e)) continue;
 				if (e.type == TouchInput::Type::kCancel) {
-					ScreenMap::EndGesture();
+					ResetNavigation();ScreenMap::EndGesture();
 					Pad::ClearPrompt();
 					g_lockFingers.clear();g_turning=false;
 					g_gestures = Gestures::Recognizer(Config::Get().gestures);
@@ -770,7 +849,7 @@ namespace Menus
 				const auto current=TopTouchMenu();
 				if(current.menu!=top.menu) {
 					g_gestures=Gestures::Recognizer(Config::Get().gestures);
-					ScreenMap::EndGesture();
+					ScreenMap::EndGesture();ResetNavigation();
 					g_mapCapture=false;g_mapContacts.clear();g_mapCanceled=false;g_screenGestureValid=false;Pad::ClearPrompt();
 					return;
 				}
