@@ -37,7 +37,12 @@ package
 
 		private var host:Object;
 		private var helper:Object;
-		private var friction:Number = 4.0;
+		private var friction:Number = 16.0;
+		private var pendingScroll:Number=0;
+		private var flingUntil:int=0;
+		private var flingRemaining:Number=0;
+		private var tradeAtDown:Boolean=false;
+		private var headerButton:Object;
 		private var verbose:Boolean = true;
 
 		private var target:Object = null;     // what this gesture scrolls
@@ -94,7 +99,7 @@ package
 			try {
 				helper = host["f4se"]["plugins"]["FO4TouchBoy"];
 				var s:Object = helper.GetSettings();
-				friction = Number(s.flingFriction) || friction;
+				friction = Math.max(12,Math.min(40,Number(s.flingFriction) || friction));
 				verbose = Boolean(s.logInput);
 				showTouchProbe=Boolean(s.showTouchProbe);
 			} catch (e:Error) {
@@ -298,9 +303,9 @@ package
 		// Barter/storage have two list columns with a native item preview
 		// between them. Use their actual stage bounds, not fixed 1280x800
 		// coordinates. The slider and any quantity text take precedence.
-		private function previewRegion(q:Object):Rectangle
+		private function previewRegion(q:Object,owner:Object=null):Rectangle
 		{
-			var owner:Object=quantityOwner(q);
+			if(q) owner=quantityOwner(q);
 			if(!owner || !("PlayerInventory_mc" in owner) || !("ContainerList_mc" in owner)) return null;
 			var left:DisplayObject=childNamed(owner.PlayerInventory_mc,"PlayerList_mc");
 			var right:DisplayObject=owner.ContainerList_mc as DisplayObject;
@@ -311,9 +316,81 @@ package
 			var top:Number=Math.max(0,Math.min(l.top,r.top));
 			var bottom:Number=Math.min(stage.stageHeight,Math.max(l.bottom,r.bottom));
 			if(parts) bottom=Math.min(bottom,DisplayObject(parts.track).getBounds(stage).top-22);
-			else bottom=Math.min(bottom,DisplayObject(q).getBounds(stage).top-8);
+			else if(q) bottom=Math.min(bottom,DisplayObject(q).getBounds(stage).top-8);
+			else {
+				var card:DisplayObject=childNamed(owner,"ItemCard_mc");
+				if(card && card.visible && card.alpha>0) {
+					var cb:Rectangle=card.getBounds(stage);
+					if(cb.right>l.right && cb.left<r.left && cb.top>top) bottom=Math.min(bottom,cb.top-4);
+				}
+			}
 			var gap:Rectangle=new Rectangle(l.right+4,top,r.left-l.right-8,bottom-top);
 			return gap.width>=40 && gap.height>=40?gap:null;
+		}
+
+		// Native barter X/Accept Trade callback, not the per-item A/Accept callback.
+		private function tradePreviewHit(p:Point):Boolean
+		{
+			var root:Object=menuRoot();
+			if(!root || !("onAcceptTrade" in root) || !(root.onAcceptTrade is Function) ||
+				!("isValidTrade" in root) || !root.isValidTrade) return false;
+			var r:Rectangle=previewRegion(null,root);
+			return r && r.contains(p.x,p.y);
+		}
+
+		// Bethesda ContainerMenu/BarterMenu header arrows use a dedicated
+		// HeaderArrow::mouse_up event. Transparent hitboxes use MouseEvent.MOUSE_UP.
+		// Dispatch to the identified object, not the stage's stale mouse position.
+		private function hitHeader(root:Object,p:Point):Object
+		{
+			if(!root || !("PlayerInventory_mc" in root) || !("ContainerInventory_mc" in root)) return null;
+			for each(var side:Object in [root.PlayerInventory_mc,root.ContainerInventory_mc]) {
+				if(!side) continue;
+				var hdr:DisplayObject=childNamed(side,side==root.PlayerInventory_mc?"PlayerListHeader":"ContainerListHeader");
+				for each(var name:String in ["LeftArrow","RightArrow","LeftHitBox_tf","RightHitBox_tf"]) {
+					var obj:DisplayObject=childNamed(name.indexOf("HitBox")>=0?side:hdr,name);
+					if(!obj || !obj.stage || !obj.visible) continue;
+					var shown:Boolean=true;
+					for(var n:DisplayObject=obj.parent;n;n=n.parent) if(!n.visible || n.alpha<=0) shown=false;
+					if(!shown || (!obj.alpha && name.indexOf("HitBox")<0)) continue;
+					var bounds:Rectangle=obj.getBounds(stage);bounds.inflate(5,8);
+					if(bounds.contains(p.x,p.y)) return {obj:obj,event:name.indexOf("HitBox")>=0?MouseEvent.MOUSE_UP:"HeaderArrow::mouse_up"};
+				}
+			}
+			return customTab(root as DisplayObjectContainer,p,0);
+		}
+
+		// Custom category strips: only visible, explicitly named tab/category/
+		// filter controls with their own listener. Never synthesize both events.
+		private function customTab(c:DisplayObjectContainer,p:Point,depth:int):Object
+		{
+			if(!c || depth>MAX_DEPTH) return null;
+			for(var i:int=c.numChildren-1;i>=0;--i) {
+				var d:DisplayObject=c.getChildAt(i);
+				if(!d || !d.visible || d.alpha<=0 || d==this || d==parent) continue;
+				var o:Object=d;
+				if("entryList" in o && "selectedIndex" in o) continue;
+				if(d is DisplayObjectContainer) {
+					var nested:Object=customTab(d as DisplayObjectContainer,p,depth+1);
+					if(nested) return nested;
+				}
+				var tag:String=(d.name+" "+getQualifiedClassName(d)).toLowerCase();
+				if(!(/tab|category|filter/.test(tag)) || !visibleHit(d,p)) continue;
+				if("enabled" in o && !o.enabled) continue;
+				if(d.hasEventListener(MouseEvent.CLICK)) return {obj:d,event:MouseEvent.CLICK};
+				if(d.hasEventListener(MouseEvent.MOUSE_UP)) return {obj:d,event:MouseEvent.MOUSE_UP};
+			}
+			return null;
+		}
+
+		private function activateHeader(hit:Object,p:Point):void
+		{
+			var obj:DisplayObject=hit.obj as DisplayObject;
+			if(!obj || !obj.stage) return;
+			var local:Point=obj.globalToLocal(p);
+			if(hit.event=="HeaderArrow::mouse_up") obj.dispatchEvent(new Event(hit.event,true,true));
+			else obj.dispatchEvent(new MouseEvent(hit.event,true,true,local.x,local.y));
+			log("category: "+obj.name+" "+hit.event);
 		}
 
 		private function quantityTap(q:Object,p:Point):void
@@ -573,7 +650,7 @@ package
 					case "begin":
 						var wasFlinging:Boolean = velocity != 0;
 						clearPromptCapture();
-						velocity = 0;
+						velocity = 0;pendingScroll=0;flingRemaining=0;tradeAtDown=false;headerButton=null;
 						target=null;targetObj=null;targetKind=0;
 						swallowClick = wasFlinging;  // a touch that stops momentum is not a click
 						quantityGesture=activeQuantity();
@@ -589,6 +666,10 @@ package
 						}
 						if(headerKind) return true;
 						if(capturePrompt(p)) return true;
+						headerButton=hitHeader(menuRoot(),p);
+						if(headerButton) return true;
+						tradeAtDown=tradePreviewHit(p);
+						if(tradeAtDown) return true;
 						pick(p);
 						log("begin at stage (" + int(p.x) + ", " + int(p.y) + "), mouse (" + int(stage.mouseX) + ", "
 							+ int(stage.mouseY) + "), " + candidates + " scrollable(s), target " + describe());
@@ -597,7 +678,7 @@ package
 						clearMap();
 						clearPromptCapture();
 						headerKind=0;quantityDrag=null;quantityGesture=null;quantitySliderCaptured=false;
-						velocity = 0;
+						velocity = 0;pendingScroll=0;flingRemaining=0;tradeAtDown=false;headerButton=null;
 						accum = 0;
 						target = null;
 						targetObj = null;
@@ -609,19 +690,20 @@ package
 						break;
 					case "drag":
 						if(quantityDrag) { quantityAt(quantityDrag,p,true); break; }
-						if(quantityGesture || activeQuantity() || headerKind) break;
+						if(quantityGesture || headerKind || headerButton || tradeAtDown) break;
 						if(promptCapture) {
 							if(promptStick.length && promptCapture.ButtonVisible && helper && "DrivePrompt" in helper) {
 								helper.DrivePrompt(promptStick,(p.x-promptOrigin.x)/promptRadius,(promptOrigin.y-p.y)/promptRadius);
 							}
 							break;
 						}
-						scrollBy(-a_dy / scale);
+						if(target) pendingScroll += -a_dy / scale;
 						break;
 					case "end":
 						if(promptCapture) {clearPromptCapture();break;}
 						if(quantityDrag) { quantityAt(quantityDrag,p,true);quantityDrag=null;break; }
-						if(quantityGesture || activeQuantity()) break;
+						if(quantityGesture || activeQuantity()) {pendingScroll=0;break;}
+						if(headerButton || tradeAtDown) break;
 						if(headerKind && headerStart) {
 							var dx:Number=p.x-headerStart.x,dy:Number=p.y-headerStart.y;
 							if(Math.abs(dx)>80 && Math.abs(dx)>2*Math.abs(dy)) {
@@ -631,9 +713,10 @@ package
 							}
 							break;
 						}
-						if (Math.abs(a_vy / scale) >= MIN_FLING && target) {
-							velocity = -a_vy / scale;
-							lastFrame = getTimer();
+						flushScroll();
+						if (Math.abs(a_vy / scale) >= MIN_FLING && target && isFinite(a_vy)) {
+							velocity = Math.max(-650,Math.min(650,-a_vy / scale));
+							lastFrame = getTimer();flingUntil=lastFrame+180;flingRemaining=Math.min(48,rowPx*2);
 						}
 						break;
 					default:
@@ -667,6 +750,11 @@ package
 				if(quantityGesture) {quantityGesture=null;return 3;}
 				var root:Object=menuRoot();
 				if(!quantity && headerHit(p,true)) return 3;
+				if(headerButton) {
+					var currentHeader:Object=hitHeader(root,p);
+					if(currentHeader && currentHeader.obj==headerButton.obj) activateHeader(currentHeader,p);
+					headerButton=null;return 3;
+				}
 				var prompt:Object=promptAt(host as DisplayObjectContainer,p);
 				if(prompt) {
 					return invokePrompt(prompt,p);
@@ -681,6 +769,13 @@ package
 					hit = entryAt(DisplayObjectContainer(root), p, 0);
 				}
 				if (!hit) {
+					if(tradeAtDown && tradePreviewHit(p)) {
+						tradeAtDown=false;
+						log("trade: preview tap -> native accept trade");
+						root.onAcceptTrade();
+						return 3;
+					}
+					tradeAtDown=false;
 					log("tap at stage (" + int(p.x) + ", " + int(p.y) + "): no list entry");
 					return 0;
 				}
@@ -955,17 +1050,30 @@ package
 			return false;
 		}
 
+		private function flushScroll():void
+		{
+			if(!pendingScroll) return;
+			var delta:Number=pendingScroll;pendingScroll=0;
+			if(!targetObj || !targetObj.stage || activeQuantity()) {velocity=0;return;}
+			for(var n:DisplayObject=targetObj;n;n=n.parent) if(!n.visible || n.alpha<=0) {velocity=0;return;}
+			scrollBy(delta);
+		}
+
 		private function onFrame(a_event:Event):void
 		{
 			if(probe && getTimer()>probeUntil) probe.visible=false;
+			flushScroll();
 			if (velocity == 0) {
 				return;
 			}
 			if(activeQuantity() || !targetObj || !targetObj.stage || !targetObj.visible) {velocity=0;return;}
 			var now:int = getTimer();
-			var dt:Number = Math.min(0.1, (now - lastFrame) / 1000);
+			if(now>=flingUntil || flingRemaining<=0) {velocity=0;return;}
+			var dt:Number = Math.min(0.05,Math.max(0,(now - lastFrame) / 1000));
 			lastFrame = now;
-			if (!scrollBy(velocity * dt)) {
+			var delta:Number=Math.min(flingRemaining,Math.abs(velocity*dt));
+			flingRemaining-=delta;
+			if (!scrollBy(velocity<0?-delta:delta)) {
 				velocity = 0;  // hit the end of the list
 				return;
 			}

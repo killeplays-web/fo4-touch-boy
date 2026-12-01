@@ -85,7 +85,20 @@ static void FlingVelocity()
 	}
 	auto up = r.OnUp(0, 200, 100);
 	const auto* e = Find(up, Kind::End);
-	CHECK(e && std::abs(e->vy - 2000.0f) < 1.0f);
+	CHECK(e && std::abs(e->vy - 1600.0f) < 1.0f);
+}
+
+static void BatchedReleaseHasNoFling()
+{
+	Recognizer r;
+	r.OnDown(0,0,100);
+	r.OnMove(0,20,200);
+	r.OnMove(0,100,201);
+	r.OnMove(0,150,201);
+	auto up=r.OnUp(0,200,202);
+	const auto* e=Find(up,Kind::End);
+	CHECK(e && e->vx==0 && e->vy==0);
+	CHECK(!Has(up,Kind::Tap));
 }
 
 static void StoppedFingerHasNoFling()
@@ -220,6 +233,7 @@ int main()
 	SlowPressIsNotTap();
 	DragFollowsFinger();
 	FlingVelocity();
+	BatchedReleaseHasNoFling();
 	StoppedFingerHasNoFling();
 	LongPress();
 	DragCancelsLongPress();

@@ -40,7 +40,7 @@ namespace Config
 		float                 touchJumpPx{ 48.0f };   // cursor jump that marks a new finger
 		std::uint32_t         touchHoldMs{ 250 };     // keep blocking this long after a finger lifts
 		Gestures::Settings    gestures{};
-		float                 flingFriction{ 4.0f };  // momentum decay per second
+		float                 flingFriction{ 16.0f };  // momentum decay per second
 		bool                  pipboyCursor{ true };   // map the finger onto the 3D Pip-Boy screen
 		struct ScreenTune
 		{
@@ -68,6 +68,9 @@ namespace Config
 		bool                  runtimeDatabasePatterns{ false }; // opt-in pattern scan
 		bool                  nativePicking{ true };
 		bool                  legacyMapping{ false };
+		bool                  pipboyProjectionOnMiss{ true };
+		bool                  pipboyFlatMapping{ false };
+		bool                  loadingTapRotation{ true };
 		bool                  logInput{ true };       // verbose input diagnostics (first builds)
 		std::set<std::string> menus;                  // menus that take touch
 	};

@@ -623,6 +623,7 @@ namespace Menus
 		// Once per frame on the game thread, before the UI processes input.
 		void ProcessTouch()
 		{
+			ScreenMap::BeginFrame();
 			g_events.clear();
 			TouchInput::Drain(g_events);
 			const auto top = TopTouchMenu();
@@ -748,6 +749,9 @@ namespace Menus
 				case TouchInput::Type::kCancel:
 					break;
 				}
+				// Delayed batches may still update the final drag position, but never fling.
+				if(e.type==TouchInput::Type::kUp && TouchInput::NowMs()-e.ms>100)
+					for(auto& a:actions) if(a.kind==Gestures::Kind::End) a.vx=a.vy=0;
 				Dispatch(top, actions);
 				const auto current=TopTouchMenu();
 				if(current.menu!=top.menu) {
@@ -763,6 +767,7 @@ namespace Menus
 
 		void TickGestures()
 		{
+			ScreenMap::BeginFrame();
 			const auto top = TopTouchMenu();
 			if (top.menu && top.name == g_gestureMenu) {
 				Dispatch(top, g_gestures.OnTick(TouchInput::NowMs()));

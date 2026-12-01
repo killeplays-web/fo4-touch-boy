@@ -62,11 +62,12 @@ namespace Pad
 		Axes g_loadingAxes{},g_lastAxes{},g_promptAxes{};
 		std::uint32_t g_promptTime=0;
 		std::uint32_t g_axesTime=0;
+		std::uint32_t g_axesDuration=65;
 		Axes CurrentAxes()
 		{
 			std::scoped_lock l{g_lock};
 			const auto now=TouchInput::NowMs();
-			if(Menus::LoadingPreviewActive()) return now-g_axesTime<=65?g_loadingAxes:Axes{};
+			if(Menus::LoadingPreviewActive()) return now-g_axesTime<=g_axesDuration?g_loadingAxes:Axes{};
 			if(TouchInput::FingerActive(0) && now-g_promptTime<=65) return g_promptAxes;
 			return {};
 		}
@@ -209,7 +210,15 @@ namespace Pad
 		auto trigger=[](float v){return static_cast<BYTE>(std::lround(std::clamp(v,0.0f,1.0f)*255));};
 		std::scoped_lock l{g_lock};
 		g_loadingAxes={stick(lx),stick(ly),stick(rx),stick(ry),trigger(lt),trigger(rt)};
-		g_axesTime=TouchInput::NowMs();
+		g_axesTime=TouchInput::NowMs();g_axesDuration=65;
+	}
+	void PulseLoadingRotation(float x,float y)
+	{
+		if(!std::isfinite(x)||!std::isfinite(y)) return;
+		auto stick=[](float v){return static_cast<SHORT>(std::lround(std::clamp(v,-1.0f,1.0f)*32767));};
+		std::scoped_lock l{g_lock};
+		g_loadingAxes={0,0,stick(x),stick(y),0,0};
+		g_axesTime=TouchInput::NowMs();g_axesDuration=140;
 	}
 	void ClearLoading()
 	{

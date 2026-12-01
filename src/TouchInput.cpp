@@ -129,19 +129,35 @@ namespace TouchInput
 		constexpr std::uint32_t kPointerWindowMs = 500; // pointer messages this recent own the stream
 
 		// Separate loading-screen contact stream; does not depend on UI input frames.
-		struct LoadPoint { float x,y; };
+		struct LoadPoint { float x,y,startX,startY;std::uint32_t startMs;bool moved; };
+		bool g_loadingMulti=false;
 		std::map<std::uint32_t,LoadPoint> g_loadingPoints;
 		bool LoadingContact(Type type,float x,float y,bool primary,std::uint32_t id)
 		{
-			if(!Menus::LoadingPreviewActive()) { g_loadingPoints.clear();return false; }
-			if(type==Type::kCancel) {g_loadingPoints.clear();Pad::ClearLoading();return true;}
+			if(!Menus::LoadingPreviewActive()) { g_loadingPoints.clear();g_loadingMulti=false;return false; }
+			if(type==Type::kCancel) {g_loadingPoints.clear();g_loadingMulti=false;Pad::ClearLoading();return true;}
 			if(type==Type::kDown) {
-				if(primary) g_loadingPoints.clear();
-				g_loadingPoints[id]={x,y};Pad::ClearLoading();return true;
+				if(primary) {g_loadingPoints.clear();g_loadingMulti=false;}
+				if(!g_loadingPoints.empty()) g_loadingMulti=true;
+				g_loadingPoints[id]={x,y,x,y,NowMs(),false};Pad::ClearLoading();return true;
 			}
 			auto it=g_loadingPoints.find(id);
 			if(it==g_loadingPoints.end()) return true;
-			if(type==Type::kUp) {g_loadingPoints.erase(it);Pad::ClearLoading();return true;}
+			if(type==Type::kUp) {
+				const auto point=it->second;
+				const bool tap=primary && !g_loadingMulti && !point.moved && NowMs()-point.startMs<=350 &&
+					std::hypot(x-point.startX,y-point.startY)<Config::Get().gestures.slopPx;
+				g_loadingPoints.erase(it);Pad::ClearLoading();
+				if(tap && Config::Get().loadingTapRotation) {
+					const auto size=GetClientSize();
+					if(size.w>0 && size.h>0) {
+						const auto ax=std::clamp((x/size.w-0.5f)*2.0f,-1.0f,1.0f);
+						const auto ay=std::clamp((0.5f-y/size.h)*2.0f,-1.0f,1.0f);
+						if(std::hypot(ax,ay)>0.15f) Pad::PulseLoadingRotation(ax,ay);
+					}
+				}
+				return true;
+			}
 			const auto old=it->second;
 			if(g_loadingPoints.size()==1) {
 				Pad::DriveLoading(0,0,(x-old.x)/18.0f,0,0,0);
@@ -153,7 +169,8 @@ namespace TouchInput
 				const float zoom=(after-before)/18.0f;
 				Pad::DriveLoading((x-old.x)/32.0f,(old.y-y)/32.0f,0,0,std::max(0.0f,-zoom),std::max(0.0f,zoom));
 			} else Pad::ClearLoading();
-			it->second={x,y};
+			it->second.x=x;it->second.y=y;
+			if(std::hypot(x-old.startX,y-old.startY)>=Config::Get().gestures.slopPx) it->second.moved=true;
 			return true;
 		}
 
@@ -167,7 +184,10 @@ namespace TouchInput
 				g_queue.clear();
 				g_queue.push_back({Type::kCancel,0,0,NowMs(),true,true,0});
 			}
-			g_queue.push_back({ a_type, a_x, a_y, NowMs(), a_touch, a_primary, a_id });
+			const auto now=NowMs();
+			const auto messageTime=static_cast<std::uint32_t>(::GetMessageTime());
+			const auto eventTime=now-messageTime<=1000?messageTime:now;
+			g_queue.push_back({ a_type, a_x, a_y, eventTime, a_touch, a_primary, a_id });
 		}
 
 		// multi-touch: the first finger down is the primary one (cursor, clicks, gestures); others are extra

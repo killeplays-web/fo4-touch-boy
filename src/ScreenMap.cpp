@@ -11,6 +11,7 @@
 #include <RE/B/BSGraphics.h>
 
 #include <cmath>
+#include <array>
 #include <cstring>
 #include <cstdint>
 #define WIN32_LEAN_AND_MEAN
@@ -32,6 +33,9 @@ namespace ScreenMap
 	{
 		enum class Result { unavailable, miss, hit };
 		bool g_verifiedRuntime = false;
+		struct CachedPick { bool valid{},hit{}; bool pipboy{};float fx{},fy{},cw{},ch{},x{},y{}; };
+		thread_local std::array<CachedPick,8> g_pickCache{};
+		thread_local std::size_t g_pickIndex=0;
 
 		using TargetFn = void (*)(RE::NiAVObject*);
 		using PickFn = bool (*)(RE::NiCamera*, bool, float, float);
@@ -224,15 +228,33 @@ namespace ScreenMap
 		return false;
 	}
 
+void BeginFrame() {for(auto& c:g_pickCache)c.valid=false;g_pickIndex=0;}
+
 	bool Map(const std::string& menu,float fx,float fy,float cw,float ch,float& x,float& y,bool log)
 	{
 		if(!Is3DMenu(menu)||!std::isfinite(fx)||!std::isfinite(fy)||!std::isfinite(cw)||!std::isfinite(ch)||cw<=0||ch<=0||
 			fx<0||fy<0||fx>=cw||fy>=ch) return false;
-		auto result=Config::Get().nativePicking?NativeMap(menu,fx,fy,cw,ch,x,y,log):Result::unavailable;
-		if(result==Result::hit) return true;
-		// A native miss means the finger did not hit the screen. Never
-		// reinterpret it as a rectangle hit; fallback is explicit opt-in.
-		if(result==Result::miss || !Config::Get().legacyMapping) return false;
-		return LegacyScreenMap::Map(menu,fx,fy,cw,ch,x,y,log);
+		const auto& cfg=Config::Get();
+		const bool pip=menu=="PipboyMenu";
+		for(const auto& c:g_pickCache) if(c.valid && c.pipboy==pip && c.fx==fx && c.fy==fy && c.cw==cw && c.ch==ch) {
+			x=c.x;y=c.y;return c.hit;
+		}
+		x=y=0;
+		bool ok=false;
+		if(pip && cfg.pipboyFlatMapping) {
+			x=fx/cw*cfg.pipboy.menuW;y=fy/ch*cfg.pipboy.menuH;
+			ok=std::isfinite(x)&&std::isfinite(y);
+			if(log) REX::INFO("pipboy flat viewport: ({},{}) -> ({},{})",fx,fy,x,y);
+		} else {
+			auto result=cfg.nativePicking?NativeMap(menu,fx,fy,cw,ch,x,y,log):Result::unavailable;
+			ok=result==Result::hit;
+			if(!ok && ((result==Result::miss && pip && cfg.pipboyProjectionOnMiss) ||
+				(result==Result::unavailable && cfg.legacyMapping && cfg.runtimeDatabaseMode!=2))) {
+				ok=LegacyScreenMap::Map(menu,fx,fy,cw,ch,x,y,log);
+				if(log) REX::INFO("screen projection fallback {}: {} at ({},{}) -> ({},{})",menu,ok,fx,fy,x,y);
+			}
+		}
+		g_pickCache[g_pickIndex++%g_pickCache.size()]={true,ok,pip,fx,fy,cw,ch,x,y};
+		return ok;
 	}
 }

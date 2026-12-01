@@ -108,7 +108,7 @@ namespace Config
 		s.gestures.slopPx = Float(L"Touch", L"fDragSlopPx", s.gestures.slopPx);
 		s.gestures.tapMaxMs = static_cast<std::uint32_t>(Int(L"Touch", L"iTapMaxMs", static_cast<int>(s.gestures.tapMaxMs)));
 		s.gestures.longPressMs = static_cast<std::uint32_t>(Int(L"Touch", L"iLongPressMs", static_cast<int>(s.gestures.longPressMs)));
-		s.flingFriction = Float(L"Touch", L"fFlingFriction", s.flingFriction);
+		s.flingFriction = std::clamp(Float(L"Touch", L"fFlingFriction", s.flingFriction),12.0f,40.0f);
 		s.swallowPointer = Int(L"Touch", L"bSwallowPointerClick", 1) != 0;
 		s.logInput = Int(L"Debug", L"bLogInput", 1) != 0;
 		s.showTouchProbe = Int(L"Debug", L"bShowTouchProbe", 0) != 0;
@@ -120,6 +120,9 @@ namespace Config
 		s.runtimeDatabasePatterns = Int(L"RuntimeDatabase", L"bResolvePatterns", 0) != 0;
 		s.nativePicking = Int(L"ScreenMapping", L"bUseNativePicking", 1) != 0;
 		s.legacyMapping = Int(L"ScreenMapping", L"bFallbackToLegacyMapping", 0) != 0;
+		s.pipboyProjectionOnMiss = Int(L"Pipboy", L"bProjectionOnMiss", 1) != 0;
+		s.pipboyFlatMapping = Int(L"Pipboy", L"bFlatViewport", 0) != 0;
+		s.loadingTapRotation = Int(L"ModelPreview", L"bLoadingTapRotation", 1) != 0;
 
 		std::stringstream list(String("General", "sMenus", kDefaultMenus));
 		for (std::string item; std::getline(list, item, ',');) {

@@ -341,7 +341,7 @@ namespace LegacyScreenMap
 			return false;
 		}
 
-		if(a_log) REX::INFO("legacy map ({}): opt-in estimated corners",a_menu);
+		if(a_log) REX::INFO("live screen projection ({}): estimated mesh corners",a_menu);
 		const auto& world = screen->world;
 		const auto& bound = screen->modelBound;
 		const float r = bound.fRadius > 0 ? bound.fRadius : 1.0f;
@@ -398,7 +398,7 @@ namespace LegacyScreenMap
 			q[i] = {p.x,p.y};
 		}
 		float pu=0, pv=0;
-		if (!ScreenProjection::Inverse(q, {a_fingerX/a_clientW,a_fingerY/a_clientH}, pu,pv)) {
+		if (!ScreenProjection::Inverse(q, {a_fingerX/a_clientW,a_fingerY/a_clientH}, pu,pv) || pu<0 || pu>1 || pv<0 || pv>1) {
 			return false;
 		}
 		const float s=2*pu-1, t=2*pv-1;

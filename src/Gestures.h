@@ -12,6 +12,7 @@
 //   LongPress - finger held still past the long-press time (fired once, while still down)
 
 #include <cmath>
+#include <algorithm>
 #include <cstdint>
 #include <deque>
 #include <optional>
@@ -94,7 +95,7 @@ namespace Gestures
 				// The slop distance itself is part of the drag, so content follows the finger exactly.
 				out.push_back({ Kind::Drag, a_x, a_y, a_x - _startX, a_y - _startY });
 			} else {
-				out.push_back({ Kind::Drag, a_x, a_y, a_x - _lastX, a_y - _lastY });
+				if(a_x!=_lastX || a_y!=_lastY) out.push_back({ Kind::Drag, a_x, a_y, a_x - _lastX, a_y - _lastY });
 			}
 			_lastX = a_x;
 			_lastY = a_y;
@@ -146,7 +147,8 @@ namespace Gestures
 
 		void Sample(float a_x, float a_y, std::uint32_t a_ms)
 		{
-			_samples.push_back({ a_x, a_y, a_ms });
+			if(!_samples.empty() && _samples.back().ms==a_ms) _samples.back()={a_x,a_y,a_ms};
+			else _samples.push_back({ a_x, a_y, a_ms });
 			while (_samples.size() > 2 && a_ms - _samples.front().ms > _s.velocityWindowMs) {
 				_samples.pop_front();
 			}
@@ -165,11 +167,16 @@ namespace Gestures
 				return;
 			}
 			const auto dt = static_cast<float>(last.ms - first.ms) / 1000.0f;
-			if (dt <= 0.0f) {
+			// Wine can deliver a batch of events with nearly identical times.
+			// Never turn a sub-24ms burst or a stale sample into momentum.
+			if (dt < 0.024f || dt > 0.12f) {
 				return;
 			}
 			a_vx = (last.x - first.x) / dt;
 			a_vy = (last.y - first.y) / dt;
+			const float speed=std::hypot(a_vx,a_vy);
+			if(!std::isfinite(speed)) {a_vx=a_vy=0;return;}
+			if(speed>1600.0f) {a_vx*=1600.0f/speed;a_vy*=1600.0f/speed;}
 		}
 
 		void CheckLong(std::uint32_t a_ms, std::vector<Action>& a_out)
