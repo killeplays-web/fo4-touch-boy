@@ -71,6 +71,13 @@ package
 		private var mapPoints:Object={};
 		private var mapCount:int=0;
 		private var mapPeak:int=0;
+		private var mapPinchBefore:Point;
+		private var mapPinchAfter:Point;
+		private var mapPinchDelta:Number=0;
+		private var mapZoomSoundPlayed:Boolean=false;
+		private var mapSoundGuardFailed:Boolean=false;
+		private var mapLastZoomSound:int=-10000;
+		private var mapLastNativeZoom:int=-10000;
 		private var mapMoved:Boolean=false;
 		private var mapStart:int=0;
 		private var mapMarker:Point;
@@ -170,47 +177,83 @@ package
 			log("PipboyTabs compatibility: native "+(main?"page":"tab")+" event "+index);
 			return true;
 		}
+		// Expand live label bounds in stage units, never in client pixels.
+		// Actual text hits beat padded hits, and adjacent rows share their gap.
+		private function headerLabelBounds(o:TextField):Rectangle
+		{
+			if(!o || !o.stage || !o.text || !o.text.replace(/^\s+|\s+$/g,"").length) return null;
+			for(var n:DisplayObject=o;n;n=n.parent) if(!n.visible || n.alpha<=0) return null;
+			var r:Rectangle=o.getBounds(stage);
+			return r.width>0 && r.height>0?r:null;
+		}
+
 		private function headerHit(p:Point,activate:Boolean):int
 		{
 			var root:Object=menuRoot();
 			if(!root || !("Header_mc" in root) || !("TryToSetPage" in root) || !("TryToSetTab" in root)) return 0;
 			var hdr:Object=root.Header_mc;
 			if(!hdr) return 0;
+			var main:Array=[],sub:Array=[];
 			var names:Array=["STAT_tf","INV_tf","DATA_tf","MAP_tf","RADIO_tf"];
-			var o:TextField;
-			var i:int;
-			if("PageHeader_mc" in hdr && hdr.PageHeader_mc) {
+			var o:TextField,r:Rectangle,i:int;
+			if("PageHeader_mc" in hdr && hdr.PageHeader_mc is DisplayObjectContainer) {
 				for(i=0;i<names.length;++i) {
-					o=hdr.PageHeader_mc is DisplayObjectContainer ? DisplayObjectContainer(hdr.PageHeader_mc).getChildByName(names[i]) as TextField : null;
-					if(o && o.text.length && visibleHit(o,p)) {
-						if(activate) {
-							if(!pipboyTabsCompatibility) root.TryToSetPage(i);
-							else if(!dispatchHeaderTab(hdr,i,true) && o.hasEventListener(MouseEvent.CLICK)) o.dispatchEvent(new MouseEvent(MouseEvent.CLICK,true,true));
-						}
-						return 1;
-					}
+					o=DisplayObjectContainer(hdr.PageHeader_mc).getChildByName(names[i]) as TextField;
+					r=headerLabelBounds(o);
+					if(r) main.push({kind:1,index:i,field:o,bounds:r});
 				}
-				if(!activate && visibleHit(hdr.PageHeader_mc as DisplayObject,p)) return 1;
 			}
-			if("TabHeader_mc" in hdr && hdr.TabHeader_mc && "AlphaHolder" in hdr.TabHeader_mc && hdr.TabHeader_mc.AlphaHolder) {
+			if("TabHeader_mc" in hdr && hdr.TabHeader_mc && "AlphaHolder" in hdr.TabHeader_mc && hdr.TabHeader_mc.AlphaHolder is DisplayObjectContainer) {
 				names=["LeftTwo","LeftOne","Selected","RightOne","RightTwo"];
 				for(i=0;i<names.length;++i) {
-					var holder:Object=hdr.TabHeader_mc.AlphaHolder is DisplayObjectContainer?DisplayObjectContainer(hdr.TabHeader_mc.AlphaHolder).getChildByName(names[i]):null;
-					o=holder && "textField_tf" in holder ? holder.textField_tf as TextField : null;
-					if(o && o.text.length && visibleHit(o,p)) {
-						if(activate && root.DataObj) {
-							var index:int=int(root.DataObj.CurrentTab)+i-2;
-							if(pipboyTabsCompatibility) {
-								// A visible negative slot is intentional for NEW at WEAPONS.
-								if(index>=-1 && dispatchHeaderTab(hdr,index)) return 2;
-								if(o.hasEventListener(MouseEvent.CLICK)) o.dispatchEvent(new MouseEvent(MouseEvent.CLICK,true,true));
-							} else if(index>=0) root.TryToSetTab(index);
-						}
-						return 2;
+					var holder:Object=DisplayObjectContainer(hdr.TabHeader_mc.AlphaHolder).getChildByName(names[i]);
+					o=holder && "textField_tf" in holder?holder.textField_tf as TextField:null;
+					r=headerLabelBounds(o);
+					if(r) sub.push({kind:2,index:i,field:o,bounds:r});
+				}
+			}
+			var best:Object=null,bestScore:Number=Number.POSITIVE_INFINITY;
+			for each(var c:Object in main.concat(sub)) {
+				r=c.bounds;
+				if(p.x<r.left || p.x>r.right) continue;
+				var exact:Boolean=r.contains(p.x,p.y);
+				var top:Number=r.top-12,bottom:Number=r.bottom+(c.kind==1?32:16);
+				var other:Array=c.kind==1?sub:main;
+				for each(var adjacent:Object in other) {
+					var q:Rectangle=adjacent.bounds;
+					// A subtab only blocks the extra downward reach in its own horizontal lane.
+					if(p.x<q.left || p.x>q.right) continue;
+					if(c.kind==1 && q.top>=r.bottom) {
+						bottom=Math.min(bottom,r.bottom+16,(r.bottom+q.top)*0.5);
+					} else if(c.kind==2 && q.bottom<=r.top) {
+						top=Math.max(top,(q.bottom+r.top)*0.5);
 					}
 				}
-				if(!activate && visibleHit(hdr.TabHeader_mc as DisplayObject,p)) return 2;
+				if(!exact && (p.y<top || p.y>bottom)) continue;
+				var d:Number=Math.max(r.top-p.y,p.y-r.bottom,0);
+				// Closest real label wins; prefer exact hits regardless of padding.
+				var score:Number=(exact?0:1000)+d+Math.abs(p.y-(r.top+r.bottom)*0.5)*0.01+
+					Math.abs(p.x-(r.left+r.right)*0.5)*0.001;
+				if(score<bestScore) {best=c;bestScore=score;}
 			}
+			if(best) {
+				if(activate) {
+					o=best.field as TextField;
+					if(best.kind==1) {
+						if(!pipboyTabsCompatibility) root.TryToSetPage(best.index);
+						else if(!dispatchHeaderTab(hdr,best.index,true) && o.hasEventListener(MouseEvent.CLICK)) o.dispatchEvent(new MouseEvent(MouseEvent.CLICK,true,true));
+					} else if("DataObj" in root && root.DataObj) {
+						var index:int=int(root.DataObj.CurrentTab)+int(best.index)-2;
+						if(pipboyTabsCompatibility) {
+							if(!(index>=-1 && dispatchHeaderTab(hdr,index)) && o.hasEventListener(MouseEvent.CLICK)) o.dispatchEvent(new MouseEvent(MouseEvent.CLICK,true,true));
+						} else if(index>=0) root.TryToSetTab(index);
+					}
+				}
+				return int(best.kind);
+			}
+			// Keep non-click header capture for existing custom header layouts.
+			if(!activate && "TabHeader_mc" in hdr && visibleHit(hdr.TabHeader_mc as DisplayObject,p)) return 2;
+			if(!activate && "PageHeader_mc" in hdr && visibleHit(hdr.PageHeader_mc as DisplayObject,p)) return 1;
 			return 0;
 		}
 
@@ -751,6 +794,7 @@ package
 		private function clearMap():void
 		{
 			mapTarget=null;mapMask=null;mapPoints={};mapCount=mapPeak=0;mapMoved=false;mapMarker=null;mapEligible=false;mapBlocked=false;
+			resetMapPinch();
 		}
 
 		private function mapCenter():Point
@@ -768,6 +812,100 @@ package
 			return a.length==2?Point.distance(a[0],a[1]):0;
 		}
 
+		private function resetMapPinch():void
+		{
+			mapPinchBefore=null;mapPinchAfter=null;mapPinchDelta=0;
+			mapZoomSoundPlayed=false;mapSoundGuardFailed=false;
+		}
+
+		// Preserve the actual engine zoom method (bounds, marker refresh,
+		// callbacks). Temporarily gate only its zoom sound, never all UI audio.
+		private function quietMapZoom(amount:Number):Boolean
+		{
+			var now:int=getTimer();
+			var code:Object=null,original:Function=null,proxy:Function=null;
+			var installed:Boolean=false,active:Boolean=true;
+			if(!mapSoundGuardFailed) {
+				try {
+					code=mapTarget.codeObj;
+					original=code?code["PlaySound"] as Function:null;
+					if(original) {
+						proxy=function(...args):* {
+							if(active && args.length && String(args[0])=="UIPipBoyMapZoom") {
+								if(mapZoomSoundPlayed || getTimer()-mapLastZoomSound<250) return undefined;
+								mapZoomSoundPlayed=true;mapLastZoomSound=getTimer();
+							}
+							return original.apply(null,args);
+						};
+						code["PlaySound"]=proxy;
+						installed=code["PlaySound"]===proxy;
+					}
+				} catch(e:Error) {}
+				if(!installed) {
+					mapSoundGuardFailed=true;
+					log("map: zoom sound guard unavailable; using rate-limited native zoom");
+				}
+			}
+			try {
+				// Custom SWFs may expose a read-only sound function. Preserve
+				// native behavior in that case, but coalesce calls to <=5/s.
+				if(!installed && now-mapLastNativeZoom<220) return false;
+				mapLastNativeZoom=now;
+				mapTarget.ZoomMap(amount);
+				return true;
+			} finally {
+				active=false;
+				// Do not overwrite another handler if the game/mod replaced it.
+				// Even if restoration fails, the inactive proxy passes all sounds.
+				if(code && proxy && original) {
+					try {if(code["PlaySound"]===proxy) code["PlaySound"]=original;} catch(restore:Error) {mapSoundGuardFailed=true;}
+				}
+			}
+		}
+
+		private function queueMapPinch(before:Point,after:Point,dist:Number,nextDist:Number):void
+		{
+			if(!mapPinchBefore) mapPinchBefore=before.clone();
+			mapPinchAfter=after.clone();
+			if(dist>5 && nextDist>5) {
+				var amount:Number=Math.log(nextDist/dist)*0.5;
+				if(isFinite(amount)) mapPinchDelta=Math.max(-0.25,Math.min(0.25,mapPinchDelta+amount));
+			}
+		}
+
+		// One combined zoom per movie frame, not one zoom per contact message.
+		// Re-anchor the same map point under the moving pinch centre.
+		private function flushMapPinch():void
+		{
+			if(!mapPinchBefore || !mapPinchAfter) return;
+			if(mapCount!=2 || mapPeak!=2 || mapBlocked || !mapTarget || mapTarget.disableInput) {
+				resetMapPinch();return;
+			}
+			try {
+				var display:DisplayObject=mapTarget as DisplayObject;
+				if(!display || !display.stage || !display.parent || !display.visible) {resetMapPinch();return;}
+				var parentDisplay:DisplayObject=display.parent;
+				var anchor:Point=display.globalToLocal(mapPinchBefore);
+				var destination:Point=parentDisplay.globalToLocal(mapPinchAfter);
+				var amount:Number=Math.max(-0.15,Math.min(0.15,mapPinchDelta));
+				if(Math.abs(amount)>=0.001) {
+					var level:Number=Number(mapTarget.mapScale);
+					if(isFinite(level) && ((level<=0 && amount<0)||(level>=1 && amount>0))) mapPinchDelta=0;
+					else if(quietMapZoom(amount)) mapPinchDelta-=amount;
+				}
+				var moved:Point=parentDisplay.globalToLocal(display.localToGlobal(anchor));
+				var dx:Number=destination.x-moved.x,dy:Number=destination.y-moved.y;
+				if(Math.abs(dx)>0.01 || Math.abs(dy)>0.01) mapTarget.MoveMap(dx,dy);
+				// Keep a pending amount only when throttled or capped. Panning
+				// is applied now, so the next zoom anchors at the latest centre.
+				if(Math.abs(mapPinchDelta)>=0.001) mapPinchBefore=mapPinchAfter.clone();
+				else {mapPinchBefore=null;mapPinchAfter=null;}
+			} catch(e:Error) {
+				log("map: pinch update failed "+e);
+				resetMapPinch();mapBlocked=true;
+			}
+		}
+
 		private function mapContact(kind:String,p:Point,id:String):Boolean
 		{
 			if(kind=="contactDown") {
@@ -780,6 +918,7 @@ package
 				if(mapPoints[id]) return true;
 				if(!mapMask || !mapMask.getBounds(stage).contains(p.x,p.y)) {mapEligible=false;mapBlocked=true;}
 				mapPoints[id]={p:p,start:p.clone()};++mapCount;
+				if(mapCount>=2) resetMapPinch();
 				mapPeak=Math.max(mapPeak,mapCount);
 				if(mapCount==3) {
 					mapMarker=mapCenter();
@@ -801,16 +940,14 @@ package
 				if(display && display.parent) {
 					var parentDisplay:DisplayObject=display.parent;
 					var oldParent:Point=parentDisplay.globalToLocal(before), newParent:Point=parentDisplay.globalToLocal(after);
-					if(mapCount==2 && dist>5) {
-						var anchor:Point=display.globalToLocal(before);
-						var nextDist:Number=mapDistance();
-						if(nextDist>5) mapTarget.ZoomMap(Math.max(-0.15,Math.min(0.15,Math.log(nextDist/dist)*0.5)));
-						var moved:Point=parentDisplay.globalToLocal(display.localToGlobal(anchor));
-						mapTarget.MoveMap(newParent.x-moved.x,newParent.y-moved.y);
+					if(mapCount==2) {
+						queueMapPinch(before,after,dist,mapDistance());
 					} else if(mapCount==1) mapTarget.MoveMap(newParent.x-oldParent.x,newParent.y-oldParent.y);
 				}
 			}
 			if(kind=="contactUp") {
+				if(mapCount==2 && mapPeak==2) flushMapPinch();
+				resetMapPinch();
 				delete mapPoints[id];--mapCount;
 				if(!mapCount) {
 					if(mapPeak==1 && !mapMoved && !mapBlocked && getTimer()-mapStart<=350 && helper && helper.MoveMouse(p.x,p.y)) {
@@ -1323,6 +1460,7 @@ package
 		private function onFrame(a_event:Event):void
 		{
 			if(probe && getTimer()>probeUntil) probe.visible=false;
+			flushMapPinch();
 			flushScroll();
 			if (velocity == 0) {
 				return;
