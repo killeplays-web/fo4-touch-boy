@@ -86,6 +86,8 @@ namespace Menus
 		// controller style
 // No persistent ControlMap flags: only filter the actual mouse events.
 		bool g_screenGestureValid = false;
+		bool g_swipeCaptured=false;
+		float g_swipeX=0,g_swipeY=0;
 		bool g_mapCapture = false;
 		std::set<std::uint32_t> g_mapContacts;
 		bool g_mapCanceled = false;
@@ -104,6 +106,7 @@ namespace Menus
 				Bridge::Send(menu,"previewRotateStop",0,0,0,0,0,0,0,0);
 				menu->SetMouseRotation(false);
 			}
+			Pad::ClearPrompt();
 			g_previewRotating=false;
 		}
 		void ClearExamine(RE::ExamineMenu* menu)
@@ -159,12 +162,12 @@ namespace Menus
 			if(g_previewPoints.size()==1 && g_previewPeak==1) {
 				if(!g_previewRotating) {
 					if(std::hypot(e.x-g_previewOrigin.x,e.y-g_previewOrigin.y)<6.0f) return true;
-					PreviewCursor(menu,g_previewOrigin.x,g_previewOrigin.y);
+					// Use relative right-stick rotation, not absolute cursor warps.
 					g_previewRotating=Bridge::Send(top.menu,"previewRotateStart",0,0,0,0,0,0,0,0);
 					if(!g_previewRotating) {menu->SetMouseRotation(true);g_previewRotating=true;}
 					if(Config::Get().logInput) REX::INFO("examine: native rotate start");
 				}
-				PreviewCursor(menu,e.x,e.y);
+				Pad::DrivePrompt(true,std::clamp((e.x-old.x)/22.0f,-1.0f,1.0f),std::clamp((old.y-e.y)/22.0f,-1.0f,1.0f));
 			} else if(g_previewPoints.size()==2 && g_previewPeak==2) {
 				auto other=g_previewPoints.begin();if(other==it) ++other;
 				const float before=std::hypot(old.x-other->second.x,old.y-other->second.y);
@@ -619,7 +622,7 @@ namespace Menus
 				const auto* kind = kNames[static_cast<int>(a.kind)];
 				bool ok = false;
 				float mx, my, px, py;
-				if (a.kind == Gestures::Kind::Begin) { g_screenGestureValid = true; }
+				if (a.kind == Gestures::Kind::Begin) { g_screenGestureValid = true;g_swipeCaptured=false; }
 				const bool on3D = ScreenMap::Is3DMenu(a_top.name);
 				// A tap is handled once, by ControllerTap, not by a second
 				// redundant native hit test plus the no-op bridge "tap" event.
@@ -636,8 +639,19 @@ namespace Menus
 					// 3D screen: the bridge gets stage coordinates (size 0x0: nothing left to convert)
 					const float moved = std::hypot(a.dx, a.dy);
 					const float ratio = moved > 0.5f ? std::hypot(mx - px, my - py) / moved : 1.0f;
+					if(a.kind==Gestures::Kind::Begin && a_top.name=="PipboyMenu" && ControllerStyle()) {
+						g_swipeCaptured=Bridge::Send(a_top.menu,"navCanStart",mx,my,0,0,0,0,0,0);g_swipeX=mx;g_swipeY=my;
+					}
+					if(g_swipeCaptured && a.kind!=Gestures::Kind::Begin) {g_swipeX=mx;g_swipeY=my;}
 					ok = Bridge::Send(a_top.menu, kind, mx, my, mx - px, my - py, a.vx * ratio, a.vy * ratio, 0, 0);
 				} else if (on3D) {
+					if(g_screenGestureValid && g_swipeCaptured && (a.kind==Gestures::Kind::DragStart || a.kind==Gestures::Kind::Drag || a.kind==Gestures::Kind::End)) {
+						const float dx=a.dx*2,dy=a.dy*2;
+						g_swipeX+=dx;g_swipeY+=dy;
+						Bridge::Send(a_top.menu,kind,g_swipeX,g_swipeY,dx,dy,a.vx*2,a.vy*2,0,0);
+						if(a.kind==Gestures::Kind::End) g_screenGestureValid=false;
+						continue;
+					}
 					if (g_screenGestureValid) {
 						Bridge::Send(a_top.menu, "cancel", 0, 0, 0, 0, 0, 0, 0, 0);
 						if(Config::Get().logInput) REX::INFO("gesture canceled in {} at ({},{}): screen or viewport rejected {}",a_top.name,a.x,a.y,kind);
@@ -687,8 +701,7 @@ namespace Menus
             if(!g_navOwned.empty()) {
                 if(e.type==TouchInput::Type::kDown) {g_navOwned.insert(e.id);g_navBad=true;g_navPair.bad=true;return true;}
                 if(!g_navOwned.contains(e.id)) return true;
-                MobileSwipe::Point p{};
-                if(!point(p)) {g_navBad=true;g_navPair.bad=true;}
+                MobileSwipe::Point p{e.x,e.y};
                 int direction=0;
                 if(e.type==TouchInput::Type::kMove) g_navPair.Move(e.id,p);
                 if(e.type==TouchInput::Type::kUp) {
@@ -707,14 +720,14 @@ namespace Menus
             if(e.type==TouchInput::Type::kDown&&e.primary) {
                 ResetNavigation();
                 MobileSwipe::Point p{};
-                if(point(p)&&Bridge::Send(top.menu,"navCanStart",p.x,p.y,0,0,0,0,0,0)) g_navPair.Begin(e.id,p,e.ms);
+                if(point(p)&&Bridge::Send(top.menu,"navCanStart",p.x,p.y,0,0,0,0,0,0)) g_navPair.Begin(e.id,{e.x,e.y},e.ms);
                 return false;
             }
             if(!g_navPair.candidate) return false;
             if(e.type==TouchInput::Type::kDown&&!e.primary) {
                 MobileSwipe::Point p{};
                 if(!g_gestures.Dragging() && point(p) && Bridge::Send(top.menu,"navCanStart",p.x,p.y,0,0,0,0,0,0) &&
-                    g_navPair.Join(e.id,p,e.ms)) {
+                    g_navPair.Join(e.id,{e.x,e.y},e.ms)) {
                     g_navOwned.insert(g_navPair.id[0]);g_navOwned.insert(e.id);
                     Bridge::Send(top.menu,"cancel",0,0,0,0,0,0,0,0);
                     g_gestures.Reset();
@@ -729,7 +742,7 @@ namespace Menus
                 if(e.type==TouchInput::Type::kUp) g_navPair.Reset();
                 else if(e.type==TouchInput::Type::kMove) {
                     MobileSwipe::Point p{};
-                    if(point(p)) g_navPair.Move(e.id,p);else g_navPair.Reset();
+                    g_navPair.Move(e.id,{e.x,e.y});
                 }
             }
             return false;
@@ -1050,7 +1063,7 @@ namespace Menus
 						REX::INFO("loading: drag only, native mouse filter={}",g_loadingAccept!=nullptr);
 					}
 				}
-				if(name!="HUDMenu" && name!="CursorMenu" && name!="ButtonBarMenu" && name!="ActorWidgets" && name!="MWB_AmmoCheck") {
+				if(name!="HUDMenu" && name!="CursorMenu" && name!="ButtonBarMenu" && name!="ActorWidgets" && name!="MWB_AmmoCheck" && name!="VignetteMenu" && name!="CellOffsetGenerator" && name!="FaderMenu16x10") {
 					++g_transition;Pad::SetGameplayAllowed(false);Pad::ClearPulses();
 				}
 				if (!Config::IsTouchMenu(name)) {
@@ -1107,7 +1120,7 @@ namespace Menus
 			if (Config::IsTouchMenu(name)) {
 				return { menu, std::move(name), ui->menuStack[i] };
 			}
-			if(name=="HUDMenu" || name=="CursorMenu" || name=="ButtonBarMenu" || name=="ActorWidgets" || name=="MWB_AmmoCheck") continue;
+			if(name=="HUDMenu" || name=="CursorMenu" || name=="ButtonBarMenu" || name=="ActorWidgets" || name=="MWB_AmmoCheck" || name=="VignetteMenu" || name=="CellOffsetGenerator" || name=="FaderMenu16x10") continue;
 			g_modalBlocked=true;
 			return {}; // Unknown interactive layer: never fall through.
 		}
