@@ -60,6 +60,7 @@ package
 		private var confirmationCaptured:Boolean=false;
 		private var confirmationChoice:Object;
 		private var previewInspectAtDown:Object;
+		private var confirmationInvalidated:Boolean=false;
 
 		private var target:Object = null;     // what this gesture scrolls
 		private var targetKind:int = 0;       // 1 list, 2 text, 3 wheel
@@ -175,7 +176,7 @@ package
 			navStart=null;navPage=null;navAxis=0;navDX=navDY=0;navCommitted=false;
 			bookStart=null;bookOutside=false;newAtDown=null;barterSwipe=null;inventoryFocusChanged=false;
 			mapDialogAtDown=null;mapDialogOutside=false;resetNavRepeat();
-			confirmationAtDown=null;confirmationChoice=null;confirmationCaptured=false;previewInspectAtDown=null;
+			confirmationAtDown=null;confirmationChoice=null;confirmationCaptured=false;confirmationInvalidated=false;previewInspectAtDown=null;
 			if(!keepFling || velocity==0) releaseScroll();
 			releasePending=false;
 			swallowClick=false;
@@ -1408,7 +1409,7 @@ package
 		private function menuTap(root:Object,p:Point):int
 		{
 			var g:Object=menuGesture;menuGesture=null;
-			if(!g || !g.ended || g.dragged || g.root!==root) return 3;
+			if(!g || !g.ended || g.dragged || g.root!==root) {log("main/favorites: missing or invalid tap session");return 3;}
 			if(g.favorites) {
 				var f:Object=favoriteHit(root,p);
 				if(f && g.hit && f.clip===g.hit.clip && f.index==g.hit.index) {
@@ -1995,8 +1996,9 @@ package
 				}
 				if(a_kind=="end") {releasePending=true;releasedAt=getTimer();}
 				if(controllerStyle && a_kind!="begin" && confirmationCaptured &&
-					(!sameConfirmation(confirmationAtDown,confirmationState()) ||
+					(confirmationInvalidated || !sameConfirmation(confirmationAtDown,confirmationState()) ||
 					(confirmationAtDown && (confirmationAtDown.kind=="blocked" || confirmationAtDown.kind=="native")))) {
+					if(!sameConfirmation(confirmationAtDown,confirmationState())) confirmationInvalidated=true;
 					releaseScroll();if(a_kind=="dragStart" || a_kind=="drag" || a_kind=="longPress") swallowClick=true;return true;
 				}
 				if(controllerStyle) {
@@ -2047,7 +2049,7 @@ package
 							return true;
 						}
 						previewInspectAtDown=previewInspect(p);
-						if(previewInspectAtDown) return true;
+						if(previewInspectAtDown) {log("preview: tap candidate captured");return true;}
 						// Explicit controls win before a general navigation gesture.
 						newAtDown=(pipboyTabsCompatibility && headerKind!=0)?null:newTabAt(p);
 						if(newAtDown) return true;
@@ -2080,7 +2082,7 @@ package
 					case "drag":
 						if(mapDialogAtDown) break;
 						if(quantityDrag) { quantityAt(quantityDrag,p,true); break; }
-						if(quantityGesture || headerButton || tradeAtDown || newAtDown) break;
+						if(quantityGesture || headerButton || tradeAtDown || newAtDown || previewInspectAtDown) break;
 						if(promptCapture) {
 							if(promptStick.length && promptCapture.ButtonVisible && helper && "DrivePrompt" in helper) {
 								helper.DrivePrompt(promptStick,(p.x-promptOrigin.x)/promptRadius,(promptOrigin.y-p.y)/promptRadius);
@@ -2164,8 +2166,8 @@ package
 				// Modal, header and button prompts outrank item lists.
 				if(controllerStyle) {
 					var currentConfirmation:Object=confirmationState();
-					if(!confirmationCaptured || !sameConfirmation(confirmationAtDown,currentConfirmation)) return 3;
-					if(currentConfirmation && currentConfirmation.kind=="blocked") return 3;
+					if(!confirmationCaptured || confirmationInvalidated || !sameConfirmation(confirmationAtDown,currentConfirmation)) {log("tap: modal context invalidated");return 3;}
+					if(currentConfirmation && currentConfirmation.kind=="blocked") {log("tap: blocked by "+(currentConfirmation.panel?currentConfirmation.panel.name:"modal state"));return 3;}
 					if(currentConfirmation && currentConfirmation.kind=="native") {
 						var choiceNow:Object=confirmationEntry(currentConfirmation,p);
 						if(!swallowClick && choiceNow && confirmationChoice && choiceNow.list===confirmationChoice.list &&
