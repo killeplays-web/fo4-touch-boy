@@ -2,12 +2,13 @@
 
 #include "Config.h"
 #include "GameplayBinding.h"
+#include <RE/Fallout.h>
+#include <F4SE/F4SE.h>
 #include <RE/C/ControlMap.h>
 #include <RE/P/PC_GAMEPAD_TYPE.h>
 #include <F4SE/InputMap.h>
 #include "TouchInput.h"
 
-#include <F4SE/F4SE.h>
 
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
