@@ -19,9 +19,9 @@ namespace MobileSwipe
     inline int Direction(Point a,Point b,float threshold) {
         if(!Valid(a)||!Valid(b)||a.x*b.x<=0) return 0;
         const float ax=std::abs(a.x),bx=std::abs(b.x);
-        if(ax<threshold||bx<threshold||ax<1.5f*std::abs(a.y)||bx<1.5f*std::abs(b.y)) return 0;
-        if(std::abs(a.x-b.x)>std::max(24.f,.40f*std::max(ax,bx))||
-            std::abs(a.y-b.y)>std::max(24.f,.35f*std::max(ax,bx))) return 0;
+        if(ax<threshold||bx<threshold||ax<1.25f*std::abs(a.y)||bx<1.25f*std::abs(b.y)) return 0;
+        if(std::abs(a.x-b.x)>std::max(24.f,.60f*std::max(ax,bx))||
+            std::abs(a.y-b.y)>std::max(24.f,.55f*std::max(ax,bx))) return 0;
         return a.x<0?1:-1;
     }
     struct Pair {
@@ -33,14 +33,14 @@ namespace MobileSwipe
             Reset();id[0]=i;start[0]=last[0]=p;started=ms;candidate=Valid(p);
         }
         bool Join(std::uint32_t i,Point p,std::uint32_t ms) {
-            if(!candidate||active||id[0]==i||!Valid(p)||ms-started>220||
-                Length(Delta(last[0],start[0]))>18||Length(Delta(p,last[0]))<24) return false;
+            if(!candidate||active||id[0]==i||!Valid(p)||ms-started>300||
+                Length(Delta(last[0],start[0]))>28||Length(Delta(p,last[0]))<24) return false;
             active=true;joined=ms;start[0]=last[0];id[1]=i;start[1]=last[1]=p;return true;
         }
         void Move(std::uint32_t i,Point p) {
             if(!Valid(p)) {bad=true;candidate=false;return;}
             for(int k=0;k<(active?2:1);++k) if(id[k]==i&&!up[k]) last[k]=p;
-            if(!active&&Length(Delta(last[0],start[0]))>18) candidate=false;
+            if(!active&&Length(Delta(last[0],start[0]))>28) candidate=false;
         }
         int End(std::uint32_t i,Point p,std::uint32_t ms) {
             if(!active) {Reset();return 0;}
@@ -50,8 +50,8 @@ namespace MobileSwipe
                 up[k]=true;
             }
             if(!up[0]||!up[1]) return 0;
-            int result=!bad&&ms-joined<=1000&&ms-firstUp<=250?
-                Direction(Delta(last[0],start[0]),Delta(last[1],start[1]),55.f):0;
+            int result=!bad&&ms-joined<=1000&&ms-firstUp<=350?
+                Direction(Delta(last[0],start[0]),Delta(last[1],start[1]),36.f):0;
             Reset();return result;
         }
     };
