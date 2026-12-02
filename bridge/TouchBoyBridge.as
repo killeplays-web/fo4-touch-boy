@@ -1204,13 +1204,21 @@ package
 				if(!inventoryHit(p)) return null;
 				// Positive preview rectangle, not the entire blank inventory page.
 				var d:DisplayObject=childNamed(page,"ItemCard_mc");
-				if(!d || !visibleHit(d,p)) return null;
+				var list:DisplayObject=childNamed(page,"List_mc");
+				if(!list || !shown(list)) return null;
+				var lb:Rectangle=list.getBounds(stage);
+				// Native model is not a child of ItemCard_mc. Use the right-hand
+				// preview area, excluding list, header and footer.
+				if(!(d && visibleHit(d,p)) && !(p.x>lb.right && p.x<stage.stageWidth*.94 &&
+					p.y>Math.max(lb.top,stage.stageHeight*.16) && p.y<Math.min(lb.bottom,stage.stageHeight*.78))) return null;
 			} else {
 				var region:Rectangle=previewRegion(null,root);
 				if(!region || !region.contains(p.x,p.y)) return null;
 			}
 			var hint:Object=inspectHint(host as DisplayObjectContainer);
-			return hint?{hint:hint,owner:page?page:root}:null;
+			var owner:Object=page?page:root;
+			if(!hint && !(owner && owner.ProcessUserEvent is Function)) return null;
+			return {hint:hint,owner:owner};
 		}
 		private function inventoryPage():Boolean
 		{
@@ -1314,19 +1322,21 @@ package
 			}
 			return sig;
 		}
-		private function mainPanel(root:Object):DisplayObjectContainer
+		private function mainPanel(root:Object,p:Point=null):DisplayObjectContainer
 		{
 			// The engine focuses the active list. Do not send row actions to
 			// background panels underneath settings, a confirmation or MCM.
 			var f:DisplayObject=stage.focus;
 			var fallback:DisplayObjectContainer=null;
-			var count:int=0;
+			var count:int=0,hitCount:int=0;
+			var hitPanel:DisplayObjectContainer=null;
 			for each(var name:String in ["SaveLoadHolder_mc","CharacterSelectList_mc","SettingsPanel_mc",
 				"OptionsPanel_mc","ControlsPanel_mc","HelpPanel_mc","DLCPanel_mc","InstalledContentPanel_mc","MainPanel_mc"]) {
 				var c:DisplayObjectContainer=childNamed(root,name) as DisplayObjectContainer;
-				if(shown(c)) {if(f && (c==f || c.contains(f))) return c;fallback=c;++count;}
+				if(shown(c)) {if(f && (c==f || c.contains(f)) && (!p || menuListHit(c,p))) return c;
+					if(p && menuListHit(c,p)) {hitPanel=c;++hitCount;} fallback=c;++count;}
 			}
-			return count==1?fallback:null;
+			return hitCount==1?hitPanel:count==1?fallback:null;
 		}
 		private function menuListHit(c:DisplayObjectContainer,p:Point):Object
 		{
@@ -1374,7 +1384,7 @@ package
 			var prompt:Object=promptIdentity(p);
 			var modal:Boolean=!favorites && (shown(childNamed(root,"ConfirmPanel_mc")) ||
 				shown(childNamed(root,"RemapPrompt_mc")) || shown(childNamed(root,"BlackLoading_mc")));
-			var panel:DisplayObjectContainer=favorites || modal?null:mainPanel(root);
+			var panel:DisplayObjectContainer=favorites || modal?null:mainPanel(root,p);
 			var hit:Object=prompt?null:favorites?favoriteHit(root,p):menuListHit(panel,p);
 			var data:Object=null;
 			if(hit && !favorites && hit.list.entryList && hit.index<hit.list.entryList.length) data=hit.list.entryList[hit.index];
@@ -1410,7 +1420,7 @@ package
 				} else if(samePrompt(g.prompt,promptIdentity(p))) invokePrompt(g.prompt.hint,p);
 				return 3;
 			}
-			if(mainState(root)!=g.state) return 3;
+			if(mainState(root)!=g.state) {log("main: panel state changed");return 3;}
 			if(g.prompt) {
 				var current:Object=promptIdentity(p);
 				if(samePrompt(g.prompt,current)) {
@@ -1422,14 +1432,16 @@ package
 				}
 				return 3;
 			}
-			if(g.modal || mainPanel(root)!==g.panel) return 3;
+			if(g.modal || mainPanel(root,p)!==g.panel) {log("main: no stable active panel");return 3;}
 			var h:Object=menuListHit(g.panel,p);
 			if(!h || !g.hit || h.list!==g.hit.list || h.index!=g.hit.index || !g.data ||
 				!h.list.entryList || h.index>=h.list.entryList.length || h.list.entryList[h.index]!==g.data ||
 				h.list.disableInput || h.list.disableSelection) return 3;
+			if(h.list is flash.display.InteractiveObject) stage.focus=h.list as flash.display.InteractiveObject;
 			h.list.selectedIndex=h.index;
-			if(int(h.list.selectedIndex)==h.index && h.list.selectedEntry===g.data && h.list.onEntryPress is Function) {
-				h.list.onEntryPress(new MouseEvent(MouseEvent.CLICK));
+			if(int(h.list.selectedIndex)==h.index && h.list.entryList[h.index]===g.data) {
+				if(h.list.onEntryPress is Function) h.list.onEntryPress(new MouseEvent(MouseEvent.CLICK));
+				else h.list.dispatchEvent(new Event("BSScrollingList::itemPress",true,true));
 				log("main menu: native list "+h.list.name+" entry "+h.index);
 			}
 			return 3;
@@ -2211,7 +2223,9 @@ package
 				if(previewInspectAtDown) {
 					var previewNow:Object=previewInspect(p);
 					if(previewNow && previewNow.hint===previewInspectAtDown.hint && previewNow.owner===previewInspectAtDown.owner) {
-						previewNow.hint.onTextClick(new MouseEvent(MouseEvent.CLICK));log("preview: native inspect prompt");
+						if(previewNow.hint) previewNow.hint.onTextClick(new MouseEvent(MouseEvent.CLICK));
+						else previewNow.owner.ProcessUserEvent("Inspect",false);
+						log("preview: inspect requested");
 					}
 					return 3;
 				}
