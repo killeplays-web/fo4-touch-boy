@@ -1324,6 +1324,17 @@ package
 		}
 		// Only inspect known modal holders and active focus ancestors; no full
 		// movie-tree scan on idle frames. Unknown modal state consumes touch.
+		private function mainConfirmActive(root:Object,d:DisplayObject):Boolean
+		{
+			if(!shown(d)) return false;
+			var panel:DisplayObjectContainer=d as DisplayObjectContainer;
+			var f:DisplayObject=stage?stage.focus:null;
+			if(f && panel && (f===panel || panel.contains(f))) return true;
+			if("MessageBoxIsActive" in root && root.MessageBoxIsActive) return true;
+			if(f && listCapable(f) && !Object(f).disableInput && !Object(f).disableSelection &&
+				root is DisplayObjectContainer && DisplayObjectContainer(root).contains(f)) return false;
+			return true;
+		}
 		private function confirmationState():Object
 		{
 			var root:Object=menuRoot(),page:Object=currentPipboyPage();
@@ -1343,6 +1354,7 @@ package
 					var d:DisplayObject=childNamed(owner,name);
 					if(!shown(d)) continue;
 					if(name=="MessageHolder_mc" && d is DisplayObjectContainer && !DisplayObjectContainer(d).numChildren) continue;
+					if(name=="ConfirmPanel_mc" && mainRoot() && !mainConfirmActive(mainRoot(),d)) continue;
 					return {kind:name=="ConfirmPanel_mc" && mainRoot()?"main":"blocked",
 						owner:owner,panel:d,frame:d is MovieClip?MovieClip(d).currentFrame:0,
 						state:"confirmState" in d?String(Object(d).confirmState):""};
@@ -1373,7 +1385,7 @@ package
 				"OptionsPanel_mc","ControlsPanel_mc","HelpPanel_mc","DLCPanel_mc",
 				"InstalledContentPanel_mc","ModManager_mc","LoginHolder_mc"]) {
 				var d:DisplayObject=childNamed(root,name);
-				if(shown(d)) {
+				if(shown(d) && (name!="ConfirmPanel_mc" || mainConfirmActive(root,d))) {
 					sig+=name+":"+((name=="ConfirmPanel_mc" || name=="RemapPrompt_mc" || name=="BlackLoading_mc") && d is MovieClip?MovieClip(d).currentFrame:"")+";";
 					if(name=="ConfirmPanel_mc" && "confirmState" in d) sig+=String(Object(d).confirmState)+";";
 				}
@@ -1894,7 +1906,7 @@ package
 
 		private function clearMap():void
 		{
-			mapTarget=null;mapMask=null;mapPoints={};mapCount=mapPeak=0;mapMoved=false;mapBlocked=false;
+			mapTarget=null;mapMask=null;mapPoints={};mapCount=mapPeak=0;mapMoved=false;mapBlocked=false;mapPairIntent=mapPairDirection=0;
 			resetMapPinch();
 		}
 
@@ -2015,26 +2027,49 @@ package
 			}
 		}
 
-		private function mapContact(kind:String,p:Point,id:String):Boolean
+		private var mapPairIntent:int=0; // 0 undecided, 1 pinch, 2 parallel swipe
+		private var mapPairDirection:int=0;
+		private function mapPairSwipe():int
+		{
+			var a:Array=[];
+			for each(var f:Object in mapPoints) a.push(f.raw.subtract(f.rawStart));
+			if(a.length!=2) return 0;
+			var x:Number=(a[0].x+a[1].x)*.5,y:Number=(a[0].y+a[1].y)*.5;
+			var ax:Number=Math.abs(a[0].x),bx:Number=Math.abs(a[1].x),m:Number=Math.max(ax,bx);
+			if(a[0].x*a[1].x<=0 || ax<26 || bx<26 || Math.abs(x)<1.35*Math.abs(y) ||
+				Math.abs(a[0].x-a[1].x)>Math.max(24,.5*m) || Math.abs(a[0].y-a[1].y)>Math.max(48,.85*m)) return 0;
+			return x<0?1:-1;
+		}
+		private function mapPinchIntent():Boolean
+		{
+			var a:Array=[];
+			for each(var f:Object in mapPoints) a.push(f);
+			if(a.length!=2) return false;
+			var d0:Point=a[0].raw.subtract(a[0].rawStart),d1:Point=a[1].raw.subtract(a[1].rawStart);
+			var span:Number=Math.abs(Point.distance(a[0].raw,a[1].raw)-Point.distance(a[0].rawStart,a[1].rawStart));
+			var center:Number=Point.distance(new Point(),new Point((d0.x+d1.x)*.5,(d0.y+d1.y)*.5));
+			return span>=18 && (span>center*1.8 || d0.x*d1.x+d0.y*d1.y<0);
+		}
+		private function mapContact(kind:String,p:Point,id:String,raw:Point):Boolean
 		{
 			if(kind=="contactDown") {
 				if(!mapCount) {
 					mapTarget=currentMap(p);
 					if(!mapTarget) {mapMask=null;return false;}
 					releaseGesture();
-					mapStart=getTimer();mapMoved=false;mapPeak=0;mapBlocked=false;
+					mapStart=getTimer();mapMoved=false;mapPeak=0;mapBlocked=false;mapPairIntent=0;mapPairDirection=0;
 					if(mapTapHolder!=mapTarget || getTimer()-mapTapTime>420) resetMapTap();
 					velocity=0;target=null;targetObj=null;swallowClick=false;
 				}
 				if(mapPoints[id]) return true;
 				if(!mapMask || !mapMask.getBounds(stage).contains(p.x,p.y)) {resetMapTap();mapBlocked=true;}
-				mapPoints[id]={p:p,start:p.clone()};++mapCount;
+				mapPoints[id]={p:p,start:p.clone(),raw:raw,rawStart:raw.clone()};++mapCount;
 				if(mapCount>=2) {
 					resetMapTap();
 					var changed:Boolean=mapZoomChanged;
 					resetMapPinch();mapZoomChanged=changed;
 					// Fresh two-finger baseline; never inherit a previous separation.
-					for each(var contact:Object in mapPoints) contact.start=contact.p.clone();
+					for each(var contact:Object in mapPoints) {contact.start=contact.p.clone();contact.rawStart=contact.raw.clone();}
 				}
 				mapPeak=Math.max(mapPeak,mapCount);
 				if(mapCount>2) mapBlocked=true;
@@ -2046,27 +2081,38 @@ package
 			var dist:Number=mapDistance();
 			var f:Object=mapPoints[id];
 			if(Point.distance(f.start,p)>12) {mapMoved=true;resetMapTap();}
-			f.p=p;
+			f.p=p;f.raw=raw;
 			var after:Point=mapCenter();
+			if(mapCount==2 && mapPeak==2 && !mapBlocked && !mapPairIntent) {
+				var swipe:int=mapPairSwipe();
+				if(swipe) {mapPairIntent=2;mapPairDirection=swipe;resetMapPinch();}
+				else if(mapPinchIntent()) mapPairIntent=1;
+			}
 			if(kind=="contactMove" && !mapBlocked && mapPeak<3 && (mapMoved || mapCount==2)) {
 				var display:DisplayObject=mapTarget as DisplayObject;
 				if(display && display.parent) {
 					var parentDisplay:DisplayObject=display.parent;
 					var oldParent:Point=parentDisplay.globalToLocal(before), newParent:Point=parentDisplay.globalToLocal(after);
-					if(mapCount==2) {
+					if(mapCount==2 && mapPairIntent==1) {
 						queueMapPinch(before,after,dist,mapDistance());
 					} else if(mapCount==1 && mapPeak==1) mapTarget.MoveMap(newParent.x-oldParent.x,newParent.y-oldParent.y);
 				}
 			}
 			if(kind=="contactUp") {
 				if(mapCount==2 && mapPeak==2) {
-					if(!mapBlocked && mapMoved) queueMapPinch(before,after,dist,mapDistance());
-					flushMapPinch();
+					if(!mapBlocked && mapMoved && mapPairIntent==1) queueMapPinch(before,after,dist,mapDistance());
+					if(mapPairIntent==1) flushMapPinch();
 				}
 				// Retain the sound flag until the last finger lifts.
 				mapPinchBefore=null;mapPinchAfter=null;mapPinchDelta=0;
 				delete mapPoints[id];--mapCount;
 				if(!mapCount) {
+					if(mapPeak==2 && mapPairIntent==2 && !mapBlocked && mapPairDirection && !confirmationState()) {
+						var direction:int=mapPairDirection;
+						resetMapTap();clearMap();
+						if(changeTab(direction,true)) log("map: parallel two-finger page swipe "+direction);
+						return true;
+					}
 					if(mapPeak==2 && mapZoomChanged && !mapBlocked && mapTarget && !mapTarget.disableInput) {
 						try {
 							mapTarget.ZoomMap(0);
@@ -2095,11 +2141,13 @@ package
 				if(a_kind.indexOf("contact")==0) {
 					if(a_kind=="contactDown" && mapCount==0 && a_dy!=1) return false;
 					if(a_kind=="contactDown") drawProbe(p);
-					return mapContact(a_kind,p,String(uint(a_dx)));
+					return mapContact(a_kind,p,String(uint(a_dx)),new Point(a_vx,a_vy));
 				}
 				if(a_kind=="mapPageActive") return mapPageActive();
-				if(a_kind=="navCanStart") return navCanStart(p);
-				if(a_kind=="mainSwipe") return changeTab(int(a_dx),true);
+				if(a_kind=="navCanStart") return navCanStart(p) && !confirmationState();
+				if(a_kind=="navGlobalAllowed") return navAllowed() && !confirmationState();
+				if(a_kind=="subSwipe") return !confirmationState() && changeTab(int(a_dx),false);
+				if(a_kind=="mainSwipe") return !confirmationState() && changeTab(int(a_dx),true);
 				if(a_kind=="previewHit") return examineHit(p);
 				if(a_kind=="inventoryPreviewEnd") {nativePreviewSelection=null;return true;}
 				if(a_kind=="inventoryPreviewBegin") {
@@ -2253,7 +2301,7 @@ package
 							} else if(navAxis==2 && target && !headerKind && !bookStart) pendingScroll+=-a_dy/scale;
 							// Commit an unambiguous Pip-Boy swipe as soon as it crosses
 							// the threshold; one navigation per contact. Books stay release-driven.
-							if(!bookStart && (barterSwipe || (navPage && currentPipboyPage()==navPage)) && navAxis==1 &&
+							if(!bookStart && barterSwipe && navAxis==1 &&
 								Math.abs(navDX)>=Math.max(24,stage.stageWidth*.030) && Math.abs(navDX)>=1.35*Math.abs(navDY)) {
 								navCommitted=barterSwipe?barterStep(navDX<0?1:-1,p):changeTab(navDX<0?1:-1,false);
 								if(navCommitted) {velocity=0;pendingScroll=0;swallowClick=true;if(!barterSwipe) beginNavRepeat(p);log("navigation: committed during drag");}
@@ -2279,7 +2327,7 @@ package
 								velocity=0;pendingScroll=0;swallowClick=true;
 								if(bookStart && bookRoot()==bookStart) bookSwipe(navDX<0?1:-1);
 								else if(barterSwipe) barterStep(navDX<0?1:-1,p);
-								else if(navPage && currentPipboyPage()==navPage) changeTab(navDX<0?1:-1,false);
+								// Native raw recognizer owns Pip-Boy subtab navigation.
 								break;
 							}
 							if(bookStart || headerKind || navAxis!=2) {pendingScroll=0;break;}

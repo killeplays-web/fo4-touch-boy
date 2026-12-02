@@ -16,12 +16,17 @@ namespace MobileSwipe
         if(y>=1.2f*x||Length(d)>=2.5f*slop) return Axis::vertical;
         return Axis::undecided;
     }
-    inline int Direction(Point a,Point b,float threshold) {
+    inline constexpr float kSwipeThreshold=26.f;
+    inline int SingleDirection(Point d,float threshold=kSwipeThreshold) {
+        if(!Valid(d)||std::abs(d.x)<threshold||std::abs(d.x)<1.35f*std::abs(d.y)) return 0;
+        return d.x<0?1:-1;
+    }
+    inline int Direction(Point a,Point b,float threshold=kSwipeThreshold) {
         if(!Valid(a)||!Valid(b)||a.x*b.x<=0) return 0;
         const float ax=std::abs(a.x),bx=std::abs(b.x);
-        if(ax<threshold||bx<threshold||ax<1.25f*std::abs(a.y)||bx<1.25f*std::abs(b.y)) return 0;
+        if(ax<threshold||bx<threshold||!SingleDirection({(a.x+b.x)*.5f,(a.y+b.y)*.5f},threshold)) return 0;
         if(std::abs(a.x-b.x)>std::max(24.f,.50f*std::max(ax,bx))||
-            std::abs(a.y-b.y)>std::max(24.f,.55f*std::max(ax,bx))) return 0;
+            std::abs(a.y-b.y)>std::max(48.f,.85f*std::max(ax,bx))) return 0;
         return a.x<0?1:-1;
     }
     struct Pair {
@@ -51,7 +56,7 @@ namespace MobileSwipe
             }
             if(!up[0]||!up[1]) return 0;
             int result=!bad&&ms-joined<=1000&&ms-firstUp<=280?
-                Direction(Delta(last[0],start[0]),Delta(last[1],start[1]),36.f):0;
+                Direction(Delta(last[0],start[0]),Delta(last[1],start[1])):0;
             Reset();return result;
         }
     };

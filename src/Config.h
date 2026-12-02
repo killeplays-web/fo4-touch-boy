@@ -58,7 +58,7 @@ namespace Config
 		bool                  showTouchProbe{ false }; // visualize mapped stage coordinate
 		bool                  loadingModelTouch{ true };
 		bool                  examineModelTouch{ true };
-		bool                  directExamineRotation{ true };
+		bool                  directExamineRotation{ false };
 		float                 examineRotationGain{ 0.012f };
 		bool                  inventoryModelTouch{ false }; // experimental, explicit opt-in
 		bool                  screenDiagnostics{ false }; // detailed native mapping diagnostics

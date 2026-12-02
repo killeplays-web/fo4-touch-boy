@@ -300,6 +300,12 @@ static void MobileNavigation()
     CHECK(Lock({4,20},12)==Axis::vertical);
     CHECK(Lock({12,12},12)==Axis::undecided);
     CHECK(Lock({30,30},12)==Axis::vertical);
+    CHECK(SingleDirection({25,0})==0 && SingleDirection({26,0})==-1);
+    CHECK(Direction({26,0},{26,0})==-1);
+    CHECK(Direction({25,0},{26,0})==0);
+    CHECK(Direction({-100,-65},{-113,98})==0);
+    CHECK(Direction({-100,-30},{-113,45})==1);
+    CHECK(Direction({-80,5},{80,8})==0);
     CHECK(Direction({-80,5},{-90,8},55)==1);
     CHECK(Direction({80,5},{90,8},55)==-1);
     CHECK(Direction({80,5},{-90,8},55)==0);
