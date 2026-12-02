@@ -106,16 +106,20 @@ namespace Menus
 		PreviewPoint g_previewOrigin{};
 		bool g_verifiedPreviewRuntime=false;
 		bool g_directExamine=false;
+		bool g_examineInvalidated=false;
+		bool g_examineDragged=false;
 		RE::NiAVObject* g_examineIdentity=nullptr; // identity only; never dereferenced across dispatches
 		PreviewMotion::Batch g_examineMotion;
 		bool FlushExamineMotion(RE::ExamineMenu* menu)
 		{
 			const auto d=g_examineMotion.Take();
-			if(!g_directExamine || !menu || !menu->OnStack() || !menu->inspectMode || menu->textEntry ||
-				!menu->GetCurrent3DLoaded() || !menu->GetCurrent3D() || menu->GetCurrent3D()!=g_examineIdentity) return false;
+			if(!g_directExamine || g_examineInvalidated) return false;
+			if(!menu || !menu->OnStack() || !menu->inspectMode || menu->textEntry ||
+				g_transition.load()!=g_seenTransition || !menu->GetCurrent3DLoaded()) {g_examineInvalidated=true;return false;}
+			auto* current=menu->GetCurrent3D();
+			if(!current || current!=g_examineIdentity) {g_examineInvalidated=true;return false;}
 			if(d.x==0 && d.y==0) return true;
-			RE::NiPointer<RE::NiAVObject> node(menu->GetCurrent3D());
-			if(!node || node.get()!=g_examineIdentity) return false;
+			RE::NiPointer<RE::NiAVObject> node(current);
 			RE::NiMatrix3 delta;
 			delta.FromEulerAnglesXYZ(d.y*.006f,0.0f,d.x*.006f);
 			node->SetLocalRotate(node->GetLocalRotate()*delta);
@@ -135,7 +139,7 @@ namespace Menus
 		{
 			StopExamineRotation(menu);
 			g_previewPoints.clear();g_previewRotating=false;g_previewZoom=0;g_previewPeak=0;
-			g_directExamine=false;g_examineIdentity=nullptr;g_examineMotion.Clear();
+			g_directExamine=false;g_examineInvalidated=false;g_examineDragged=false;g_examineIdentity=nullptr;g_examineMotion.Clear();
 		}
 		bool ExamineTouch(const Top& top,const TouchInput::Event& e)
 		{
@@ -153,7 +157,7 @@ namespace Menus
 						!Bridge::Send(top.menu,"previewHit",x,y,0,0,0,0,0,0)) return false;
 				}
 				if(g_previewPoints.empty()) {
-					g_previewPeak=0;g_previewOrigin={e.x,e.y};g_examineMotion.Clear();
+					g_previewPeak=0;g_previewOrigin={e.x,e.y};g_examineMotion.Clear();g_examineInvalidated=false;g_examineDragged=false;
 					g_directExamine=g_verifiedPreviewRuntime && Config::Get().directExamineRotation && menu->inspectMode && menu->GetCurrent3DLoaded();
 					g_examineIdentity=g_directExamine?menu->GetCurrent3D():nullptr;
 					g_directExamine=g_examineIdentity!=nullptr;
@@ -168,7 +172,12 @@ namespace Menus
 			auto it=g_previewPoints.find(e.id);
 			if(it==g_previewPoints.end()) return false;
 			if(e.type==TouchInput::Type::kUp) {
-				if(g_directExamine) FlushExamineMotion(menu);
+				if(g_directExamine) {
+					if(!g_examineInvalidated && g_previewPeak==1 && (g_examineDragged ||
+						std::hypot(e.x-g_previewOrigin.x,e.y-g_previewOrigin.y)>=6.0f))
+						g_examineMotion.Add(e.x-it->second.x,it->second.y-e.y);
+					FlushExamineMotion(menu);
+				}
 				g_previewPoints.erase(it);
 				StopExamineRotation(menu);
 				g_previewZoom=0;if(g_previewPoints.empty()) {g_previewPeak=0;g_directExamine=false;g_examineIdentity=nullptr;g_examineMotion.Clear();}return true;
@@ -176,8 +185,9 @@ namespace Menus
 			const auto old=it->second;
 			if(g_previewPoints.size()==1 && g_previewPeak==1) {
 				if(g_directExamine) {
-					if(std::hypot(e.x-g_previewOrigin.x,e.y-g_previewOrigin.y)>=6.0f)
-						g_examineMotion.Add(e.x-old.x,old.y-e.y);
+					if(!g_examineInvalidated && (g_examineDragged || std::hypot(e.x-g_previewOrigin.x,e.y-g_previewOrigin.y)>=6.0f)) {
+						g_examineDragged=true;g_examineMotion.Add(e.x-old.x,old.y-e.y);
+					}
 					it->second={e.x,e.y};return true;
 				}
 				if(!g_previewRotating) {
@@ -193,7 +203,7 @@ namespace Menus
 					const float strength=std::clamp(len/7.0f,0.35f,1.0f);
 					Pad::DrivePrompt(true,dx/len*strength,dy/len*strength);
 				}
-			} else if(g_previewPoints.size()==2 && g_previewPeak==2) {
+			} else if(g_previewPoints.size()==2 && g_previewPeak==2 && !g_examineInvalidated) {
 				auto other=g_previewPoints.begin();if(other==it) ++other;
 				const float before=std::hypot(old.x-other->second.x,old.y-other->second.y);
 				const float after=std::hypot(e.x-other->second.x,e.y-other->second.y);
@@ -221,6 +231,7 @@ namespace Menus
 			bool moved=false;
 			std::size_t peak=0;
 			PreviewPoint origin{};
+			PreviewMotion::PinchBatch motion;
 		} g_inventory;
 		RE::Inventory3DManager* InventoryManager()
 		{
@@ -245,6 +256,27 @@ namespace Menus
 			if(!mgr->ShouldHandleEvent(&ev)) return false;
 			mgr->OnThumbstickEvent(&ev);return true;
 		}
+		bool FlushInventoryMotion(RE::Inventory3DManager* mgr)
+		{
+			const auto d=g_inventory.motion.Take();
+			if(!SameInventory(mgr) || g_transition.load()!=g_seenTransition || mgr->disableInputUserCount>0 || !mgr->modelPositionInScreenCoords) return false;
+			if(d.logScale!=0) {
+				const float scale=std::clamp(mgr->modelScale*std::exp(d.logScale),g_inventory.baseScale*0.5f,g_inventory.baseScale*1.8f);
+				if(!std::isfinite(scale)) return false;
+				mgr->SetModelScale(scale);
+				if(!SameInventory(mgr)) return false;
+				g_inventory.lastScale=mgr->modelScale;g_inventory.changedScale=true;
+			}
+			if(d.x!=0 || d.y!=0) {
+				auto pos=mgr->modelPosition;
+				pos.x=std::clamp(pos.x+d.x,0.1f,0.9f);pos.y=std::clamp(pos.y+d.y,0.1f,0.9f);
+				if(!std::isfinite(pos.x)||!std::isfinite(pos.y)) return false;
+				mgr->SetModelScreenPosition(pos,true);
+				if(!SameInventory(mgr)) return false;
+				g_inventory.lastPos=mgr->modelPosition;g_inventory.changedPos=true;
+			}
+			return true;
+		}
 		void ResetInventory(bool restore)
 		{
 			if(g_inventory.item) {
@@ -259,14 +291,19 @@ namespace Menus
 			}
 			g_inventory={};
 		}
+		void EndInventoryCapture(const Top& top,bool restore)
+		{
+			ResetInventory(restore);
+			Bridge::Send(top.menu,"inventoryPreviewEnd",0,0,0,0,0,0,0,0);
+		}
 		bool InventoryTouch(const Top& top,const TouchInput::Event& e)
 		{
 			auto* mgr=InventoryManager();
 			if(e.type==TouchInput::Type::kCancel) {
-				bool captured=!g_inventory.points.empty();ResetInventory(true);return captured;
+				bool captured=!g_inventory.points.empty();EndInventoryCapture(top,true);return captured;
 			}
 			if(g_inventory.item && !SameInventory(mgr)) {
-				const bool captured=!g_inventory.points.empty();ResetInventory(false);
+				const bool captured=!g_inventory.points.empty();EndInventoryCapture(top,false);
 				if(captured && e.type!=TouchInput::Type::kDown) return true;
 			}
 			if(!mgr || !mgr->itemBase || !mgr->loadedModels.size() || mgr->queueShowItem ||
@@ -274,13 +311,13 @@ namespace Menus
 				!std::isfinite(mgr->modelScale) || mgr->modelScale<=0 ||
 				!std::isfinite(mgr->modelPosition.x) || !std::isfinite(mgr->modelPosition.y) ||
 				mgr->modelPosition.x<0 || mgr->modelPosition.x>1 || mgr->modelPosition.y<0 || mgr->modelPosition.y>1) {
-				bool captured=!g_inventory.points.empty();ResetInventory(false);return captured;
+				bool captured=!g_inventory.points.empty();EndInventoryCapture(top,false);return captured;
 			}
 			const auto size=TouchInput::GetClientSize();
 			const auto& tune=Config::Get().pipboy;
 			float x=0,y=0;
 			if(!ScreenMap::Map(top.name,e.x,e.y,size.w,size.h,x,y,false)) {
-				bool captured=!g_inventory.points.empty();if(captured) ResetInventory(true);return captured;
+				bool captured=!g_inventory.points.empty();if(captured) EndInventoryCapture(top,true);return captured;
 			}
 			const float nx=x/tune.menuW,ny=y/tune.menuH;
 			if(e.type==TouchInput::Type::kDown) {
@@ -288,8 +325,8 @@ namespace Menus
 					float sx=x,sy=y;
 					const bool near=std::abs(nx-mgr->modelPosition.x)<0.17f && std::abs(ny-mgr->modelPosition.y)<0.20f;
 					if(!e.primary || !near || !Bridge::ToStage(top.menu,tune.menuW,tune.menuH,sx,sy) ||
-						!Bridge::Send(top.menu,"inventoryPreviewHit",sx,sy,0,0,0,0,0,0)) {
-						if(e.primary) ResetInventory(true);
+						!Bridge::Send(top.menu,"inventoryPreviewBegin",sx,sy,0,0,0,0,0,0)) {
+						if(e.primary) EndInventoryCapture(top,true);
 						return false;
 					}
 					if(!g_inventory.item) {
@@ -302,13 +339,14 @@ namespace Menus
 					}
 				}
 				if(g_inventory.points.empty()) {g_inventory.origin={e.x,e.y};g_inventory.moved=false;g_inventory.peak=0;}
-				if(!g_inventory.points.put(e.id,{nx,ny})) {ResetInventory(true);return true;}
+				if(!g_inventory.points.put(e.id,{nx,ny})) {EndInventoryCapture(top,true);return true;}
 				g_inventory.peak=std::max(g_inventory.peak,g_inventory.points.size());return true;
 			}
 			auto it=g_inventory.points.find(e.id);
 			if(it==g_inventory.points.end()) return false;
-			if(!Bridge::Send(top.menu,"inventoryPreviewPage",0,0,0,0,0,0,0,0)) {ResetInventory(true);return true;}
+			if(!Bridge::Send(top.menu,"inventoryPreviewPage",0,0,0,0,0,0,0,0)) {EndInventoryCapture(top,true);return true;}
 			if(e.type==TouchInput::Type::kUp) {
+				if(!FlushInventoryMotion(mgr)) {EndInventoryCapture(top,false);return true;}
 				g_inventory.points.erase(it);
 				if(g_inventory.stick) InventoryStick(mgr,0,0);
 				g_inventory.stick=false;
@@ -320,6 +358,7 @@ namespace Menus
 						if(Config::Get().logInput) REX::INFO("preview: captured model tap requested inspect");
 					}
 				}
+				if(g_inventory.points.empty()) Bridge::Send(top.menu,"inventoryPreviewEnd",0,0,0,0,0,0,0,0);
 				return true;
 			}
 			if(std::hypot(e.x-g_inventory.origin.x,e.y-g_inventory.origin.y)>12.0f) g_inventory.moved=true;
@@ -333,17 +372,8 @@ namespace Menus
 				auto other=g_inventory.points.begin();if(other==it) ++other;
 				const float before=std::hypot((old.x-other->second.x)*tune.menuW,(old.y-other->second.y)*tune.menuH);
 				const float after=std::hypot((nx-other->second.x)*tune.menuW,(ny-other->second.y)*tune.menuH);
-				if(before>8 && after>8) {
-					const float scale=std::clamp(mgr->modelScale*std::clamp(after/before,0.85f,1.15f),
-						g_inventory.baseScale*0.5f,g_inventory.baseScale*1.8f);
-					mgr->SetModelScale(scale);
-					if(!SameInventory(mgr)) {ResetInventory(false);return true;}
-					g_inventory.lastScale=mgr->modelScale;g_inventory.changedScale=true;
-				}
-				auto pos=mgr->modelPosition;
-				pos.x=std::clamp(pos.x+(nx-old.x)*0.5f,0.1f,0.9f);
-				pos.y=std::clamp(pos.y+(ny-old.y)*0.5f,0.1f,0.9f);
-				mgr->SetModelScreenPosition(pos,true);g_inventory.lastPos=mgr->modelPosition;g_inventory.changedPos=true;
+				const float logScale=before>8 && after>8?std::log(std::clamp(after/before,0.85f,1.15f)):0.0f;
+				g_inventory.motion.Add((nx-old.x)*0.5f,(ny-old.y)*0.5f,logScale);
 			}
 			it->second={nx,ny};return true;
 		}
@@ -1016,6 +1046,7 @@ namespace Menus
 			}
 			if (top.menu && top.menu->OnStack() && TopTouchMenu().menu==top.menu) {
 				if(g_directExamine && top.name=="ExamineMenu") FlushExamineMotion(static_cast<RE::ExamineMenu*>(top.menu));
+				if(top.name=="PipboyMenu" && !g_inventory.points.empty() && !FlushInventoryMotion(InventoryManager())) EndInventoryCapture(top,false);
 				Dispatch(top, g_gestures.OnTick(now));
 			}
 		}

@@ -60,6 +60,9 @@ package
 		private var confirmationCaptured:Boolean=false;
 		private var confirmationChoice:Object;
 		private var previewInspectAtDown:Object;
+		private var nativePreviewSelection:Object;
+		private var targetPage:DisplayObjectContainer;
+		private var customPipTabAtDown:Object;
 		private var confirmationInvalidated:Boolean=false;
 
 		private var target:Object = null;     // what this gesture scrolls
@@ -164,7 +167,7 @@ package
 		private function releaseScroll():void
 		{
 			velocity=pendingScroll=flingRemaining=accum=0;
-			target=null;targetObj=null;targetKind=0;
+			target=null;targetObj=null;targetKind=0;targetPage=null;
 		}
 
 		// Retain only the scroll target during the bounded fling. Tap
@@ -173,7 +176,7 @@ package
 		{
 			clearPromptCapture();
 			perkGesture=null;menuGesture=null;promptAtDown=null;quantityDrag=null;quantityGesture=null;quantitySliderCaptured=false;
-			headerButton=null;headerKind=0;headerAtDown=null;tradeAtDown=null;
+			headerButton=null;headerKind=0;headerAtDown=null;tradeAtDown=null;customPipTabAtDown=null;nativePreviewSelection=null;
 			navStart=null;navPage=null;navAxis=0;navDX=navDY=0;navCommitted=false;
 			bookStart=null;bookOutside=false;newAtDown=null;barterSwipe=null;inventoryFocusChanged=false;
 			mapDialogAtDown=null;mapDialogOutside=false;resetNavRepeat();
@@ -285,7 +288,7 @@ package
 		private function headerHit(p:Point,activate:Boolean,capture:Boolean=false):int
 		{
 			var root:Object=menuRoot();
-			if(!root || !("Header_mc" in root) || !("TryToSetPage" in root) || !("TryToSetTab" in root)) return 0;
+			if(!root || !("Header_mc" in root) || !("DataObj" in root) || !root.DataObj || !(root.TryToSetPage is Function) || !(root.TryToSetTab is Function)) return 0;
 			var hdr:Object=root.Header_mc;
 			if(!hdr) return 0;
 			var main:Array=[],sub:Array=[];
@@ -488,6 +491,13 @@ package
 				}
 			}
 			return null;
+		}
+		private function customPipTab(p:Point):Object
+		{
+			if(!navAllowed()) return null;
+			var root:Object=menuRoot(),hdr:Object=root.Header_mc;
+			var strip:DisplayObjectContainer=childNamed(hdr,"TabHeader_mc") as DisplayObjectContainer;
+			return strip?customTab(strip,p,0):null;
 		}
 		private function newTabAt(p:Point):Object
 		{
@@ -1253,13 +1263,25 @@ package
 			if(!selection || !("selectedEntry" in selection) || !selection.selectedEntry || selection.disableInput) return null;
 			return {hint:hint,owner:owner,list:selection,entry:selection.selectedEntry};
 		}
+		private function inventorySelection():Object
+		{
+			if(!inventoryPage() || confirmationState()) return null;
+			var page:Object=currentPipboyPage(),list:Object=childNamed(page,"List_mc");
+			if(!list || !shown(list as DisplayObject) || list.disableInput || list.disableSelection || !list.selectedEntry) return null;
+			return {page:page,list:list,entry:list.selectedEntry,index:list.selectedIndex};
+		}
+		private function sameInventorySelection():Boolean
+		{
+			var a:Object=nativePreviewSelection,b:Object=inventorySelection();
+			return a && b && a.page===b.page && a.list===b.list && a.entry===b.entry && a.index==b.index;
+		}
 		private function inventoryPage():Boolean
 		{
 			var page:Object=currentPipboyPage();
 			var root:Object=menuRoot();
 			if(!page || !root || !("DataObj" in root) || !root.DataObj || int(root.DataObj.CurrentPage)!=1 || activeQuantity()) return false;
 			var list:Object=childNamed(page,"List_mc");
-			if(!list || !("selectedEntry" in list) || !("entryList" in list) || !(page.ProcessUserEvent is Function)) return false;
+			if(!listCapable(list) || !("selectedEntry" in list) || !(page.ProcessUserEvent is Function)) return false;
 			if("ModalFadeRect_mc" in page && page.ModalFadeRect_mc && page.ModalFadeRect_mc.visible) return false;
 			return true;
 		}
@@ -1352,7 +1374,7 @@ package
 				"InstalledContentPanel_mc","ModManager_mc","LoginHolder_mc"]) {
 				var d:DisplayObject=childNamed(root,name);
 				if(shown(d)) {
-					sig+=name+":"+((d is MovieClip)?MovieClip(d).currentFrame:"")+";";
+					sig+=name+":"+((name=="ConfirmPanel_mc" || name=="RemapPrompt_mc" || name=="BlackLoading_mc") && d is MovieClip?MovieClip(d).currentFrame:"")+";";
 					if(name=="ConfirmPanel_mc" && "confirmState" in d) sig+=String(Object(d).confirmState)+";";
 				}
 			}
@@ -1374,22 +1396,29 @@ package
 			}
 			return hitCount==1?hitPanel:count==1?fallback:null;
 		}
+		private function listCapable(o:Object):Boolean
+		{
+			return o && "selectedIndex" in o && "entryList" in o &&
+				(("GetClipByIndex" in o && o.GetClipByIndex is Function && "numListItems" in o) || childNamed(o,"EntryHolder_mc") is DisplayObjectContainer);
+		}
+		private function listEntryHit(o:Object,p:Point):Object
+		{
+			if(!listCapable(o) || !shown(o as DisplayObject) || o.disableInput || o.disableSelection) return null;
+			var holder:DisplayObjectContainer=childNamed(o,"EntryHolder_mc") as DisplayObjectContainer;
+			var nativeClips:Boolean="GetClipByIndex" in o && o.GetClipByIndex is Function && "numListItems" in o;
+			var count:int=Math.max(0,Math.min(512,nativeClips?int(o.numListItems):holder?holder.numChildren:0));
+			for(var j:int=0;j<count;++j) {
+				var entry:DisplayObject=nativeClips?o.GetClipByIndex(j) as DisplayObject:holder.getChildAt(j);
+				if(!visibleHit(entry,p)) continue;
+				var idx:int="itemIndex" in entry?int(Object(entry).itemIndex):-1;
+				if(idx<0 && o.GetEntryFromClipIndex is Function) idx=int(o.GetEntryFromClipIndex(j));
+				if(idx>=0 && o.entryList && idx<o.entryList.length && o.entryList[idx]!=null) return {list:o,index:idx};
+			}
+			return null;
+		}
 		private function menuListHit(c:DisplayObjectContainer,p:Point):Object
 		{
-			if(!c || !shown(c)) return null;
-			// CharacterSelectList_mc is itself a list, other panels wrap lists.
-			var o:Object=c;
-			if("GetClipByIndex" in o && "entryList" in o && "selectedIndex" in o && !o.disableInput && !o.disableSelection) {
-				for(var i:int=0;i<Math.min(128,int(o.numListItems));++i) {
-					var clip:DisplayObject=o.GetClipByIndex(i) as DisplayObject;
-					if(!visibleHit(clip,p)) continue;
-					var idx:int=("itemIndex" in clip)?int(Object(clip).itemIndex):-1;
-					if(idx<0 && o.GetEntryFromClipIndex is Function) idx=int(o.GetEntryFromClipIndex(i));
-					if(idx>=0 && o.entryList && idx<o.entryList.length && o.entryList[idx]) return {list:o,index:idx};
-				}
-				return null;
-			}
-			return entryAt(c,p,0);
+			return c && shown(c)?entryAt(c,p,0):null;
 		}
 		private function promptIdentity(p:Point):Object
 		{
@@ -1436,7 +1465,7 @@ package
 			var g:Object=menuGesture;
 			if(!g || g.ended) return;
 			g.dragged=true;swallowClick=true;
-			if(!g.favorites && !g.modal && !g.prompt && targetObj && mainState(g.root)==g.state && mainPanel(g.root)===g.panel) {
+			if(!g.favorites && !g.modal && !g.prompt && targetObj && mainState(g.root)==g.state && mainPanel(g.root,g.last)===g.panel) {
 				scrollBy((g.last.y-p.y)/scale);
 			}
 			g.last.x=p.x;g.last.y=p.y;
@@ -2002,13 +2031,19 @@ package
 				if(a_kind=="navCanStart") return navCanStart(p);
 				if(a_kind=="mainSwipe") return changeTab(int(a_dx),true);
 				if(a_kind=="previewHit") return examineHit(p);
-				if(a_kind=="inventoryPreviewPage") return inventoryPage();
-				if(a_kind=="inventoryPreviewHit") return inventoryHit(p);
-				if(a_kind=="inventoryInspectTap") {
+				if(a_kind=="inventoryPreviewEnd") {nativePreviewSelection=null;return true;}
+				if(a_kind=="inventoryPreviewBegin") {
+					nativePreviewSelection=null;
 					if(!inventoryHit(p) || confirmationState()) return false;
+					nativePreviewSelection=inventorySelection();
+					return nativePreviewSelection!=null;
+				}
+				if(a_kind=="inventoryPreviewPage") return sameInventorySelection();
+				if(a_kind=="inventoryInspectTap") {
+					if(!sameInventorySelection() || !inventoryHit(p)) return false;
 					var inspectOwner:Object=currentPipboyPage();
-					var inspectButton:Object=inspectHint(host as DisplayObjectContainer);
-					return requestInspect(inspectOwner,inspectButton);
+					nativePreviewSelection=null;
+					return requestInspect(inspectOwner,inspectHint(host as DisplayObjectContainer));
 				}
 				if(a_kind=="previewRotateStart" || a_kind=="previewRotateStop") {
 					var examine:Object=examineRoot(menuRoot() as DisplayObjectContainer);
@@ -2094,6 +2129,7 @@ package
 						// Explicit controls win before a general navigation gesture.
 						newAtDown=(pipboyTabsCompatibility && headerKind!=0)?null:newTabAt(p);
 						if(newAtDown) return true;
+						if(!headerAtDown) {customPipTabAtDown=customPipTab(p);if(customPipTabAtDown) return true;}
 						if(capturePrompt(p)) return true;
 						bookStart=bookRoot();
 						if(bookStart) {
@@ -2123,7 +2159,7 @@ package
 					case "drag":
 						if(mapDialogAtDown) break;
 						if(quantityDrag) { quantityAt(quantityDrag,p,true); break; }
-						if(quantityGesture || headerButton || tradeAtDown || newAtDown || previewInspectAtDown) break;
+						if(quantityGesture || headerButton || tradeAtDown || newAtDown || customPipTabAtDown || previewInspectAtDown) break;
 						if(promptCapture) {
 							if(promptStick.length && promptCapture.ButtonVisible && helper && "DrivePrompt" in helper) {
 								helper.DrivePrompt(promptStick,(p.x-promptOrigin.x)/promptRadius,(promptOrigin.y-p.y)/promptRadius);
@@ -2287,6 +2323,11 @@ package
 					if(newHit && newHit.label==oldNew.label) activateNew(newHit,p);
 					return 3;
 				}
+				if(customPipTabAtDown) {
+					var customNow:Object=customPipTab(p);
+					if(customNow && customNow.obj===customPipTabAtDown.obj && customNow.event==customPipTabAtDown.event) activateHeader(customNow,p);
+					return 3;
+				}
 				if(!quantity && headerHit(p,true)) return 3;
 				if(controllerStyle && headerKind) return 3;
 				if(headerButton) {
@@ -2369,44 +2410,21 @@ package
 		}
 
 		// The visible list entry under a_p: { list, index }, or null. Front-most children are searched first.
-		private function entryAt(a_parent:DisplayObjectContainer, a_p:Point, a_depth:int):Object
+		private function entryAt(a_parent:DisplayObjectContainer,a_p:Point,a_depth:int):Object
 		{
-			if (!a_parent || a_depth > MAX_DEPTH) {
-				return null;
-			}
-			for (var i:int = a_parent.numChildren - 1; i >= 0; --i) {
-				var child:DisplayObject = a_parent.getChildAt(i);
-				if (!child || !child.visible || child.alpha <= 0 || child == this || child == parent) {
-					continue;
-				}
-				if (("scrollPosition" in child) && ("selectedIndex" in child)) {
-					var obj:Object=child;
-					if(("disableInput" in obj && obj.disableInput) || ("disableSelection" in obj && obj.disableSelection)) continue;
-					var holder:DisplayObjectContainer=child is DisplayObjectContainer ? DisplayObjectContainer(child).getChildByName("EntryHolder_mc") as DisplayObjectContainer : null;
-					var count:int=("GetClipByIndex" in obj && "numListItems" in obj)?Math.min(512,int(obj.numListItems)):(holder?holder.numChildren:0);
-					for (var j:int = 0; j < count; ++j) {
-						var entry:DisplayObject=("GetClipByIndex" in obj)?obj.GetClipByIndex(j) as DisplayObject:holder.getChildAt(j);
-						if (entry && visibleHit(entry,a_p)) {
-							var idx:int=-1;
-							if("itemIndex" in entry) idx=int(entry["itemIndex"]);
-							if(idx<0 && "GetEntryFromClipIndex" in obj && obj.GetEntryFromClipIndex is Function) idx=int(obj.GetEntryFromClipIndex(j));
-							if(idx<0) continue;
-							if("entryList" in obj && (!obj.entryList || idx>=obj.entryList.length)) continue;
-							return { list: child, index: idx };
-						}
-					}
-					continue;
-				}
-				if (child is DisplayObjectContainer) {
-					var found:Object = entryAt(DisplayObjectContainer(child), a_p, a_depth + 1);
-					if (found) {
-						return found;
-					}
+			if(!a_parent || a_depth>MAX_DEPTH || !shown(a_parent)) return null;
+			if(listCapable(a_parent)) return listEntryHit(a_parent,a_p);
+			for(var i:int=a_parent.numChildren-1;i>=0;--i) {
+				var child:DisplayObject=a_parent.getChildAt(i);
+				if(!child || !child.visible || child.alpha<=0 || child==this || child==parent) continue;
+				if(listCapable(child)) {
+					var hit:Object=listEntryHit(child,a_p);if(hit) return hit;
+				} else if(child is DisplayObjectContainer) {
+					var nested:Object=entryAt(child as DisplayObjectContainer,a_p,a_depth+1);if(nested) return nested;
 				}
 			}
 			return null;
 		}
-
 		// Client pixels -> stage coordinates, assuming the menu is scaled to fit and centred (showAll).
 		private function toStage(a_x:Number, a_y:Number, a_w:Number, a_h:Number):Point
 		{
@@ -2428,7 +2446,7 @@ package
 		{
 			target = null;
 			targetObj = null;
-			targetKind = 0;
+			targetKind = 0;targetPage=null;
 			accum = 0;
 			var found:Array = [];
 			// The Pip-Boy keeps every page loaded; only the current one counts (otherwise e.g. the radio list
@@ -2458,7 +2476,7 @@ package
 			if (best) {
 				target = best.obj;
 				targetObj = best.obj as DisplayObject;
-				targetKind = best.kind;
+				targetKind = best.kind;targetPage=page;
 				rowPx = best.row;
 				return;
 			}
@@ -2563,8 +2581,9 @@ package
 		// a_stagePx > 0 moves the content up (shows later entries), like dragging a page up.
 		private function scrollBy(a_stagePx:Number):Boolean
 		{
-			if (!target) {
-				return false;
+			if (!target || !shown(targetObj) || (targetPage && currentPipboyPage()!==targetPage) ||
+				(targetKind==1 && target.disableInput)) {
+				releaseScroll();return false;
 			}
 			accum += a_stagePx;
 			var steps:int = int(accum / rowPx);  // truncates toward zero

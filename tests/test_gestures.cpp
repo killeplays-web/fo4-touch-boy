@@ -386,6 +386,10 @@ static void FixedContacts()
 
 static void PreviewBatches()
 {
+    PreviewMotion::PinchBatch pinch;
+    pinch.Add(.1f,.2f,std::log(1.1f));pinch.Add(.2f,-.1f,std::log(1.2f));
+    auto pd=pinch.Take();CHECK(std::abs(pd.x-.3f)<1e-5f && std::abs(pd.y-.1f)<1e-5f && std::abs(std::exp(pd.logScale)-1.32f)<1e-5f);
+    pd=pinch.Take();CHECK(pd.x==0 && pd.y==0 && pd.logScale==0);
     PreviewMotion::Batch b;
     b.Add(4,7);b.Add(-1,3);auto d=b.Take();CHECK(d.x==3 && d.y==10);
     d=b.Take();CHECK(d.x==0 && d.y==0);

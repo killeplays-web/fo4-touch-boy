@@ -17,4 +17,16 @@ namespace PreviewMotion {
         }
         Delta Take() noexcept {auto d=pending;Clear();return d;}
     };
+    struct PinchDelta {float x{},y{},logScale{};};
+    class PinchBatch {
+        PinchDelta pending{};
+    public:
+        void Add(float x,float y,float logScale) noexcept {
+            if(!std::isfinite(x)||!std::isfinite(y)||!std::isfinite(logScale)) return;
+            pending.x=std::clamp(pending.x+x,-0.5f,0.5f);
+            pending.y=std::clamp(pending.y+y,-0.5f,0.5f);
+            pending.logScale=std::clamp(pending.logScale+logScale,-0.7f,0.7f);
+        }
+        PinchDelta Take() noexcept {auto d=pending;pending={};return d;}
+    };
 }
