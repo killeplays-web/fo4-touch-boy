@@ -1242,7 +1242,7 @@ namespace Menus
 	void ProcessGameplayInput()
 	{
 		const auto& cfg=Config::Get();
-		if(!cfg.enabled || !ControllerStyle() || (!cfg.gameplayTap && !cfg.gameplayHold) || LoadingPreviewActive()) return;
+		if(!cfg.enabled || !ControllerStyle() || (!cfg.gameplayTap && !cfg.gameplayHold) || g_loadingPreview.load()) return;
 		ProcessTouch(true);
 	}
 
