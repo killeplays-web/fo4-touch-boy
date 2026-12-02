@@ -20,7 +20,7 @@ namespace MobileSwipe
         if(!Valid(a)||!Valid(b)||a.x*b.x<=0) return 0;
         const float ax=std::abs(a.x),bx=std::abs(b.x);
         if(ax<threshold||bx<threshold||ax<1.25f*std::abs(a.y)||bx<1.25f*std::abs(b.y)) return 0;
-        if(std::abs(a.x-b.x)>std::max(24.f,.60f*std::max(ax,bx))||
+        if(std::abs(a.x-b.x)>std::max(24.f,.50f*std::max(ax,bx))||
             std::abs(a.y-b.y)>std::max(24.f,.55f*std::max(ax,bx))) return 0;
         return a.x<0?1:-1;
     }
@@ -33,7 +33,7 @@ namespace MobileSwipe
             Reset();id[0]=i;start[0]=last[0]=p;started=ms;candidate=Valid(p);
         }
         bool Join(std::uint32_t i,Point p,std::uint32_t ms) {
-            if(!candidate||active||id[0]==i||!Valid(p)||ms-started>300||
+            if(!candidate||active||id[0]==i||!Valid(p)||ms-started>280||
                 Length(Delta(last[0],start[0]))>28||Length(Delta(p,last[0]))<24) return false;
             active=true;joined=ms;start[0]=last[0];id[1]=i;start[1]=last[1]=p;return true;
         }
@@ -50,7 +50,7 @@ namespace MobileSwipe
                 up[k]=true;
             }
             if(!up[0]||!up[1]) return 0;
-            int result=!bad&&ms-joined<=1000&&ms-firstUp<=350?
+            int result=!bad&&ms-joined<=1000&&ms-firstUp<=280?
                 Direction(Delta(last[0],start[0]),Delta(last[1],start[1]),36.f):0;
             Reset();return result;
         }
