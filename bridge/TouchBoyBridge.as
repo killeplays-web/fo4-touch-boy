@@ -1197,6 +1197,29 @@ package
 			}
 			return null;
 		}
+		// Native event contract: Pipboy inventory handles R3 on release;
+		// container exposes onInspect and checks its own visible hint.
+		private function requestInspect(owner:Object,hint:Object):Boolean
+		{
+			if(!owner || confirmationState()) return false;
+			if(hint && hint.ButtonVisible && !hint.ButtonDisabled && hint.onTextClick is Function) {
+				hint.onTextClick(new MouseEvent(MouseEvent.CLICK));return true;
+			}
+			if(owner===currentPipboyPage() && inventoryPage()) {
+				var list:Object=childNamed(owner,"List_mc");
+				if(!list || !list.selectedEntry || list.disableInput || list.disableSelection ||
+					!(owner.ProcessUserEvent is Function)) return false;
+				return Boolean(owner.ProcessUserEvent("R3",false));
+			}
+			if(owner.onInspect is Function && "ContainerList_mc" in owner) {
+				var focus:Object=stage.focus;
+				if(!focus || !("selectedEntry" in focus) || !focus.selectedEntry || focus.disableInput) return false;
+				var display:DisplayObject=owner as DisplayObject;
+				if(!(display is DisplayObjectContainer) || !DisplayObjectContainer(display).contains(stage.focus)) return false;
+				owner.onInspect();return true;
+			}
+			return false;
+		}
 		private function previewInspect(p:Point):Object
 		{
 			if(confirmationState() || promptAt(host as DisplayObjectContainer,p)) return null;
@@ -1218,7 +1241,7 @@ package
 			}
 			var hint:Object=inspectHint(host as DisplayObjectContainer);
 			var owner:Object=page?page:root;
-			if(!hint && !(owner && owner.ProcessUserEvent is Function)) return null;
+			if(!hint && !(owner && (owner===page ? owner.ProcessUserEvent is Function : owner.onInspect is Function))) return null;
 			return {hint:hint,owner:owner};
 		}
 		private function inventoryPage():Boolean
@@ -1973,10 +1996,7 @@ package
 					if(!inventoryHit(p) || confirmationState()) return false;
 					var inspectOwner:Object=currentPipboyPage();
 					var inspectButton:Object=inspectHint(host as DisplayObjectContainer);
-					if(inspectButton) inspectButton.onTextClick(new MouseEvent(MouseEvent.CLICK));
-					else if(inspectOwner && inspectOwner.ProcessUserEvent is Function) inspectOwner.ProcessUserEvent("Inspect",false);
-					else return false;
-					return true;
+					return requestInspect(inspectOwner,inspectButton);
 				}
 				if(a_kind=="previewRotateStart" || a_kind=="previewRotateStop") {
 					var examine:Object=examineRoot(menuRoot() as DisplayObjectContainer);
@@ -2234,9 +2254,7 @@ package
 				if(previewInspectAtDown) {
 					var previewNow:Object=previewInspect(p);
 					if(previewNow && previewNow.hint===previewInspectAtDown.hint && previewNow.owner===previewInspectAtDown.owner) {
-						if(previewNow.hint) previewNow.hint.onTextClick(new MouseEvent(MouseEvent.CLICK));
-						else previewNow.owner.ProcessUserEvent("Inspect",false);
-						log("preview: inspect requested");
+						log(requestInspect(previewNow.owner,previewNow.hint)?"preview: inspect requested":"preview: native inspect rejected");
 					}
 					return 3;
 				}
