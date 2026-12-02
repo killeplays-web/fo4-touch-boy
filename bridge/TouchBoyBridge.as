@@ -1878,16 +1878,23 @@ package
 			var now:int=getTimer();
 			var twice:Boolean=mapTapPoint && mapTapHolder==mapTarget && now-mapTapTime<=420 && Point.distance(mapTapPoint,p)<=32;
 			if(!helper || !helper.MoveMouse(p.x,p.y)) {resetMapTap();return;}
-			if(twice && mapTarget.bCanPlaceMarker) {
+			// The native map makes bCanPlaceMarker false over a fast-travel
+			// destination because A is shared. A touch double-tap is instead
+			// an explicit custom-marker gesture; use the separate native event.
+			if(!mapTarget || mapTarget.disableInput || mapDialog() || activeQuantity()) {resetMapTap();return;}
+			var selected:Object=mapTarget.selectedMarkerInfo;
+			var canMark:Boolean=mapTarget.bCanPlaceMarker ||
+				(selected != null && mapTarget.bCanFastTravel &&
+				 mapTarget.GetMouseWorldCoords is Function && mapTarget.HasPlayerSetMarker is Function);
+			if(twice && canMark) {
 				resetMapTap();
 				mapTarget.dispatchEvent(new Event("MapHolder:set_custom_marker",true,true));
-				log("map: double-tap custom marker");
+				log("map: double-tap custom marker (location highlighted="+(selected!=null)+")");
 				return;
 			}
-			var selected:Object=mapTarget.selectedMarkerInfo;
-			if(selected && mapTarget.bCanFastTravel) {
-				resetMapTap();mapTarget.dispatchEvent(new Event("MapHolder:activate_marker",true,true));return;
-			}
+			// A first tap only selects/highlights the destination. Never open
+			// fast travel while a second tap could be intended to place a marker.
+			// The native Fast Travel prompt and physical controller remain intact.
 			mapTapPoint=p.clone();mapTapHolder=mapTarget;mapTapTime=now;
 		}
 
