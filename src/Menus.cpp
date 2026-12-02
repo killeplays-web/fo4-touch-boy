@@ -24,7 +24,7 @@
 
 #include <algorithm>
 #include <atomic>
-#include <map>
+#include "ContactStorage.h"
 #include <mutex>
 #include <set>
 
@@ -89,13 +89,13 @@ namespace Menus
 		bool g_swipeCaptured=false;
 		float g_swipeX=0,g_swipeY=0;
 		bool g_mapCapture = false;
-		std::set<std::uint32_t> g_mapContacts;
+		Contacts::Set g_mapContacts;
 		bool g_mapCanceled = false;
 		MobileSwipe::Pair g_navPair;
-		std::set<std::uint32_t> g_navOwned;
+		Contacts::Set g_navOwned;
 		bool g_navBad=false;
 		struct PreviewPoint { float x,y; };
-		std::map<std::uint32_t,PreviewPoint> g_previewPoints;
+		Contacts::Map<PreviewPoint> g_previewPoints;
 		bool g_previewRotating=false;
 		float g_previewZoom=0;
 		std::size_t g_previewPeak=0;
@@ -130,7 +130,7 @@ namespace Menus
 						!Bridge::Send(top.menu,"previewHit",x,y,0,0,0,0,0,0)) return false;
 				}
 				if(g_previewPoints.empty()) {g_previewPeak=0;g_previewOrigin={e.x,e.y};}
-				g_previewPoints[e.id]={e.x,e.y};
+				if(!g_previewPoints.put(e.id,{e.x,e.y})) {ClearExamine(menu);return true;}
 				g_previewPeak=std::max(g_previewPeak,g_previewPoints.size());
 				if(Config::Get().logInput) REX::INFO("examine: captured contact {}",e.id);
 				StopExamineRotation(menu);
@@ -179,7 +179,7 @@ namespace Menus
 			std::uint32_t extra=0;
 			float baseScale=0,lastScale=0;
 			RE::NiPoint3 basePos{},lastPos{};
-			std::map<std::uint32_t,PreviewPoint> points;
+			Contacts::Map<PreviewPoint> points;
 			bool changedScale=false,changedPos=false,stick=false;
 			bool moved=false;
 			std::size_t peak=0;
@@ -260,7 +260,7 @@ namespace Menus
 					}
 				}
 				if(g_inventory.points.empty()) {g_inventory.origin={e.x,e.y};g_inventory.moved=false;g_inventory.peak=0;}
-				g_inventory.points[e.id]={nx,ny};
+				if(!g_inventory.points.put(e.id,{nx,ny})) {ResetInventory(true);return true;}
 				g_inventory.peak=std::max(g_inventory.peak,g_inventory.points.size());return true;
 			}
 			auto it=g_inventory.points.find(e.id);
@@ -326,7 +326,7 @@ namespace Menus
 			float    turned{ 0 };      // accumulated clockwise rotation of a lock finger (deg)
 			bool     turning{ false };
 		};
-		std::map<std::uint32_t, LockFinger> g_lockFingers;
+		Contacts::Map<LockFinger> g_lockFingers;
 
 		bool CursorTakesFinger(const std::string& a_menu)
 		{
@@ -455,7 +455,7 @@ namespace Menus
 						f.role = LockRole::kLock;
 						f.lastAngle = angle;
 					}
-					g_lockFingers[a_event.id] = f;
+					if(!g_lockFingers.put(a_event.id,f)) {g_lockFingers.clear();UpdateTurning(lock,"contact overflow");return;}
 					if (cfg.logInput && g_lockLogs < 200) {
 						++g_lockLogs;
 						float cx, cy;
@@ -843,6 +843,7 @@ namespace Menus
 						if(prev && reinterpret_cast<std::uintptr_t>(prev.get())==g_gestureIdentity) {
 							Bridge::Send(prev.get(),"suspend",0,0,0,0,0,0,0,0);
 							if(g_gestureMenu=="ExamineMenu" && prev->OnStack()) ClearExamine(static_cast<RE::ExamineMenu*>(prev.get()));
+							if(g_gestureMenu=="LockpickingMenu" && prev->OnStack() && g_turning) static_cast<RE::LockpickingMenu*>(prev.get())->turningLock=false;
 						}
 					}
 				}
@@ -870,7 +871,7 @@ namespace Menus
 				}
 				if(!g_navOwned.empty() && NavigationContact(top,e)) continue;
 				if (top.menu && top.name == "LockpickingMenu" && Config::Get().lockpickTouch && Config::Get().enabled) {
-					if(e.type==TouchInput::Type::kCancel) {g_lockFingers.clear();g_turning=false;continue;}
+					if(e.type==TouchInput::Type::kCancel) {g_lockFingers.clear();UpdateTurning(static_cast<RE::LockpickingMenu*>(top.menu),"contact canceled");continue;}
 					LockpickFinger(top.menu, e);  // every finger, each on its own
 					continue;
 				}
@@ -892,7 +893,7 @@ namespace Menus
 						ScreenMap::Map(top.name,e.x,e.y,size.w,size.h,x,y,e.type==TouchInput::Type::kDown && Config::Get().logInput) &&
 						Bridge::ToStage(top.menu,tune.menuW,tune.menuH,x,y);
 					if(g_mapCapture) {
-						if(e.type==TouchInput::Type::kDown) g_mapContacts.insert(e.id);
+						if(e.type==TouchInput::Type::kDown && !g_mapContacts.insert(e.id)) g_mapCanceled=true;
 						if(!g_mapCanceled && mapped) {
 							if(e.type==TouchInput::Type::kMove && std::hypot(x-g_mapCursorStartX,y-g_mapCursorStartY)>4.0f) HideMapCursor();
 							const char* kind=e.type==TouchInput::Type::kDown?"contactDown":e.type==TouchInput::Type::kMove?"contactMove":"contactUp";
@@ -1161,6 +1162,7 @@ namespace Menus
 
 	void Install()
 	{
+		g_events.reserve(TouchInput::kQueueCapacity);
 		g_gestures.SetSettings(Config::Get().gestures);
 		g_gameplayGestures.SetSettings(Config::Get().gestures);
 		auto* ui = RE::UI::GetSingleton();

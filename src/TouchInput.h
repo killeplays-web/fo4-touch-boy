@@ -8,10 +8,12 @@
 // menus; here we keep the absolute position the window messages carry.
 
 #include <cstdint>
+#include <cstddef>
 #include <vector>
 
 namespace TouchInput
 {
+	inline constexpr std::size_t kQueueCapacity=512;
 	enum class Type : std::uint8_t
 	{
 		kDown,

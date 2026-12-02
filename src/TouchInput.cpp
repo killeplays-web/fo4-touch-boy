@@ -16,7 +16,7 @@
 
 #include <atomic>
 #include <mutex>
-#include <map>
+#include "ContactStorage.h"
 #include <string>
 
 namespace Menus
@@ -131,7 +131,7 @@ namespace TouchInput
 
 		// Separate loading-screen contact stream; does not depend on UI input frames.
 		struct LoadPoint { float x{},y{};LoadingMotion::DragGate gate; };
-		std::map<std::uint32_t,LoadPoint> g_loadingPoints;
+		Contacts::Map<LoadPoint> g_loadingPoints;
 		bool g_loadingMulti=false;
 		void RebaseLoading()
 		{
@@ -151,7 +151,7 @@ namespace TouchInput
 			if(type==Type::kDown) {
 				if(primary) {g_loadingPoints.clear();g_loadingMulti=false;}
 				if(!g_loadingPoints.empty()) g_loadingMulti=true;
-				g_loadingPoints[id]={x,y,{}};
+				if(!g_loadingPoints.put(id,{x,y,{}})) {g_loadingMulti=true;Pad::ClearLoading();return true;}
 				RebaseLoading();return true;
 			}
 			auto it=g_loadingPoints.find(id);
@@ -190,7 +190,7 @@ namespace TouchInput
 		{
 			if(a_touch && LoadingContact(a_type,a_x,a_y,a_primary,a_id)) return;
 			std::scoped_lock l{ g_lock };
-			if (g_queue.size() >= 512) {
+			if (g_queue.size() >= kQueueCapacity) {
 				// Never truncate a contact sequence into a false tap. Cancel the pending
 				// gesture; orphan moves/up are ignored by the game-thread recognizer.
 				g_queue.clear();
@@ -205,7 +205,7 @@ namespace TouchInput
 		// multi-touch: the first finger down is the primary one (cursor, clicks, gestures); others are extra
 		std::uint32_t g_primaryId = 0;
 		struct Contact { float x, y; };
-		std::map<std::uint32_t, Contact> g_contacts;
+		Contacts::Map<Contact> g_contacts;
 
 		void SetFinger(bool a_down)
 		{
@@ -358,7 +358,7 @@ namespace TouchInput
 				if (g_contacts.contains(id)) {
 					return;
 				}
-				if(g_contacts.size()>=16) {CancelContacts();return;}
+				if(g_contacts.size()>=Contacts::capacity) {CancelContacts();return;}
 				const bool first = g_contacts.empty();
 				if (first) {
 					if (g_mouseDown && g_downIsTouch) {
@@ -372,7 +372,7 @@ namespace TouchInput
 					SetFingerPos(x, y);
 					g_moveLogCount = 0;
 				}
-				g_contacts.emplace(id, Contact{x, y});
+				if(!g_contacts.put(id, Contact{x,y})) {CancelContacts();return;}
 				Push(Type::kDown, x, y, true, first, id);
 				if (first) {
 					InjectDown();
@@ -498,6 +498,7 @@ namespace TouchInput
 			REX::ERROR("touch: game window not found");
 			return false;
 		}
+		{std::scoped_lock l{g_lock};g_queue.reserve(kQueueCapacity);}
 		g_window = wnd;
 		g_original = reinterpret_cast<WNDPROC>(::SetWindowLongPtrW(wnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&WndProc)));
 		if (!g_original) {

@@ -1,5 +1,6 @@
 #include "../src/GameplayBinding.h"
 #include "Gestures.h"
+#include "ContactStorage.h"
 #include "LoadingMotion.h"
 #include "MeshPicking.h"
 #include "MobileSwipe.h"
@@ -367,8 +368,24 @@ static void BoundedGestureStorage()
     CHECK(tap.size()==2 && Has(tap,Kind::Tap));
 }
 
+static void FixedContacts()
+{
+    Contacts::Map<int> m;
+    for(std::uint32_t i=16;i>0;--i) CHECK(m.put(i,int(i)));
+    CHECK(m.size()==Contacts::capacity && !m.put(99,99));
+    CHECK(m.put(16,42) && m.find(16)->second==42);
+    CHECK(m.begin()->first==1 && !m.contains(99));
+    m.erase(8);CHECK(!m.contains(8) && m.size()==15);
+    CHECK(m.put(99,99) && m.size()==16);
+    m.erase(m.begin());CHECK(!m.contains(1));
+    m.clear();CHECK(m.empty());CHECK(m.put(0,7));
+    CHECK(m.find(0)->second==7);
+    Contacts::Set s;CHECK(s.insert(0));CHECK(s.insert(0));s.erase(0);CHECK(s.empty());
+}
+
 int main()
 {
+    FixedContacts();
     BoundedGestureStorage();
     GameplayBindings();
     ResetStress();
