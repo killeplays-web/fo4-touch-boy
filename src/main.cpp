@@ -49,7 +49,9 @@ namespace
 F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)
 {
 	F4SE::Init(a_f4se);
-	ScreenMap::SetVerifiedRuntime(a_f4se->RuntimeVersion() == REL::Version{1,11,240,0});
+	const bool verified=a_f4se->RuntimeVersion() == REL::Version{1,11,240,0};
+	ScreenMap::SetVerifiedRuntime(verified);
+	Menus::SetVerifiedPreviewRuntime(verified);
 	Config::Load();
 	if (auto* messaging = F4SE::GetMessagingInterface()) {
 		messaging->RegisterListener(OnMessage);

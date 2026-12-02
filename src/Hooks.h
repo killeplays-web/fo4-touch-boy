@@ -32,6 +32,7 @@ namespace Menus
 		Scaleform::Ptr<RE::IMenu> keepAlive;
 	};
 
+	void SetVerifiedPreviewRuntime(bool verified);
 	void Install();                 // UI frame hook + MenuCursor hooks
 	Top  TopTouchMenu();            // topmost open menu that takes touch (game thread)
 	bool AnyTouchMenuOpen();        // thread-safe, cheap

@@ -1,6 +1,7 @@
 #include "../src/GameplayBinding.h"
 #include "Gestures.h"
 #include "ContactStorage.h"
+#include "PreviewMotion.h"
 #include "LoadingMotion.h"
 #include "MeshPicking.h"
 #include "MobileSwipe.h"
@@ -383,8 +384,19 @@ static void FixedContacts()
     Contacts::Set s;CHECK(s.insert(0));CHECK(s.insert(0));s.erase(0);CHECK(s.empty());
 }
 
+static void PreviewBatches()
+{
+    PreviewMotion::Batch b;
+    b.Add(4,7);b.Add(-1,3);auto d=b.Take();CHECK(d.x==3 && d.y==10);
+    d=b.Take();CHECK(d.x==0 && d.y==0);
+    b.Add(500,-500);d=b.Take();CHECK(d.x==120 && d.y==-120);
+    b.Add(std::numeric_limits<float>::infinity(),4);d=b.Take();CHECK(d.x==0 && d.y==0);
+    b.Add(2,2);b.Clear();d=b.Take();CHECK(d.x==0 && d.y==0);
+}
+
 int main()
 {
+    PreviewBatches();
     FixedContacts();
     BoundedGestureStorage();
     GameplayBindings();

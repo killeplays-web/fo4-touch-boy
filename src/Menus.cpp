@@ -3,6 +3,9 @@
 #include "Config.h"
 #include "Gestures.h"
 #include "MobileSwipe.h"
+#include "PreviewMotion.h"
+#include <RE/N/NiAVObject.h>
+#include <RE/N/NiUpdateData.h>
 #include "Pad.h"
 #include "TouchInput.h"
 
@@ -101,6 +104,24 @@ namespace Menus
 		float g_previewZoom=0;
 		std::size_t g_previewPeak=0;
 		PreviewPoint g_previewOrigin{};
+		bool g_verifiedPreviewRuntime=false;
+		bool g_directExamine=false;
+		RE::NiAVObject* g_examineIdentity=nullptr; // identity only; never dereferenced across dispatches
+		PreviewMotion::Batch g_examineMotion;
+		bool FlushExamineMotion(RE::ExamineMenu* menu)
+		{
+			const auto d=g_examineMotion.Take();
+			if(!g_directExamine || !menu || !menu->OnStack() || !menu->inspectMode || menu->textEntry ||
+				!menu->GetCurrent3DLoaded() || !menu->GetCurrent3D() || menu->GetCurrent3D()!=g_examineIdentity) return false;
+			if(d.x==0 && d.y==0) return true;
+			RE::NiPointer<RE::NiAVObject> node(menu->GetCurrent3D());
+			if(!node || node.get()!=g_examineIdentity) return false;
+			RE::NiMatrix3 delta;
+			delta.FromEulerAnglesXYZ(d.y*.006f,0.0f,d.x*.006f);
+			node->SetLocalRotate(node->GetLocalRotate()*delta);
+			RE::NiUpdateData data{};node->Update(data);
+			return true;
+		}
 		void StopExamineRotation(RE::ExamineMenu* menu)
 		{
 			if(g_previewRotating && menu) {
@@ -114,6 +135,7 @@ namespace Menus
 		{
 			StopExamineRotation(menu);
 			g_previewPoints.clear();g_previewRotating=false;g_previewZoom=0;g_previewPeak=0;
+			g_directExamine=false;g_examineIdentity=nullptr;g_examineMotion.Clear();
 		}
 		bool ExamineTouch(const Top& top,const TouchInput::Event& e)
 		{
@@ -130,7 +152,12 @@ namespace Menus
 					if(!Bridge::ToStage(top.menu,size.w,size.h,x,y) ||
 						!Bridge::Send(top.menu,"previewHit",x,y,0,0,0,0,0,0)) return false;
 				}
-				if(g_previewPoints.empty()) {g_previewPeak=0;g_previewOrigin={e.x,e.y};}
+				if(g_previewPoints.empty()) {
+					g_previewPeak=0;g_previewOrigin={e.x,e.y};g_examineMotion.Clear();
+					g_directExamine=g_verifiedPreviewRuntime && Config::Get().directExamineRotation && menu->inspectMode && menu->GetCurrent3DLoaded();
+					g_examineIdentity=g_directExamine?menu->GetCurrent3D():nullptr;
+					g_directExamine=g_examineIdentity!=nullptr;
+				} else if(g_directExamine) FlushExamineMotion(menu);
 				if(!g_previewPoints.put(e.id,{e.x,e.y})) {ClearExamine(menu);return true;}
 				g_previewPeak=std::max(g_previewPeak,g_previewPoints.size());
 				if(Config::Get().logInput) REX::INFO("examine: captured contact {}",e.id);
@@ -141,12 +168,18 @@ namespace Menus
 			auto it=g_previewPoints.find(e.id);
 			if(it==g_previewPoints.end()) return false;
 			if(e.type==TouchInput::Type::kUp) {
+				if(g_directExamine) FlushExamineMotion(menu);
 				g_previewPoints.erase(it);
 				StopExamineRotation(menu);
-				g_previewZoom=0;if(g_previewPoints.empty()) g_previewPeak=0;return true;
+				g_previewZoom=0;if(g_previewPoints.empty()) {g_previewPeak=0;g_directExamine=false;g_examineIdentity=nullptr;g_examineMotion.Clear();}return true;
 			}
 			const auto old=it->second;
 			if(g_previewPoints.size()==1 && g_previewPeak==1) {
+				if(g_directExamine) {
+					if(std::hypot(e.x-g_previewOrigin.x,e.y-g_previewOrigin.y)>=6.0f)
+						g_examineMotion.Add(e.x-old.x,old.y-e.y);
+					it->second={e.x,e.y};return true;
+				}
 				if(!g_previewRotating) {
 					if(std::hypot(e.x-g_previewOrigin.x,e.y-g_previewOrigin.y)<6.0f) return true;
 					// Use relative right-stick rotation, not absolute cursor warps.
@@ -982,6 +1015,7 @@ namespace Menus
 				}
 			}
 			if (top.menu && top.menu->OnStack() && TopTouchMenu().menu==top.menu) {
+				if(g_directExamine && top.name=="ExamineMenu") FlushExamineMotion(static_cast<RE::ExamineMenu*>(top.menu));
 				Dispatch(top, g_gestures.OnTick(now));
 			}
 		}
@@ -1174,6 +1208,8 @@ namespace Menus
 	{
 		return g_openCount.load() > 0;
 	}
+
+	void SetVerifiedPreviewRuntime(bool verified) {g_verifiedPreviewRuntime=verified;}
 
 	void Install()
 	{

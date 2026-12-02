@@ -124,6 +124,7 @@ namespace Config
 		s.showTouchProbe = Int(L"Debug", L"bShowTouchProbe", 0) != 0;
 		s.loadingModelTouch = Int(L"ModelPreview", L"bLoadingScreenTouch", 1) != 0;
 		s.examineModelTouch = Int(L"ModelPreview", L"bExamineTouch", 1) != 0;
+		s.directExamineRotation = Int(L"ModelPreview", L"bDirectExamineRotation", 0) != 0;
 		s.inventoryModelTouch = Int(L"ModelPreview", L"bInventoryTouch", 0) != 0;
 		s.screenDiagnostics = Int(L"Debug", L"bScreenDiagnostics", 0) != 0;
 		s.runtimeDatabaseMode = std::clamp(Int(L"RuntimeDatabase", L"iMode", 1), 0, 2);

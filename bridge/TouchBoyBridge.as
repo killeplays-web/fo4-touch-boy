@@ -977,6 +977,7 @@ package
 			if(stage.focus===hit.list && !hit.list.disableInput && !hit.list.disableSelection) return true;
 			var vendor:Boolean=hit.side===hit.owner.ContainerInventory_mc;
 			if(vendor && hit.owner.SwitchToContainerList is Function) hit.owner.SwitchToContainerList(false);
+			else if(!vendor && hit.owner.SwitchToPlayerList is Function) hit.owner.SwitchToPlayerList(false);
 			else if(hit.owner.ProcessUserEvent is Function) hit.owner.ProcessUserEvent(vendor?"RTrigger":"LTrigger",false);
 			var ok:Boolean=stage.focus===hit.list && !hit.list.disableInput && !hit.list.disableSelection;
 			log("inventory: "+(vendor?"vendor":"player")+" focus="+ok+" disabled="+hit.list.disableInput+" selection="+hit.list.disableSelection);
