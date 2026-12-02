@@ -595,6 +595,7 @@ namespace Menus
 				}
 				break;
 			default:
+				if(a_top.name=="MainMenu" || a_top.name=="PauseMenu" || a_top.name=="FavoritesMenu") break; // no blind raw click for guarded menus
 				if(result==0 && !ScreenMap::Is3DMenu(a_top.name) && a_top.name!="MessageBoxMenu" && a_top.name!="ExamineConfirmMenu") {
 					if(auto* ui=RE::UI::GetSingleton()) {
 						auto bar=ui->GetMenu("ButtonBarMenu");
@@ -755,7 +756,7 @@ namespace Menus
 		bool GameplayAllowed(const Top& top)
 		{
 			const auto& cfg=Config::Get();
-			if(!cfg.enabled || (!cfg.gameplayTap && !cfg.gameplayHold) || top.menu || AnyTouchMenuOpen() || g_loadingPreview.load()) return false;
+			if(!cfg.enabled || !ControllerStyle() || (!cfg.gameplayTap && !cfg.gameplayHold) || top.menu || AnyTouchMenuOpen() || g_loadingPreview.load()) return false;
 			auto* ui=RE::UI::GetSingleton();auto* map=RE::ControlMap::GetSingleton();
 			return ui && map && !ui->menuMode && !map->byTextEntryCount && !ui->GetMenuOpen("Console") &&
 				!ui->GetMenuOpen("PauseMenu") && !ui->GetMenuOpen("MainMenu") && !ui->GetMenuOpen("LoadingMenu");
@@ -1099,7 +1100,7 @@ namespace Menus
 			if (Config::IsTouchMenu(name)) {
 				return { menu, std::move(name), ui->menuStack[i] };
 			}
-			if (name == "Console" || name == "PauseMenu") {
+			if (name == "Console" || name == "PauseMenu" || name == "MainMenu") {
 				return {};  // something not touch-enabled is above: leave it alone
 			}
 		}
@@ -1134,6 +1135,12 @@ namespace Menus
 		auto* ui = RE::UI::GetSingleton();
 		if (ui) {
 			ui->RegisterSink<RE::MenuOpenCloseEvent>(&g_menuSink);
+			// MainMenu may already be on stack before GameDataReady.
+			{
+				std::scoped_lock l{g_openLock};
+				for(const auto& menu:ui->menuStack) if(menu && menu->OnStack() && Config::IsTouchMenu(menu->menuName.c_str())) g_open.insert(menu->menuName.c_str());
+				g_openCount=static_cast<int>(g_open.size());
+			}
 			// UI's first base is BSInputEventReceiver; slot 0 is PerformInputProcessing
 			g_uiInput = Hooks::PatchVfunc<UIInput_t>(ui, 0, &HookedUIInput);
 		}

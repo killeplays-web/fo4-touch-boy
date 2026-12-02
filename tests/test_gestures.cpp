@@ -1,3 +1,4 @@
+#include "../src/GameplayBinding.h"
 #include "Gestures.h"
 #include "LoadingMotion.h"
 #include "MeshPicking.h"
@@ -328,8 +329,25 @@ static void ResetStress()
     }
 }
 
+static void GameplayBindings()
+{
+    using namespace GameplayBinding;
+    CHECK(Parse("legacy",1)==Pipboy);CHECK(Parse("Pip-Boy",0)==Pipboy);
+    CHECK(Parse("Pause",0)==Pause);CHECK(Parse("Favorites",0)==Favorites);
+    CHECK(Parse("dpad-left",0)==DpadLeft);CHECK(Parse("VATS",1)==None);
+    CHECK(Parse("typo",1)==None);CHECK(Parse("",-1)==None);
+    CHECK(Raw(Start).mask==0x10);CHECK(Raw(View).mask==0x20);
+    CHECK(Raw(LT).lt==255 && !Raw(LT).mask);CHECK(Raw(RT).rt==255);
+    CHECK(!FromMask(0xff));CHECK(!FromMask(3));CHECK(!Raw(Pipboy));
+    Gestures::Recognizer r;
+    r.OnDown(10,10,0);r.Reset();CHECK(r.OnUp(10,10,100).empty());
+    r.OnDown(10,10,100);CHECK(r.OnTick(800).size()==1);CHECK(r.OnTick(900).empty());
+    for(const auto& a:r.OnUp(10,10,1000)) CHECK(a.kind!=Gestures::Kind::Tap);
+}
+
 int main()
 {
+    GameplayBindings();
     ResetStress();
 	MobileNavigation();
 	RealMeshPicking();

@@ -54,6 +54,8 @@ package
 		private var continuousTabSwipe:Boolean=true;
 		private var controllerStyle:Boolean=true;
 		private var perkGesture:Object;
+		private var menuGesture:Object;
+		private var promptAtDown:Object;
 
 		private var target:Object = null;     // what this gesture scrolls
 		private var targetKind:int = 0;       // 1 list, 2 text, 3 wheel
@@ -164,7 +166,7 @@ package
 		private function releaseGesture(keepFling:Boolean=false):void
 		{
 			clearPromptCapture();
-			perkGesture=null;quantityDrag=null;quantityGesture=null;quantitySliderCaptured=false;
+			perkGesture=null;menuGesture=null;promptAtDown=null;quantityDrag=null;quantityGesture=null;quantitySliderCaptured=false;
 			headerButton=null;headerKind=0;tradeAtDown=null;
 			navStart=null;navPage=null;navAxis=0;navDX=navDY=0;navCommitted=false;
 			bookStart=null;bookOutside=false;newAtDown=null;barterSwipe=null;inventoryFocusChanged=false;
@@ -1200,6 +1202,161 @@ package
 		// selectedPerkEntry/Clip and ProcessUserEvent. Selection itself is
 		// protected; its registered PerkAnimHolder::mouse_over event is the
 		// supported route, gated by the grid's write-only platform property.
+		// Installed MainMenu.swf exposes these public panels; its private
+		// strCurrentState/isConfirming are never written or invoked.
+		private function mainRoot():Object
+		{
+			var o:Object=menuRoot();
+			return o && "MainPanel_mc" in o && "SaveLoadHolder_mc" in o &&
+				"ConfirmPanel_mc" in o && "ButtonHintBar_mc" in o && "ProcessUserEvent" in o?o:null;
+		}
+		private function favoritesRoot():Object
+		{
+			var o:Object=menuRoot();
+			return o && getQualifiedClassName(o).indexOf("FavoritesMenu")>=0 &&
+				"Cross_mc" in o && o.Cross_mc && o.Cross_mc.GetEntryClip is Function?o:null;
+		}
+		private function shown(o:DisplayObject):Boolean
+		{
+			if(!o || !o.stage) return false;
+			for(var n:DisplayObject=o;n;n=n.parent) if(!n.visible || n.alpha<=0) return false;
+			return true;
+		}
+		private function mainState(root:Object):String
+		{
+			var sig:String="";
+			for each(var name:String in ["ConfirmPanel_mc","RemapPrompt_mc","BlackLoading_mc",
+				"MainPanel_mc","SaveLoadHolder_mc","CharacterSelectList_mc","SettingsPanel_mc",
+				"OptionsPanel_mc","ControlsPanel_mc","HelpPanel_mc","DLCPanel_mc",
+				"InstalledContentPanel_mc","ModManager_mc","LoginHolder_mc"]) {
+				var d:DisplayObject=childNamed(root,name);
+				if(shown(d)) {
+					sig+=name+":"+((d is MovieClip)?MovieClip(d).currentFrame:"")+";";
+					if(name=="ConfirmPanel_mc" && "confirmState" in d) sig+=String(Object(d).confirmState)+";";
+				}
+			}
+			return sig;
+		}
+		private function mainPanel(root:Object):DisplayObjectContainer
+		{
+			// The engine focuses the active list. Do not send row actions to
+			// background panels underneath settings, a confirmation or MCM.
+			var f:DisplayObject=stage.focus;
+			if(!f) return null;
+			for each(var name:String in ["SaveLoadHolder_mc","CharacterSelectList_mc","SettingsPanel_mc",
+				"OptionsPanel_mc","ControlsPanel_mc","HelpPanel_mc","DLCPanel_mc","InstalledContentPanel_mc","MainPanel_mc"]) {
+				var c:DisplayObjectContainer=childNamed(root,name) as DisplayObjectContainer;
+				if(shown(c) && (c==f || c.contains(f))) return c;
+			}
+			return null;
+		}
+		private function menuListHit(c:DisplayObjectContainer,p:Point):Object
+		{
+			if(!c || !shown(c)) return null;
+			// CharacterSelectList_mc is itself a list, other panels wrap lists.
+			var o:Object=c;
+			if("GetClipByIndex" in o && "entryList" in o && "selectedIndex" in o && !o.disableInput && !o.disableSelection) {
+				for(var i:int=0;i<Math.min(128,int(o.numListItems));++i) {
+					var clip:DisplayObject=o.GetClipByIndex(i) as DisplayObject;
+					if(!visibleHit(clip,p)) continue;
+					var idx:int=("itemIndex" in clip)?int(Object(clip).itemIndex):-1;
+					if(idx<0 && o.GetEntryFromClipIndex is Function) idx=int(o.GetEntryFromClipIndex(i));
+					if(idx>=0 && o.entryList && idx<o.entryList.length && o.entryList[idx]) return {list:o,index:idx};
+				}
+				return null;
+			}
+			return entryAt(c,p,0);
+		}
+		private function promptIdentity(p:Point):Object
+		{
+			var h:Object=promptAt(host as DisplayObjectContainer,p);
+			if(!h || !h.ButtonVisible) return null;
+			var secondary:Boolean="SecondaryIconHolderInstance" in h && visibleHit(h.SecondaryIconHolderInstance as DisplayObject,p);
+			return {hint:h,secondary:secondary,label:String(h.ButtonText),
+				glyph:secondary?String(h.SecondaryControllerButton):String(h.ControllerButton),
+				disabled:secondary?(!("SecondaryButtonDisabled" in h)||h.SecondaryButtonDisabled):h.ButtonDisabled};
+		}
+		private function samePrompt(a:Object,b:Object):Boolean
+		{
+			return a && b && !a.disabled && !b.disabled && a.hint===b.hint &&
+				a.secondary==b.secondary && a.label==b.label && a.glyph==b.glyph;
+		}
+		private function favoriteHit(root:Object,p:Point):Object
+		{
+			if(!root || !shown(root.Cross_mc as DisplayObject)) return null;
+			for(var i:int=0;i<12;++i) {
+				var clip:DisplayObject=root.Cross_mc.GetEntryClip(i) as DisplayObject;
+				if(visibleHit(clip,p)) return {index:i,clip:clip};
+			}
+			return null;
+		}
+		private function menuBegin(root:Object,p:Point,favorites:Boolean):void
+		{
+			releaseScroll();
+			var prompt:Object=promptIdentity(p);
+			var modal:Boolean=!favorites && (shown(childNamed(root,"ConfirmPanel_mc")) ||
+				shown(childNamed(root,"RemapPrompt_mc")) || shown(childNamed(root,"BlackLoading_mc")));
+			var panel:DisplayObjectContainer=favorites || modal?null:mainPanel(root);
+			var hit:Object=prompt?null:favorites?favoriteHit(root,p):menuListHit(panel,p);
+			var data:Object=null;
+			if(hit && !favorites && hit.list.entryList && hit.index<hit.list.entryList.length) data=hit.list.entryList[hit.index];
+			menuGesture={root:root,favorites:favorites,modal:modal,panel:panel,hit:hit,data:data,
+				prompt:prompt,state:favorites?"":mainState(root),focus:stage.focus,dragged:false,ended:false,last:p.clone()};
+			if(!favorites && !modal && !prompt && panel) {
+				pick(p);
+				if(targetObj && targetObj!==panel && !panel.contains(targetObj)) releaseScroll();
+			}
+		}
+		private function menuMove(p:Point):void
+		{
+			var g:Object=menuGesture;
+			if(!g || g.ended) return;
+			g.dragged=true;swallowClick=true;
+			if(!g.favorites && !g.modal && !g.prompt && targetObj && mainState(g.root)==g.state && mainPanel(g.root)===g.panel) {
+				scrollBy((g.last.y-p.y)/scale);
+			}
+			g.last=p.clone();
+		}
+		private function menuTap(root:Object,p:Point):int
+		{
+			var g:Object=menuGesture;menuGesture=null;
+			if(!g || !g.ended || g.dragged || g.root!==root) return 3;
+			if(g.favorites) {
+				var f:Object=favoriteHit(root,p);
+				if(f && g.hit && f.clip===g.hit.clip && f.index==g.hit.index) {
+					var cross:Object=root.Cross_mc;
+					cross.selectedIndex=f.index;
+					if(int(cross.selectedIndex)==f.index && cross.selectedEntry && cross.SelectItem is Function) {
+						cross.SelectItem();log("favorites: native slot "+f.index);
+					}
+				} else if(samePrompt(g.prompt,promptIdentity(p))) invokePrompt(g.prompt.hint,p);
+				return 3;
+			}
+			if(mainState(root)!=g.state || stage.focus!==g.focus) return 3;
+			if(g.prompt) {
+				var current:Object=promptIdentity(p);
+				if(samePrompt(g.prompt,current)) {
+					// Primary hint's own callback is synchronous, retaining native
+					// confirmation, cancel and settings logic without queued A.
+					if(!current.secondary) current.hint.onTextClick(new MouseEvent(MouseEvent.CLICK));
+					else invokePrompt(current.hint,p);
+					log("main menu: native prompt "+current.label);
+				}
+				return 3;
+			}
+			if(g.modal || mainPanel(root)!==g.panel) return 3;
+			var h:Object=menuListHit(g.panel,p);
+			if(!h || !g.hit || h.list!==g.hit.list || h.index!=g.hit.index || !g.data ||
+				!h.list.entryList || h.index>=h.list.entryList.length || h.list.entryList[h.index]!==g.data ||
+				h.list.disableInput || h.list.disableSelection) return 3;
+			h.list.selectedIndex=h.index;
+			if(int(h.list.selectedIndex)==h.index && h.list.selectedEntry===g.data && h.list.onEntryPress is Function) {
+				h.list.onEntryPress(new MouseEvent(MouseEvent.CLICK));
+				log("main menu: native list "+h.list.name+" entry "+h.index);
+			}
+			return 3;
+		}
+
 		private function perkRoot(c:DisplayObjectContainer,depth:int=0):Object
 		{
 			if(!c || depth>5 || !c.visible || c.alpha<=0 || c==this || c==parent) return null;
@@ -1744,9 +1901,17 @@ package
 				if(a_kind=="end") {releasePending=true;releasedAt=getTimer();}
 				if(controllerStyle) {
 					if(a_kind=="begin") {
+						var main:Object=mainRoot(),fav:Object=favoritesRoot();
+						if(main || fav) {menuBegin(main?main:fav,p,!main);return true;}
+						promptAtDown=promptIdentity(p);
 						perkGesture=null;
 						var perk:Object=perkRoot(menuRoot() as DisplayObjectContainer);
 						if(perk) {perkBegin(perk,p);return true;}
+					} else if(menuGesture) {
+						if(a_kind=="drag") menuMove(p);
+						else if(a_kind=="dragStart" || a_kind=="longPress") {menuGesture.dragged=true;swallowClick=true;}
+						else if(a_kind=="end") {menuGesture.ended=true;releaseScroll();}
+						return true;
 					} else if(perkGesture) {
 						if(a_kind=="drag") perkMove(p);
 						else if(a_kind=="dragStart") {perkGesture.dragged=true;swallowClick=true;}
@@ -1896,6 +2061,8 @@ package
 				var p:Point = toStage(a_x, a_y, a_clientW, a_clientH);
 				// Modal, header and button prompts outrank item lists.
 				if(swallowClick) { swallowClick=false;perkGesture=null;return 3; }
+				var mainMenu:Object=controllerStyle?mainRoot():null,favMenu:Object=controllerStyle?favoritesRoot():null;
+				if(mainMenu || favMenu) return menuTap(mainMenu?mainMenu:favMenu,p);
 				var levelMenu:Object=controllerStyle?perkRoot(menuRoot() as DisplayObjectContainer):null;
 				if(levelMenu) return perkTap(levelMenu,p);
 				var quantity:Object=activeQuantity();
@@ -1969,8 +2136,10 @@ package
 				}
 				var prompt:Object=promptAt(host as DisplayObjectContainer,p);
 				if(prompt) {
+					if(controllerStyle && !samePrompt(promptAtDown,promptIdentity(p))) return 3;
 					return invokePrompt(prompt,p);
 				}
+				if(promptAtDown) return 3;
 				// Resolve inactive vendor rows only after native focus transfer.
 				var inv:Object=barterInventory(p);
 				if(inv) {

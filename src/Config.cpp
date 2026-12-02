@@ -1,4 +1,5 @@
 #include "Config.h"
+#include "GameplayBinding.h"
 
 #include <F4SE/F4SE.h>
 
@@ -85,8 +86,8 @@ namespace Config
 		s.lockOpenAngle = Float(L"Lockpick", L"fLockOpenAngle", s.lockOpenAngle);
 		s.cursorMode = static_cast<CursorMode>(std::clamp(Int(L"General", L"iCursorMode", 2), 0, 2));
 		s.gameplayMouse = static_cast<GameplayMouse>(std::clamp(Int(L"General", L"iGameplayMouse", 1), 0, 2));
-		s.gameplayTap=std::clamp(Int(L"General",L"iGameplayTap",0),0,2);
-		s.gameplayHold=std::clamp(Int(L"General",L"iGameplayHold",1),0,2);
+		s.gameplayTap=GameplayBinding::Parse(String("General","sGameplayTap",""),Int(L"General",L"iGameplayTap",0));
+		s.gameplayHold=GameplayBinding::Parse(String("General","sGameplayHold",""),Int(L"General",L"iGameplayHold",1));
 		s.gameplaySwap=Int(L"General",L"bSwapGameplayTapHold",0)!=0;
 		s.hideMapCursor=Int(L"Pipboy",L"bHideMapCursorOnTouch",1)!=0;
 		if(s.gameplaySwap) std::swap(s.gameplayTap,s.gameplayHold);
@@ -144,6 +145,9 @@ namespace Config
 		}
 		// Loading support is separate from normal touch-menu navigation. Keep old INIs working.
 		if(s.loadingModelTouch) s.menus.insert("LoadingMenu");
+		// Migrate existing INIs without forcing these menus when explicitly disabled.
+		if(Int(L"Menus",L"bMainPauseTouch",1)!=0) {s.menus.insert("MainMenu");s.menus.insert("PauseMenu");}
+		else {s.menus.erase("MainMenu");s.menus.erase("PauseMenu");}
 		g_settings = std::move(s);
 
 		REX::INFO("config: input style {}", g_settings.inputStyle == InputStyle::kController ? "controller" : "mouse");

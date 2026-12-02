@@ -1,6 +1,10 @@
 #include "Pad.h"
 
 #include "Config.h"
+#include "GameplayBinding.h"
+#include <RE/C/ControlMap.h>
+#include <RE/P/PC_GAMEPAD_TYPE.h>
+#include <F4SE/InputMap.h>
 #include "TouchInput.h"
 
 #include <F4SE/F4SE.h>
@@ -245,12 +249,23 @@ namespace Pad
 	void SetGameplayAllowed(bool allowed){g_gameplayAllowed.store(allowed);}
 	bool PressGameplay(int action)
 	{
-		if(!g_installed || !g_gameplayAllowed || Menus::AnyTouchMenuOpen() || (action!=1 && action!=2)) return false;
+		if(!g_installed || !g_gameplayAllowed || Menus::AnyTouchMenuOpen()) return false;
+		auto binding=GameplayBinding::Raw(action);
+		if(const char* event=GameplayBinding::Event(action)) {
+			auto* map=RE::ControlMap::GetSingleton();
+			if(!map) return false;
+			auto mask=map->GetMappedKey(event,RE::INPUT_DEVICE::kGamepad);
+			if(map->pcGamePadMapType==RE::PC_GAMEPAD_TYPE::kOrbis)
+				mask=F4SE::InputMap::ScePadOffsetToXInput(mask);
+			binding=GameplayBinding::FromMask(mask);
+			if(!binding) {if(Config::Get().logInput) REX::INFO("gameplay: no verified gamepad binding for {}",event);return false;}
+		}
+		if(!binding) return false;
 		std::scoped_lock l{g_lock};
 		if(!g_gameplayAllowed || Menus::AnyTouchMenuOpen()) return false;
 		if(!g_pulses.empty()) return false; // never queue delayed gameplay actions
 		Pulse p{};p.gameplay=true;p.queuedAt=TouchInput::NowMs();p.holdMs=70;
-		if(action==1) p.buttons=kB;else p.rt=255;
+		p.buttons=binding.mask;p.lt=binding.lt;p.rt=binding.rt;
 		g_pulses.push_back(p);return true;
 	}
 	bool Installed()
