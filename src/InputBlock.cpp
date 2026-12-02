@@ -25,18 +25,12 @@ namespace InputBlock
 			if (!cfg.enabled || Menus::AnyTouchMenuOpen()) {
 				return false;
 			}
-			switch (cfg.gameplayMouse) {
-			case Config::GameplayMouse::kBlockAll:
-				return true;
-			case Config::GameplayMouse::kBlockTouch:
-				return TouchInput::FingerActive(cfg.touchHoldMs);
-			default:
-				return false;
-			}
+			return TouchInput::FingerActive(cfg.touchHoldMs);
 		}
 
 		void Hooked(RE::BSInputEventReceiver* a_this, const RE::InputEvent* a_queue)
 		{
+			Menus::ProcessGameplayInput();
 			if (!a_queue || !ShouldBlock()) {
 				g_original(a_this, a_queue);
 				return;

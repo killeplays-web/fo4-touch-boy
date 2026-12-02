@@ -85,14 +85,12 @@ namespace Config
 		s.lockFollowsFinger = Int(L"Lockpick", L"bLockFollowsFinger", 1) != 0;
 		s.lockOpenAngle = Float(L"Lockpick", L"fLockOpenAngle", s.lockOpenAngle);
 		s.cursorMode = static_cast<CursorMode>(std::clamp(Int(L"General", L"iCursorMode", 2), 0, 2));
-		s.gameplayMouse = static_cast<GameplayMouse>(std::clamp(Int(L"General", L"iGameplayMouse", 1), 0, 2));
 		const bool gameplayTouch=Int(L"General",L"bGameplayTouch",1)!=0;
 		s.gameplayTap=gameplayTouch?1:0;
 		s.gameplayHold=gameplayTouch?2:0;
 		s.gameplaySwap=Int(L"General",L"bSwapGameplayTapHold",0)!=0;
 		s.hideMapCursor=Int(L"Pipboy",L"bHideMapCursorOnTouch",1)!=0;
 		if(s.gameplaySwap) std::swap(s.gameplayTap,s.gameplayHold);
-		s.gameplayMouse=std::max(s.gameplayMouse,GameplayMouse::kBlockTouch);
 		s.pipboyCursor = Int(L"General", L"bPipboyCursor", 1) != 0;
 		s.injectClicks = Int(L"General", L"bInjectClicks", 1) != 0;
 		s.menuClicksAreTouch = Int(L"Touch", L"bMenuClicksAreTouch", 1) != 0;
@@ -153,9 +151,10 @@ namespace Config
 		else {s.menus.erase("MainMenu");s.menus.erase("PauseMenu");}
 		g_settings = std::move(s);
 
+		REX::INFO("config: gameplay touch tap={} hold={} (automatic touch mouse suppression)",g_settings.gameplayTap,g_settings.gameplayHold);
 		REX::INFO("config: input style {}", g_settings.inputStyle == InputStyle::kController ? "controller" : "mouse");
-		REX::INFO("config: enabled={} cursorMode={} gameplayMouse={} pipboyCursor={} jump={}px slop={}px menus={}",
-			g_settings.enabled, std::to_underlying(g_settings.cursorMode), std::to_underlying(g_settings.gameplayMouse),
+		REX::INFO("config: enabled={} cursorMode={} pipboyCursor={} jump={}px slop={}px menus={}",
+			g_settings.enabled, std::to_underlying(g_settings.cursorMode),
 			g_settings.pipboyCursor, g_settings.touchJumpPx, g_settings.gestures.slopPx, g_settings.menus.size());
 	}
 

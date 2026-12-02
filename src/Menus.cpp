@@ -856,13 +856,20 @@ namespace Menus
 			}
 			g_hiddenCursor->SetVisible(false);g_cursorStickActivity=Pad::StickActivity();
 		}
-		bool GameplayAllowed(const Top& top)
+		const char* GameplayBlockReason(const Top& top)
 		{
 			const auto& cfg=Config::Get();
-			if(g_modalBlocked.load() || !cfg.enabled || !ControllerStyle() || (!cfg.gameplayTap && !cfg.gameplayHold) || top.menu || AnyTouchMenuOpen() || g_loadingPreview.load()) return false;
+			if(!cfg.enabled || !ControllerStyle() || (!cfg.gameplayTap && !cfg.gameplayHold)) return "disabled or mouse style";
+			if(top.menu) return "touch menu active";
+			if(g_loadingPreview.load()) return "loading preview";
+			if(g_modalBlocked.load()) return "unrecognized modal layer";
+			if(AnyTouchMenuOpen()) return "open touch-menu count";
 			auto* ui=RE::UI::GetSingleton();auto* map=RE::ControlMap::GetSingleton();
-			return ui && map && !ui->menuMode && !map->byTextEntryCount && !ui->GetMenuOpen("Console") &&
-				!ui->GetMenuOpen("PauseMenu") && !ui->GetMenuOpen("MainMenu") && !ui->GetMenuOpen("LoadingMenu");
+			if(!ui || !map) return "engine unavailable";
+			if(ui->menuMode) return "menu mode";
+			if(map->byTextEntryCount) return "text entry";
+			if(ui->GetMenuOpen("Console") || ui->GetMenuOpen("PauseMenu") || ui->GetMenuOpen("MainMenu") || ui->GetMenuOpen("LoadingMenu")) return "protected menu";
+			return nullptr;
 		}
 		void GameplayTouch(bool allowed,std::uint32_t now)
 		{
@@ -871,14 +878,20 @@ namespace Menus
 			auto dispatch=[](const Gestures::ActionBatch& actions){
 				for(const auto& a:actions) {
 					const int action=a.kind==Gestures::Kind::Tap?Config::Get().gameplayTap:a.kind==Gestures::Kind::LongPress?Config::Get().gameplayHold:0;
-					if(action && Pad::PressGameplay(action) && Config::Get().logInput) REX::INFO("gameplay: touch action {}",action);
+					if(action) {
+						const bool submitted=Pad::PressGameplay(action);
+						if(Config::Get().logInput) REX::INFO("gameplay: touch action {} submitted={}",action,submitted);
+					}
 				}
 			};
 			for(const auto& e:g_events) {
 				if(!e.touch) continue;
 				if(e.type==TouchInput::Type::kCancel || (!e.primary && e.type==TouchInput::Type::kDown)) {g_gameplayGestures.Reset();continue;}
 				if(!e.primary) continue;
-				if(e.type==TouchInput::Type::kDown) {g_gameplayContact=e.id;g_gameplayGestures.OnDown(e.x,e.y,e.ms);}
+				if(e.type==TouchInput::Type::kDown) {
+					g_gameplayContact=e.id;g_gameplayGestures.OnDown(e.x,e.y,e.ms);
+					if(Config::Get().logInput) REX::INFO("gameplay: captured contact {}",e.id);
+				}
 				else if(e.id==g_gameplayContact && g_gameplayGestures.Down()) {
 					if(e.type==TouchInput::Type::kMove) dispatch(g_gameplayGestures.OnMove(e.x,e.y,e.ms));
 					else if(e.type==TouchInput::Type::kUp) dispatch(g_gameplayGestures.OnUp(e.x,e.y,e.ms));
@@ -886,20 +899,27 @@ namespace Menus
 			}
 			if(g_gameplayGestures.Down()) dispatch(g_gameplayGestures.OnTick(now));
 		}
-		void ProcessTouch()
+		void ProcessTouch(bool fromPlayer=false)
 		{
 			ProcessingScope guard;if(!guard.owned) return;
+			const auto top = TopTouchMenu();
+			if(fromPlayer && top.menu) return;
 			ScreenMap::BeginFrame();
 			g_events.clear();
 			TouchInput::Drain(g_events);
-			const auto top = TopTouchMenu();
 			const auto now = TouchInput::NowMs();
 			UpdateMenuState(top);
 			const auto transition=g_transition.load();
 			const bool changed=transition!=g_seenTransition;
 			g_seenTransition=transition;
 			if(changed) {g_events.clear();g_gameplayGestures.Reset();g_gameplayContact=0;g_gestures.Reset();Pad::ClearPulses();}
-			const bool gameplayAllowed=!changed && GameplayAllowed(top);
+			const char* reason=changed?"menu transition":GameplayBlockReason(top);
+			const bool gameplayAllowed=reason==nullptr;
+			if(!top.menu && reason && Config::Get().logInput) {
+				for(const auto& e:g_events) if(e.touch && e.type==TouchInput::Type::kDown) {
+					REX::INFO("gameplay: touch blocked: {} (open count={})",reason,g_openCount.load());break;
+				}
+			}
 			if(g_hiddenCursor && (top.name!="PipboyMenu" || Pad::StickActivity()!=g_cursorStickActivity || !Bridge::Send(top.menu,"mapPageActive",0,0,0,0,0,0,0,0))) RestoreMapCursor();
 
 
@@ -1217,6 +1237,13 @@ namespace Menus
 			return {}; // Unknown interactive layer: never fall through.
 		}
 		return {};
+	}
+
+	void ProcessGameplayInput()
+	{
+		const auto& cfg=Config::Get();
+		if(!cfg.enabled || !ControllerStyle() || (!cfg.gameplayTap && !cfg.gameplayHold) || LoadingPreviewActive()) return;
+		ProcessTouch(true);
 	}
 
 	void FingerDown()

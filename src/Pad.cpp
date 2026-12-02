@@ -259,7 +259,10 @@ namespace Pad
 	void SetGameplayAllowed(bool allowed){g_gameplayAllowed.store(allowed);}
 	bool PressGameplay(int action)
 	{
-		if(!g_installed || !g_gameplayAllowed || Menus::AnyTouchMenuOpen()) return false;
+		if(!g_installed || !g_gameplayAllowed || Menus::AnyTouchMenuOpen()) {
+			if(Config::Get().logInput) REX::INFO("gameplay: pad rejected installed={} allowed={} menu={}",g_installed.load(),g_gameplayAllowed.load(),Menus::AnyTouchMenuOpen());
+			return false;
+		}
 		if(action!=1 && action!=2) return false;
 		GameplayBinding::Button binding{};
 		if(const char* event=GameplayBinding::Event(GameplayBinding::Pipboy)) {
@@ -269,15 +272,16 @@ namespace Pad
 			if(map->pcGamePadMapType==RE::PC_GAMEPAD_TYPE::kOrbis)
 				mask=F4SE::InputMap::ScePadOffsetToXInput(mask);
 			binding=GameplayBinding::FromMask(mask);
-			if(!binding) {if(Config::Get().logInput) REX::INFO("gameplay: no verified gamepad binding for {}",event);return false;}
+			if(!binding) {if(Config::Get().logInput) REX::INFO("gameplay: no verified gamepad binding for {} mask={:X}",event,mask);return false;}
 		}
 		if(!binding) return false;
 		std::scoped_lock l{g_lock};
 		if(!g_gameplayAllowed || Menus::AnyTouchMenuOpen()) return false;
-		if(g_pending) return false; // never queue delayed gameplay actions
 		Pulse p{};p.gameplay=true;p.queuedAt=TouchInput::NowMs();p.holdMs=action==2?900u:70u;
 		p.buttons=binding.mask;p.lt=binding.lt;p.rt=binding.rt;
-		return Submit(p);
+		const bool submitted=Submit(p);
+		if(Config::Get().logInput) REX::INFO("gameplay: binding mask={:X} hold={}ms submitted={}",p.buttons,p.holdMs,submitted);
+		return submitted;
 	}
 	bool Installed()
 	{

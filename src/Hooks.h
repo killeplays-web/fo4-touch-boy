@@ -37,6 +37,7 @@ namespace Menus
 	Top  TopTouchMenu();            // topmost open menu that takes touch (game thread)
 	bool AnyTouchMenuOpen();        // thread-safe, cheap
 	bool InjectClicks();            // the top touch menu wants the finger as a mouse click (thread-safe)
+	void ProcessGameplayInput();    // player input receiver, gameplay only
 	void FingerDown();              // a finger touched the screen (window thread = game thread)
 }
 

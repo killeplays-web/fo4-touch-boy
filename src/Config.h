@@ -15,13 +15,6 @@ namespace Config
 		kOverride = 2   // write the finger position into MenuCursor every frame
 	};
 
-	enum class GameplayMouse : int
-	{
-		kAllow = 0,      // touches reach gameplay (fires weapon, turns camera)
-		kBlockTouch = 1, // block mouse input that looks like a finger
-		kBlockAll = 2    // block all mouse input outside supported menus
-	};
-
 	enum class InputStyle : int
 	{
 		kMouse = 0,      // touch is a mouse: cursor under the finger, mouse clicks (prompts switch to keyboard/mouse)
@@ -36,7 +29,6 @@ namespace Config
 		bool                  lockFollowsFinger{ true }; // the lock's angle follows a rotating finger (not just on/off)
 		float                 lockOpenAngle{ 90.0f };    // lock angle when fully turned (open)
 		CursorMode            cursorMode{ CursorMode::kOverride };
-		GameplayMouse         gameplayMouse{ GameplayMouse::kBlockTouch };
 		int gameplayTap{1}; // 0 none, 1 Pip-Boy tap, 2 Pip-Boy hold (light)
 		int gameplayHold{2};
 		bool gameplaySwap{false};
