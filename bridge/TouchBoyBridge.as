@@ -59,6 +59,7 @@ package
 		private var confirmationAtDown:Object;
 		private var confirmationCaptured:Boolean=false;
 		private var confirmationChoice:Object;
+		private var previewInspectAtDown:Object;
 
 		private var target:Object = null;     // what this gesture scrolls
 		private var targetKind:int = 0;       // 1 list, 2 text, 3 wheel
@@ -174,7 +175,7 @@ package
 			navStart=null;navPage=null;navAxis=0;navDX=navDY=0;navCommitted=false;
 			bookStart=null;bookOutside=false;newAtDown=null;barterSwipe=null;inventoryFocusChanged=false;
 			mapDialogAtDown=null;mapDialogOutside=false;resetNavRepeat();
-			confirmationAtDown=null;confirmationChoice=null;confirmationCaptured=false;
+			confirmationAtDown=null;confirmationChoice=null;confirmationCaptured=false;previewInspectAtDown=null;
 			if(!keepFling || velocity==0) releaseScroll();
 			releasePending=false;
 			swallowClick=false;
@@ -1182,6 +1183,35 @@ package
 			return 0;
 		}
 
+		private function inspectHint(c:DisplayObjectContainer,depth:int=0):Object
+		{
+			if(!c || depth>12 || !shown(c)) return null;
+			for(var i:int=c.numChildren-1;i>=0;--i) {
+				var d:DisplayObject=c.getChildAt(i),o:Object=d;
+				if(!shown(d) || d==this || d==parent) continue;
+				if("ButtonVisible" in o && "ButtonDisabled" in o && "ButtonText" in o &&
+					o.ButtonVisible && !o.ButtonDisabled && o.onTextClick is Function &&
+					/^\$*INSPECT$/i.test(String(o.ButtonText))) return o;
+				if(d is DisplayObjectContainer) {var h:Object=inspectHint(d as DisplayObjectContainer,depth+1);if(h) return h;}
+			}
+			return null;
+		}
+		private function previewInspect(p:Point):Object
+		{
+			if(confirmationState() || promptAt(host as DisplayObjectContainer,p)) return null;
+			var root:Object=menuRoot(),page:Object=currentPipboyPage();
+			if(page && inventoryPage()) {
+				if(!inventoryHit(p)) return null;
+				// Positive preview rectangle, not the entire blank inventory page.
+				var d:DisplayObject=childNamed(page,"ItemCard_mc");
+				if(!d || !visibleHit(d,p)) return null;
+			} else {
+				var region:Rectangle=previewRegion(null,root);
+				if(!region || !region.contains(p.x,p.y)) return null;
+			}
+			var hint:Object=inspectHint(host as DisplayObjectContainer);
+			return hint?{hint:hint,owner:page?page:root}:null;
+		}
 		private function inventoryPage():Boolean
 		{
 			var page:Object=currentPipboyPage();
@@ -1289,13 +1319,14 @@ package
 			// The engine focuses the active list. Do not send row actions to
 			// background panels underneath settings, a confirmation or MCM.
 			var f:DisplayObject=stage.focus;
-			if(!f) return null;
+			var fallback:DisplayObjectContainer=null;
+			var count:int=0;
 			for each(var name:String in ["SaveLoadHolder_mc","CharacterSelectList_mc","SettingsPanel_mc",
 				"OptionsPanel_mc","ControlsPanel_mc","HelpPanel_mc","DLCPanel_mc","InstalledContentPanel_mc","MainPanel_mc"]) {
 				var c:DisplayObjectContainer=childNamed(root,name) as DisplayObjectContainer;
-				if(shown(c) && (c==f || c.contains(f))) return c;
+				if(shown(c)) {if(f && (c==f || c.contains(f))) return c;fallback=c;++count;}
 			}
-			return null;
+			return count==1?fallback:null;
 		}
 		private function menuListHit(c:DisplayObjectContainer,p:Point):Object
 		{
@@ -1379,7 +1410,7 @@ package
 				} else if(samePrompt(g.prompt,promptIdentity(p))) invokePrompt(g.prompt.hint,p);
 				return 3;
 			}
-			if(mainState(root)!=g.state || stage.focus!==g.focus) return 3;
+			if(mainState(root)!=g.state) return 3;
 			if(g.prompt) {
 				var current:Object=promptIdentity(p);
 				if(samePrompt(g.prompt,current)) {
@@ -2003,6 +2034,8 @@ package
 							if(quantityAt(quantityGesture,p)) {quantityDrag=quantityGesture;quantitySliderCaptured=true;}
 							return true;
 						}
+						previewInspectAtDown=previewInspect(p);
+						if(previewInspectAtDown) return true;
 						// Explicit controls win before a general navigation gesture.
 						newAtDown=(pipboyTabsCompatibility && headerKind!=0)?null:newTabAt(p);
 						if(newAtDown) return true;
@@ -2060,7 +2093,7 @@ package
 							// Commit an unambiguous Pip-Boy swipe as soon as it crosses
 							// the threshold; one navigation per contact. Books stay release-driven.
 							if(!bookStart && (barterSwipe || (navPage && currentPipboyPage()==navPage)) && navAxis==1 &&
-								Math.abs(navDX)>=Math.max(44,stage.stageWidth*.055) && Math.abs(navDX)>=1.6*Math.abs(navDY)) {
+								Math.abs(navDX)>=Math.max(24,stage.stageWidth*.030) && Math.abs(navDX)>=1.35*Math.abs(navDY)) {
 								navCommitted=barterSwipe?barterStep(navDX<0?1:-1,p):changeTab(navDX<0?1:-1,false);
 								if(navCommitted) {velocity=0;pendingScroll=0;swallowClick=true;if(!barterSwipe) beginNavRepeat(p);log("navigation: committed during drag");}
 							}
@@ -2080,7 +2113,7 @@ package
 							// Mobile-style swipe: either deliberate distance or a short fast flick.
 							var dist:Number=Math.abs(navDX);
 							var horizontal:Boolean=navAxis==1 && dist>=1.5*Math.abs(navDY) &&
-								(dist>=Math.max(52,stage.stageWidth*.075) || (dist>=30 && elapsed<=350 && Math.abs(a_vx)>250));
+								(dist>=Math.max(30,stage.stageWidth*.040) || (dist>=30 && elapsed<=350 && Math.abs(a_vx)>250));
 							if(horizontal) {
 								velocity=0;pendingScroll=0;swallowClick=true;
 								if(bookStart && bookRoot()==bookStart) bookSwipe(navDX<0?1:-1);
@@ -2174,6 +2207,13 @@ package
 						}
 					}
 					mapDialogOutside=false;return 3;
+				}
+				if(previewInspectAtDown) {
+					var previewNow:Object=previewInspect(p);
+					if(previewNow && previewNow.hint===previewInspectAtDown.hint && previewNow.owner===previewInspectAtDown.owner) {
+						previewNow.hint.onTextClick(new MouseEvent(MouseEvent.CLICK));log("preview: native inspect prompt");
+					}
+					return 3;
 				}
 				if(bookStart) {
 					var book:Object=bookRoot(),outside:Boolean=bookOutside;
