@@ -12,6 +12,7 @@
 // Outside touch menus, a tap on the Deck is a left click (fires the weapon) and a drag is mouse look.
 // PlayerControls receives the whole input queue; while a finger is on the screen we hand it the queue
 // without the mouse events, then put the queue back as it was for everyone else.
+namespace Menus { bool LoadingPreviewActive(); }
 namespace InputBlock
 {
 	namespace
@@ -71,7 +72,8 @@ namespace InputBlock
 		Restore restore{saved.data(),count};
 		for (std::size_t i=0;i<count;++i) {
 			const auto& link=saved[i];
-			if (*link.event->device == RE::INPUT_DEVICE::kMouse) {
+			if (*link.event->device == RE::INPUT_DEVICE::kMouse || (Menus::LoadingPreviewActive() &&
+				*link.event->eventType==RE::INPUT_EVENT_TYPE::kCursorMove)) {
 				++removed;
 				continue;
 			}
