@@ -103,7 +103,7 @@ namespace Menus
 		float g_closeHeight=0;
 		bool g_closeInvalid=false;
 		std::uint32_t g_closeId=0;
-		bool g_singleNav=false,g_singleCommitted=false,g_singleTracking=false;
+		bool g_singleNav=false,g_singleCommitted=false,g_singleTracking=false,g_singleTrackCanceled=false;
 		MobileSwipe::Point g_singleOrigin{},g_singleStep{};
 		MobileSwipe::Axis g_singleAxis=MobileSwipe::Axis::undecided;
 		std::uint32_t g_singleId=0,g_singleStepMs=0;
@@ -781,7 +781,7 @@ namespace Menus
 
         void ResetNavigation()
         {
-            g_navPair.Reset();g_navOwned.clear();g_navBad=false;g_singleNav=false;g_singleCommitted=false;g_singleTracking=false;g_singleAxis=MobileSwipe::Axis::undecided;
+            g_navPair.Reset();g_navOwned.clear();g_navBad=false;g_singleNav=false;g_singleCommitted=false;g_singleTracking=false;g_singleTrackCanceled=false;g_singleAxis=MobileSwipe::Axis::undecided;
         }
 
         // The bottom 4% is a dedicated edge gesture zone. Consume its whole
@@ -934,7 +934,7 @@ namespace Menus
                 if(g_singleCommitted) {
                     if(g_singleTracking) {
                         Bridge::Send(top.menu,"slideCancel",0,0,0,0,0,0,0,0);
-                        g_singleTracking=false;g_singleNav=false;g_navPair.Reset();
+                        g_singleTrackCanceled=true;g_navPair.Reset();
                     }
                     return true;
                 }
@@ -958,6 +958,7 @@ namespace Menus
                 }
                 return false;
             }
+            if(g_singleCommitted && e.id!=g_singleId) return true;
             if(g_singleNav && e.id==g_singleId && (e.type==TouchInput::Type::kMove || e.type==TouchInput::Type::kUp)) {
                 const MobileSwipe::Point now{e.x,e.y};
                 const auto d=MobileSwipe::Delta(now,g_singleOrigin);
@@ -974,10 +975,12 @@ namespace Menus
                     if(!g_singleTracking && Bridge::Send(top.menu,"subSwipe",0,0,float(dir),0,0,0,0,0) && Config::Get().logInput)
                         REX::INFO("navigation: raw single subtab swipe {}",dir);
                 } else if(g_singleTracking) {
-                    if(e.type==TouchInput::Type::kUp) {
+                    if(!g_singleTrackCanceled && e.type==TouchInput::Type::kUp) {
                         Bridge::Send(top.menu,"slideFinish",0,0,float(MobileSwipe::SingleDirection(d)),0,0,0,0,0);
-                    } else if(size.w>0) {
-                        Bridge::Send(top.menu,"slideTrack",0,0,d.x/size.w,0,0,0,0,0);
+                    } else if(!g_singleTrackCanceled && size.w>0 &&
+                        !Bridge::Send(top.menu,"slideTrack",0,0,d.x/size.w,0,0,0,0,0)) {
+                        g_singleTrackCanceled=true;
+                        Bridge::Send(top.menu,"slideCancel",0,0,0,0,0,0,0,0);
                     }
                 } else if(g_singleCommitted && Config::Get().continuousTabSwipe && e.ms-g_singleStepMs>=100) {
                     const int dir=MobileSwipe::SingleDirection(MobileSwipe::Delta(now,g_singleStep),100.f);

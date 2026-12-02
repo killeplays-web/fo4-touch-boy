@@ -2235,8 +2235,9 @@ package
 				if(a_kind=="slideCancel") {if(slide) slide.cancel();return true;}
 				if(a_kind=="slideTrack") return slide!=null && navAllowed() && !confirmationState() && slide.track(menuRoot(),currentPipboyPage(),a_dy!=0,a_dx);
 				if(a_kind=="slideFinish") {
+					var stillTracking:Boolean=slide!=null && slide.finishAllowed(menuRoot(),currentPipboyPage(),a_dy!=0);
 					if(slide) slide.cancel();
-					return a_dx!=0 && !confirmationState() && changeTab(int(a_dx),a_dy!=0);
+					return stillTracking && a_dx!=0 && !confirmationState() && changeTab(int(a_dx),a_dy!=0);
 				}
 				if(a_kind=="mapCenterCancel") {cancelMapCenter();return true;}
 				if(a_kind=="mapPageActive") return mapPageActive();
@@ -2879,7 +2880,13 @@ package
 			if(perkGesture && (!perkGesture.grid.stage || !perkGesture.grid.visible ||
 				(perkGesture.ended && getTimer()-perkGesture.endMs>350))) perkGesture=null;
 			if(mapTapPoint && (getTimer()-mapTapTime>420 || !mapPageActive())) resetMapTap();
-			if(slide) slide.advance(menuRoot(),currentPipboyPage(),!navAllowed() || confirmationState()!=null || mapCount>0);
+			if(slide && slide.active) {
+				try {
+					// Main-page loading can temporarily have no CurrentPage; the
+					// bounded pending job must survive that gap, not cancel on it.
+					slide.advance(menuRoot(),currentPipboyPage(),confirmationState()!=null || mapCount>0);
+				} catch(slideError:Error) {slide.cancel();}
+			}
 			advanceMapCenter();
 			flushMapPinch();
 			flushScroll();

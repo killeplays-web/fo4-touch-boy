@@ -22,6 +22,7 @@ package {
         private var job:Object=null;
         private var tracking:Object=null;
         private var captureFailed:Boolean=false;
+        public function get active():Boolean {return job!=null || tracking!=null;}
         public function PipboySlide(owner:DisplayObjectContainer,logFn:Function) {
             layer=owner;logger=logFn;
         }
@@ -110,6 +111,13 @@ package {
                 page.x=t.baseX+t.width*amount;t.lastX=page.x;
                 return true;
             } catch(e:Error) {cancel();return false;}
+        }
+        public function finishAllowed(root:Object,page:DisplayObject,main:Boolean):Boolean {
+            try {
+                return tracking!=null && tracking.root===root && tracking.main==main &&
+                    same(tracking.current,state(root,page)) && visiblePage(page) &&
+                    page.parent===tracking.parent && Math.abs(page.x-Number(tracking.lastX))<.02;
+            } catch(e:Error) {return false;}
         }
         private function capture(p:DisplayObject,r:Rectangle):BitmapData {
             var data:BitmapData=null;
