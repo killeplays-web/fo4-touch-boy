@@ -256,8 +256,9 @@ namespace Pad
 	bool PressGameplay(int action)
 	{
 		if(!g_installed || !g_gameplayAllowed || Menus::AnyTouchMenuOpen()) return false;
-		auto binding=GameplayBinding::Raw(action);
-		if(const char* event=GameplayBinding::Event(action)) {
+		if(action!=1 && action!=2) return false;
+		GameplayBinding::Button binding{};
+		if(const char* event=GameplayBinding::Event(GameplayBinding::Pipboy)) {
 			auto* map=RE::ControlMap::GetSingleton();
 			if(!map) return false;
 			auto mask=map->GetMappedKey(event,RE::INPUT_DEVICE::kGamepad);
@@ -270,7 +271,7 @@ namespace Pad
 		std::scoped_lock l{g_lock};
 		if(!g_gameplayAllowed || Menus::AnyTouchMenuOpen()) return false;
 		if(g_pending) return false; // never queue delayed gameplay actions
-		Pulse p{};p.gameplay=true;p.queuedAt=TouchInput::NowMs();p.holdMs=70;
+		Pulse p{};p.gameplay=true;p.queuedAt=TouchInput::NowMs();p.holdMs=action==2?900u:70u;
 		p.buttons=binding.mask;p.lt=binding.lt;p.rt=binding.rt;
 		return Submit(p);
 	}
