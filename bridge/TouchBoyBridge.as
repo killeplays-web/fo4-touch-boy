@@ -2562,6 +2562,19 @@ package
 				var wasSelected:Boolean=!inventoryFocusChanged && int(list.selectedIndex)==hit.index && stage.focus==list;
 				if(list is flash.display.InteractiveObject) stage.focus=list as flash.display.InteractiveObject;
 				list.selectedIndex = hit.index;
+				// Radio tuning is a single-tap action, not the generic two-tap inventory flow.
+				// The native radio page listens to ITEM_PRESS to toggle its selected station.
+				if(controllerStyle && page && getQualifiedClassName(page).indexOf("Pipboy_RadioPage")>=0 &&
+					"List_mc" in page && Object(page).List_mc===list) {
+					var station:Object=list.selectedEntry;
+					if(!list.disableInput && !list.disableSelection && int(list.selectedIndex)==hit.index &&
+						station && "frequency" in station && (!("enabled" in station) || station.enabled)) {
+						if(list.onEntryPress is Function) list.onEntryPress(new MouseEvent(MouseEvent.CLICK));
+						else if(Object(page).ProcessUserEvent is Function) Object(page).ProcessUserEvent("Activate",false);
+						log("radio: single-tap station "+hit.index);
+					}
+					return 3;
+				}
 				// Native dialog choices are buttons, not inventory entries. A single deliberate tap
 				// invokes their own list handler, with disabled/selection checks still in Bethesda code.
 				if(getQualifiedClassName(root).indexOf("MessageBoxMenu")>=0 ||
