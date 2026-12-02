@@ -1,4 +1,15 @@
+#include "../src/GameplayBinding.h"
 #include "Gestures.h"
+#include "ContactStorage.h"
+#include "PreviewMotion.h"
+#include "LoadingMotion.h"
+#include "MeshPicking.h"
+#include "MobileSwipe.h"
+#include "ScreenProjection.h"
+#include "PromptInput.h"
+#include "NativeScreenMath.h"
+#include "RuntimePicker.h"
+#include <limits>
 
 #include <cstdio>
 #include <cstdlib>
@@ -15,7 +26,7 @@ static int g_failed = 0;
 		}                                                                 \
 	} while (0)
 
-static bool Has(const std::vector<Action>& a_list, Kind a_kind)
+static bool Has(const Gestures::ActionBatch& a_list, Kind a_kind)
 {
 	for (const auto& a : a_list) {
 		if (a.kind == a_kind) {
@@ -25,7 +36,7 @@ static bool Has(const std::vector<Action>& a_list, Kind a_kind)
 	return false;
 }
 
-static const Action* Find(const std::vector<Action>& a_list, Kind a_kind)
+static const Action* Find(const Gestures::ActionBatch& a_list, Kind a_kind)
 {
 	for (const auto& a : a_list) {
 		if (a.kind == a_kind) {
@@ -33,6 +44,27 @@ static const Action* Find(const std::vector<Action>& a_list, Kind a_kind)
 		}
 	}
 	return nullptr;
+}
+
+static void LoadingDragOnly()
+{
+	LoadingMotion::DragGate g;
+	for(float x : {30.0f,640.0f,1180.0f}) {
+		g.Reset(x,342);
+		auto d=g.Update(x,342,12);
+		CHECK(!g.dragging && d.x==0 && d.y==0);
+		d=g.Update(x+9,346,12);
+		CHECK(!g.dragging && d.x==0 && d.y==0);
+	}
+	auto d=g.Update(1200,342,12);
+	CHECK(g.dragging && d.x==0 && d.y==0);
+	d=g.Update(1204,340,12);
+	CHECK(d.x==4 && d.y==-2);
+	d=g.Update(1204,340,12);
+	CHECK(d.x==0 && d.y==0);
+	g.Reset(30,90);
+	d=g.Update(30,90,12);
+	CHECK(!g.dragging && d.x==0 && d.y==0);
 }
 
 static void Tap()
@@ -80,7 +112,20 @@ static void FlingVelocity()
 	}
 	auto up = r.OnUp(0, 200, 100);
 	const auto* e = Find(up, Kind::End);
-	CHECK(e && std::abs(e->vy - 2000.0f) < 1.0f);
+	CHECK(e && std::abs(e->vy - 1600.0f) < 1.0f);
+}
+
+static void BatchedReleaseHasNoFling()
+{
+	Recognizer r;
+	r.OnDown(0,0,100);
+	r.OnMove(0,20,200);
+	r.OnMove(0,100,201);
+	r.OnMove(0,150,201);
+	auto up=r.OnUp(0,200,202);
+	const auto* e=Find(up,Kind::End);
+	CHECK(e && e->vx==0 && e->vy==0);
+	CHECK(!Has(up,Kind::Tap));
 }
 
 static void StoppedFingerHasNoFling()
@@ -119,7 +164,8 @@ static void MissedReleaseIsClosed()
 	Recognizer r;
 	r.OnDown(0, 0, 0);
 	auto a = r.OnDown(300, 300, 50);
-	CHECK(Has(a, Kind::End));
+	CHECK(!Has(a, Kind::End));
+	CHECK(!Has(a, Kind::Tap));
 	CHECK(Has(a, Kind::Begin));
 	CHECK(r.Down());
 }
@@ -132,12 +178,274 @@ static void TouchHeuristics()
 	CHECK(!IsTouchJump(0, 0, 3, 4, 64));
 }
 
+static void PerspectiveMapping()
+{
+	using namespace ScreenProjection;
+	const Point q[4]{{0,0},{2,0},{1.5f,1},{0.5f,1}};
+	float u=0,v=0;
+	CHECK(Inverse(q,{0,0},u,v) && std::abs(u)<1e-5f && std::abs(v)<1e-5f);
+	CHECK(Inverse(q,{1.5f,1},u,v) && std::abs(u-1)<1e-5f && std::abs(v-1)<1e-5f);
+	CHECK(Inverse(q,{1,2.0f/3},u,v) && std::abs(u-0.5f)<1e-5f && std::abs(v-0.5f)<1e-5f);
+	const Point bad[4]{{0,0},{0,0},{0,0},{0,0}};
+	CHECK(!Inverse(bad,{0,0},u,v));
+}
+
+static void TriangleMapping()
+{
+	using namespace ScreenProjection;
+	const Vertex tri[3]{{{0,0},{0,0},1},{{1,0},{1,0},2},{{0,1},{0,1},1}};
+	float u=0,v=0;
+	CHECK(Triangle(tri,{0.25f,0.25f},u,v));
+	CHECK(std::abs(u-1.0f/7)<1e-5f && std::abs(v-2.0f/7)<1e-5f);
+	CHECK(!Triangle(tri,{0.9f,0.9f},u,v));
+}
+
+static void CompositePrompts()
+{
+	using namespace PromptInput;
+	CHECK(Split('J',0.2f,0.5f)=='I');
+	CHECK(Split('J',0.8f,0.5f)=='N');
+	CHECK(Split('J',0.5f,0.5f)==0);
+	CHECK(Split('q',0.1f,0.5f)=='T');
+	CHECK(Split('r',0.5f,0.1f)=='W');
+	CHECK(Split('r',0.5f,0.9f)=='V');
+	CHECK(Split('h',0.8f,0.5f)=='L');
+	CHECK(Split('A',0.5f,0.5f)=='A');
+	CHECK(Split('J',-1,0.5f)==0);
+	CHECK(Stick('F')==1 && Stick('n')==2 && Stick('A')==0);
+}
+
+static void NativeMapping()
+{
+	using namespace NativeScreenMath;
+	float x=0,y=0;
+	CHECK(ImagePoint(0.5f,0.25f,0.05f,-0.05f,876,700,x,y));
+	CHECK(std::abs(x-481.8f)<0.001f && std::abs(y-140)<0.001f);
+	CHECK(!ImagePoint(0.99f,0.5f,0.02f,0,876,700,x,y));
+	CHECK(!ImagePoint(std::numeric_limits<float>::quiet_NaN(),0.5f,0,0,876,700,x,y));
+	CHECK(!ImagePoint(0.5f,0.5f,0,0,0,700,x,y));
+	CHECK(ViewportPoint(438,350,876,700,876,700,32,0,810,700,x,y));
+	CHECK(std::abs(x-406)<0.001f && std::abs(y-350)<0.001f);
+	CHECK(!ViewportPoint(10,350,876,700,876,700,32,0,810,700,x,y));
+	CHECK(!ViewportPoint(875,350,876,700,876,700,32,0,810,700,x,y));
+	CHECK(!ViewportPoint(438,350,876,700,876,700,32,0,std::numeric_limits<float>::quiet_NaN(),700,x,y));
+}
+
+static void RuntimeBackendSelection()
+{
+	using namespace RuntimePicker;
+	Addresses baseline{},rd{};
+	for(std::size_t i=0;i<ids.size();++i) baseline[i]=rd[i]=100+i;
+	CHECK(Select(0,baseline,rd)==Decision::baseline);
+	CHECK(Select(1,baseline,rd)==Decision::verifiedRD);
+	CHECK(Select(2,baseline,rd)==Decision::verifiedRD);
+	rd[5]=0;
+	CHECK(Select(1,baseline,rd)==Decision::baseline);
+	CHECK(Select(2,baseline,rd)==Decision::disabled);
+	rd[5]=baseline[5]+1;
+	CHECK(Select(1,baseline,rd)==Decision::baseline);
+	CHECK(Select(2,baseline,rd)==Decision::disabled);
+	baseline[5]=rd[5]=0;
+	CHECK(Select(2,baseline,rd)==Decision::disabled);
+}
+
+static void RealMeshPicking()
+{
+    using namespace MeshPicking;
+    const Vertex a{{0,0,2},0,0}, b{{2,0,2},1,0}, c{{0,2,2},0,1};
+    Hit h{};
+    CHECK(Triangle({0,0,0},{.25f,.25f,1},a,b,c,h));
+    CHECK(std::abs(h.u-.25f)<1e-5f && std::abs(h.v-.25f)<1e-5f);
+    // Narrower FOV/closer view: a new ray aims at the same local triangle point.
+    Hit closer{};
+    CHECK(Triangle({0,0,1},{.5f,.5f,1},a,b,c,closer));
+    CHECK(std::abs(closer.u-h.u)<1e-5f && std::abs(closer.v-h.v)<1e-5f);
+    Hit miss{};
+    CHECK(!Triangle({0,0,0},{2,2,1},a,b,c,miss));
+    CHECK(!Triangle({0,0,0},{0,0,-1},a,b,c,miss));
+    CHECK(!Triangle({0,0,0},{0,0,1},a,a,a,miss));
+    const Vertex t1{{0,0,4},.2f,.2f},t2{{4,0,4},.9f,.2f},t3{{0,4,4},.2f,.9f};
+    Hit nearest{};
+    CHECK(Triangle({0,0,0},{.25f,.25f,1},t1,t2,t3,nearest));
+    CHECK(Triangle({0,0,0},{.25f,.25f,1},a,b,c,nearest));
+    CHECK(std::abs(nearest.depth-2)<1e-5f);
+    CHECK(!Triangle({0,0,0},{.25f,.25f,1},t1,t2,t3,nearest));
+    CHECK(Half(0x3c00)==1.f && Half(0x3800)==.5f && Half(0xbc00)==-1.f);
+    CHECK(!std::isfinite(Half(0x7c00)));
+    std::uint8_t raw[20]{};
+    float pos[3]{1,2,3};std::memcpy(raw,pos,12);
+    std::uint16_t uv[2]{0x3800,0x3c00};std::memcpy(raw+16,uv,4);
+    std::vector<Vertex> decoded;
+    CHECK(Decode(raw,sizeof(raw),20,16,true,1,decoded));
+    CHECK(decoded.size()==1 && decoded[0].p.z==3 && decoded[0].u==.5f && decoded[0].v==1.f);
+    const auto capacity=decoded.capacity();
+    for(int i=0;i<1000;++i) {CHECK(Decode(raw,sizeof(raw),20,16,true,1,decoded));CHECK(decoded.capacity()==capacity);}
+    CHECK(!Decode(raw,sizeof(raw),20,std::numeric_limits<std::size_t>::max(),true,1,decoded));CHECK(decoded.empty());
+    CHECK(!Decode(raw,19,20,16,true,1,decoded));
+    CHECK(!Decode(raw,sizeof(raw),20,19,true,1,decoded));
+    CHECK(!Decode(raw,sizeof(raw),20,16,true,2,decoded));
+    std::uint16_t packed[6]{0x3c00,0x4000,0x4200,0,0x3800,0x3c00};
+    CHECK(Decode(reinterpret_cast<const std::uint8_t*>(packed),sizeof(packed),12,8,false,1,decoded));
+    CHECK(decoded.size()==1 && decoded[0].p.z==3 && decoded[0].u==.5f);
+    packed[4]=0x7e00;
+    CHECK(!Decode(reinterpret_cast<const std::uint8_t*>(packed),sizeof(packed),12,8,false,1,decoded));
+    CHECK(decoded.empty());CHECK(decoded.capacity()==capacity);
+}
+
+static void MobileNavigation()
+{
+    using namespace MobileSwipe;
+    CHECK(InspectEdge({40,400},1280,800));
+    CHECK(InspectEdge({1240,400},1280,800));
+    CHECK(InspectEdge({640,40},1280,800));
+    CHECK(!InspectEdge({640,760},1280,800));
+    CHECK(!InspectEdge({640,400},1280,800));
+    CHECK(InspectBackTap({40,400},{45,404},1280,800,150));
+    CHECK(!InspectBackTap({40,400},{60,440},1280,800,150));
+    CHECK(!InspectBackTap({40,400},{40,400},1280,800,351));
+    CHECK(BottomEdge({640,780},800));
+    CHECK(!BottomEdge({640,760},800));
+    CHECK(CloseSwipe({640,790},{650,525},800));
+    CHECK(!CloseSwipe({640,790},{650,527},800));
+    CHECK(!CloseSwipe({640,790},{900,500},800));
+    CHECK(!CloseSwipe({640,700},{640,350},800));
+    CHECK(CloseSwipe({100,1060},{100,700},1080));
+    CHECK(Lock({2,3},12)==Axis::undecided);
+    CHECK(Lock({20,4},12)==Axis::horizontal);
+    CHECK(Lock({4,20},12)==Axis::vertical);
+    CHECK(Lock({12,12},12)==Axis::undecided);
+    CHECK(Lock({30,30},12)==Axis::vertical);
+    CHECK(SingleDirection({25,0})==0 && SingleDirection({26,0})==-1);
+    CHECK(Direction({26,0},{26,0})==-1);
+    CHECK(Direction({25,0},{26,0})==0);
+    CHECK(Direction({-100,-65},{-113,98})==0);
+    CHECK(Direction({-100,-30},{-113,45})==1);
+    CHECK(Direction({-80,5},{80,8})==0);
+    CHECK(Direction({-80,5},{-90,8},55)==1);
+    CHECK(Direction({80,5},{90,8},55)==-1);
+    CHECK(Direction({80,5},{-90,8},55)==0);
+    CHECK(Direction({80,5},{10,8},55)==0);
+    CHECK(Direction({80,80},{90,90},55)==0);
+    CHECK(Direction({80,5},{180,8},55)==0);
+    Pair p;
+    p.Begin(1,{200,200},100);
+    CHECK(p.Join(2,{300,200},160));
+    p.Move(1,{120,201});p.Move(2,{220,203});
+    CHECK(p.End(1,{120,201},300)==0 && p.active);
+    CHECK(p.End(2,{220,203},320)==1 && !p.active);
+    p.Begin(1,{200,200},100);CHECK(!p.Join(2,{300,200},400));
+    p.Begin(1,{200,200},100);p.Move(1,{230,200});CHECK(!p.Join(2,{300,200},150));
+    p.Begin(1,{200,200},100);CHECK(p.Join(2,{300,200},150));p.bad=true;
+    CHECK(p.End(1,{120,200},300)==0);CHECK(p.End(2,{220,200},320)==0);
+    p.Begin(1,{200,200},100);CHECK(p.Join(2,{300,200},150));
+    CHECK(p.End(1,{120,200},300)==0);CHECK(p.End(2,{220,200},600)==0);
+    p.Begin(1,{200,200},100);CHECK(p.Join(2,{300,200},150));
+    CHECK(p.End(1,{120,200},300)==0);CHECK(p.End(2,{380,200},320)==0);
+}
+
+static void ResetStress()
+{
+    Gestures::Recognizer r;
+    for(std::uint32_t i=0;i<20000;++i) {
+        r.OnDown(10,10,i*20);r.OnMove(50,10,i*20+5);r.Reset();
+        CHECK(!r.Down() && !r.Dragging());CHECK(r.OnUp(50,10,i*20+8).empty());
+    }
+}
+
+static void GameplayBindings()
+{
+    using namespace GameplayBinding;
+    CHECK(Parse("legacy",1)==Pipboy);CHECK(Parse("Pip-Boy",0)==Pipboy);
+    CHECK(Parse("Legacy",2)==Flashlight);CHECK(Parse("Flashlight",0)==Flashlight);
+    CHECK(Parse("Fire",0)==Fire && Fire!=Flashlight);
+    CHECK(std::string_view(Event(Flashlight))=="Pipboy" && HoldMs(Flashlight)==900);
+    CHECK(std::string_view(Event(Fire))=="PrimaryAttack" && HoldMs(Fire)==70);
+    CHECK(std::string_view(Event(Pause))=="Pause" && std::string_view(Event(Favorites))=="Quickkeys");
+    CHECK(!Event(A) && Raw(A).mask==0x1000 && HoldMs(A)==70);
+    CHECK(!Event(None) && !Raw(None));
+    CHECK(Parse("Pause",0)==Pause);CHECK(Parse("Favorites",0)==Favorites);
+    CHECK(Parse("dpad-left",0)==DpadLeft);CHECK(Parse("VATS",1)==None);
+    CHECK(Parse("typo",1)==None);CHECK(Parse("",-1)==None);
+    CHECK(Raw(Start).mask==0x10);CHECK(Raw(View).mask==0x20);
+    CHECK(Raw(LT).lt==255 && !Raw(LT).mask);CHECK(Raw(RT).rt==255);
+    CHECK(!FromMask(0xff));CHECK(!FromMask(3));CHECK(!Raw(Pipboy));
+    Gestures::Recognizer r;
+    r.OnDown(10,10,0);r.Reset();CHECK(r.OnUp(10,10,100).empty());
+    r.OnDown(10,10,100);CHECK(r.OnTick(800).size()==1);CHECK(r.OnTick(900).empty());
+    for(const auto& a:r.OnUp(10,10,1000)) CHECK(a.kind!=Gestures::Kind::Tap);
+}
+
+static void BoundedGestureStorage()
+{
+    using namespace Gestures;
+    Recognizer r;
+    r.OnDown(0,0,0);
+    auto release=r.OnUp(0,30,40);
+    CHECK(release.size()==3);
+    auto it=release.begin();
+    CHECK(it[0].kind==Kind::DragStart && it[1].kind==Kind::Drag && it[2].kind==Kind::End);
+    Settings settings{};
+    settings.velocityWindowMs=1000;
+    r.SetSettings(settings);
+    r.OnDown(0,0,100);
+    for(std::uint32_t i=1;i<=500;++i) r.OnMove(float(i),0,100+i);
+    auto end=r.OnUp(501,0,601);
+    CHECK(Has(end,Kind::End));
+    r.Reset();CHECK(r.OnUp(0,0,602).empty());
+    r.OnDown(0,0,700);
+    auto tap=r.OnUp(0,0,710);
+    CHECK(tap.size()==2 && Has(tap,Kind::Tap));
+}
+
+static void FixedContacts()
+{
+    Contacts::Map<int> m;
+    for(std::uint32_t i=16;i>0;--i) CHECK(m.put(i,int(i)));
+    CHECK(m.size()==Contacts::capacity && !m.put(99,99));
+    CHECK(m.put(16,42) && m.find(16)->second==42);
+    CHECK(m.begin()->first==1 && !m.contains(99));
+    m.erase(8);CHECK(!m.contains(8) && m.size()==15);
+    CHECK(m.put(99,99) && m.size()==16);
+    m.erase(m.begin());CHECK(!m.contains(1));
+    m.clear();CHECK(m.empty());CHECK(m.put(0,7));
+    CHECK(m.find(0)->second==7);
+    Contacts::Set s;CHECK(s.insert(0));CHECK(s.insert(0));s.erase(0);CHECK(s.empty());
+}
+
+static void PreviewBatches()
+{
+    PreviewMotion::PinchBatch pinch;
+    pinch.Add(.1f,.2f,std::log(1.1f));pinch.Add(.2f,-.1f,std::log(1.2f));
+    auto pd=pinch.Take();CHECK(std::abs(pd.x-.3f)<1e-5f && std::abs(pd.y-.1f)<1e-5f && std::abs(std::exp(pd.logScale)-1.32f)<1e-5f);
+    pd=pinch.Take();CHECK(pd.x==0 && pd.y==0 && pd.logScale==0);
+    PreviewMotion::Batch b;
+    b.Add(4,7);b.Add(-1,3);auto d=b.Take();CHECK(d.x==3 && d.y==10);
+    d=b.Take();CHECK(d.x==0 && d.y==0);
+    b.Add(500,-500);d=b.Take();CHECK(d.x==120 && d.y==-120);
+    b.Add(std::numeric_limits<float>::infinity(),4);d=b.Take();CHECK(d.x==0 && d.y==0);
+    b.Add(2,2);b.Clear();d=b.Take();CHECK(d.x==0 && d.y==0);
+}
+
 int main()
 {
+    PreviewBatches();
+    FixedContacts();
+    BoundedGestureStorage();
+    GameplayBindings();
+    ResetStress();
+	MobileNavigation();
+	RealMeshPicking();
+	LoadingDragOnly();
+	RuntimeBackendSelection();
+	NativeMapping();
+	CompositePrompts();
+	TriangleMapping();
+	PerspectiveMapping();
 	Tap();
 	SlowPressIsNotTap();
 	DragFollowsFinger();
 	FlingVelocity();
+	BatchedReleaseHasNoFling();
 	StoppedFingerHasNoFling();
 	LongPress();
 	DragCancelsLongPress();

@@ -29,12 +29,15 @@ namespace Menus
 	{
 		RE::IMenu*  menu{ nullptr };
 		std::string name;
+		Scaleform::Ptr<RE::IMenu> keepAlive;
 	};
 
+	void SetVerifiedPreviewRuntime(bool verified);
 	void Install();                 // UI frame hook + MenuCursor hooks
 	Top  TopTouchMenu();            // topmost open menu that takes touch (game thread)
 	bool AnyTouchMenuOpen();        // thread-safe, cheap
 	bool InjectClicks();            // the top touch menu wants the finger as a mouse click (thread-safe)
+	void ProcessGameplayInput();    // player input receiver, gameplay only
 	void FingerDown();              // a finger touched the screen (window thread = game thread)
 }
 
@@ -48,23 +51,26 @@ namespace Bridge
 
 	// controller-style tap: -1 no bridge, 0 nothing selectable, 1 selected an entry, 2 entry already selected
 	int  Tap(RE::IMenu* a_menu, float a_x, float a_y, float a_clientW, float a_clientH);
-	// a click only the Flash movie sees (no keyboard/mouse prompt switch)
-	void FlashClick(RE::IMenu* a_menu, float a_x, float a_y, float a_clientW, float a_clientH, bool a_menuCoords);
+	bool TapPrompt(RE::IMenu* a_menu,float x,float y,float w,float h);
+	// 3D menus: position on the menu's a_w x a_h image -> Flash stage coordinates (pass those on with size 0x0)
+	bool ToStage(RE::IMenu* a_menu, float a_w, float a_h, float& a_x, float& a_y);
+	// a click only the Flash movie sees (no keyboard/mouse prompt switch); a_x/a_y are within a_w x a_h
+	void FlashClick(RE::IMenu* a_menu, float a_x, float a_y, float a_w, float a_h);
 }
 
 namespace ScreenMap
 {
+	void BeginFrame(); // clear same-frame hit-test cache
+	void BeginGesture(bool stableMap=false);
+	void EndGesture();
+	void ReleaseScratch();
+	void SetVerifiedRuntime(bool a_supported); // set once from F4SE's load interface
 	bool Is3DMenu(const std::string& a_menu);  // drawn on a 3D screen: PipboyMenu, TerminalMenu
 	// an object's position on the display (0..1, top-down), using the camera of the scene it is in
 	bool ProjectObject(RE::NiAVObject* a_obj, float& a_x, float& a_y);
 	// finger (client pixels) -> menu coordinates; false if the screen can't be found or the finger is off it
 	bool Map(const std::string& a_menu, float a_fingerX, float a_fingerY, float a_clientW, float a_clientH,
 		float& a_menuX, float& a_menuY, bool a_log);
-}
-
-namespace Probe
-{
-	void OnPipboyTap(float a_fingerX, float a_fingerY, float a_clientW, float a_clientH);  // diagnostics
 }
 
 namespace InputBlock

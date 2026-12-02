@@ -1,397 +1,295 @@
 #include "Hooks.h"
-
 #include "Config.h"
+#include "NativeScreenMath.h"
+#include "RuntimePicker.h"
+#include <RE/B/BSUtilities.h>
 
-#include <RE/B/BSSceneGraph.h>
-#include <RE/B/BSGeometry.h>
+#include <RE/I/Interface3D.h>
+#include <RE/P/PowerArmor.h>
+#include <RE/P/PowerArmorGeometry.h>
+#include <RE/S/SceneGraph.h>
+#include <RE/B/BSGraphics.h>
 
-#include <cctype>
 #include <cmath>
-#include <numbers>
-#include <string>
+#include <array>
+#include <cstring>
+#include <cstdint>
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#define NOGDI
+#include <Windows.h>
 
-// Finger on the display -> position on a menu that the game draws onto a 3D screen.
-//
-//   PipboyMenu   - the wrist model's "Screen:0" mesh (876x700). The first-person body lives in its own scene
-//                  graph with its own camera, so the screen is projected with that camera.
-//   TerminalMenu - the screen mesh of the terminal the player is using (826x700), found through the player's
-//                  occupied furniture (terminals are furniture), projected with the world camera.
-//
-// Every touch:
-//   1. find the screen mesh and its bounding sphere (centre, radius) in the first-person tree;
-//   2. project its centre and a point along each local axis onto the display;
-//   3. the axis that barely moves on screen faces the camera; the other two span the screen;
-//   4. solve finger = centre + s * axisU + t * axisV  ->  (s, t) in -1..1  ->  menu coordinates.
-// FOV changes, arm sway and power armor need nothing special: the game's own projection is used.
+// Verified against Fallout4.exe 1.11.240.0 and its Address Library.
+// Both PipboyMenu::ProcessMessage and TerminalMenu::ProcessMessage use
+// these four functions. Never call them from the WndProc or render thread.
+namespace LegacyScreenMap
+{
+	void BeginFrame();
+	void ReleaseScratch();
+	int MeshMap(float,float,float,float,float&,float&,bool);
+	bool Map(const std::string&,float,float,float,float,float&,float&,bool);
+}
+
 namespace ScreenMap
 {
 	namespace
 	{
-		struct Screen2D
+		enum class Result { unavailable, miss, hit };
+		bool g_verifiedRuntime = false;
+		struct CachedPick { bool valid{},hit{}; bool pipboy{};float fx{},fy{},cw{},ch{},x{},y{}; };
+		thread_local std::array<CachedPick,8> g_pickCache{};
+		thread_local std::size_t g_pickIndex=0;
+		enum class Route { undecided, mesh, native, projection, rejected };
+		thread_local Route g_route=Route::undecided;
+		thread_local bool g_gesture=false;
+		thread_local bool g_stableMap=false;
+
+		using TargetFn = void (*)(RE::NiAVObject*);
+		using PickFn = bool (*)(RE::NiCamera*, bool, float, float);
+		using CoordsFn = bool (*)(float*,float*);
+
+		// All addresses (including the small shared-state transaction) are
+		// Address Library IDs verified in the supplied executable, not absolute VAs.
+		struct Native
 		{
-			float x, y;
+			REL::Relocation<TargetFn> target{RuntimePicker::Address(2249729)};
+			REL::Relocation<PickFn> pick{RuntimePicker::Address(2249730)};
+			REL::Relocation<CoordsFn> uv{RuntimePicker::Address(2249727)};
+			REL::Relocation<CoordsFn> refract{RuntimePicker::Address(2249728)};
+			REL::Relocation<RE::NiAVObject**> oldTarget{RuntimePicker::Address(2701727)};
+			REL::Relocation<bool*> hit{RuntimePicker::Address(2701726)};
+			REL::Relocation<float*> u{RuntimePicker::Address(2665232)}, v{RuntimePicker::Address(2665233)};
+			REL::Relocation<float*> du{RuntimePicker::Address(2701724)}, dv{RuntimePicker::Address(2701725)};
+			REL::Relocation<float*> lastU{RuntimePicker::Address(2701737)}, lastV{RuntimePicker::Address(2701738)};
+			REL::Relocation<float*> glass{RuntimePicker::Address(4784682)}, strength{RuntimePicker::Address(4784684)};
+			REL::Relocation<float*> paGlass{RuntimePicker::Address(4784811)}, paStrength{RuntimePicker::Address(4784813)};
+			REL::Relocation<RE::TESObjectREFR**> terminalRef{RuntimePicker::Address(4804454)};
+			REL::Relocation<std::uint32_t*> width{RuntimePicker::Address(2787932)}, height{RuntimePicker::Address(2787933)};
+
+			bool Valid() const
+			{
+				// Validate all four entry points and both original relative calls.
+				constexpr unsigned char setSig[]{0x48,0x89,0x0d,0x61,0xbd,0x28,0x02,0xc3};
+				constexpr unsigned char pickSig[]{0x4c,0x8b,0xdc,0x49,0x89,0x5b,0x08,0x49,0x89,0x73,0x10};
+				constexpr unsigned char coordSig[]{0x33,0xc0,0x89,0x02,0x89,0x01,0x48,0x39,0x05};
+				auto matches=[](std::uintptr_t addr,const auto& sig){return std::memcmp(reinterpret_cast<const void*>(addr),sig,sizeof(sig))==0;};
+				auto callsPicker=[&](std::uintptr_t addr) {
+					auto* p=reinterpret_cast<const unsigned char*>(addr);
+					if(*p!=0xe8) return false;
+					std::int32_t rel{};std::memcpy(&rel,p+1,4);
+					return addr+5+rel==pick.address();
+				};
+				REL::Relocation<std::uintptr_t> pip{RuntimePicker::Address(2224181)}, term{RuntimePicker::Address(2224614)};
+				return matches(target.address(),setSig)&&matches(pick.address(),pickSig)&&
+					matches(uv.address(),coordSig)&&matches(refract.address(),coordSig)&&
+					callsPicker(pip.address()+0x513)&&callsPicker(term.address()+0x8ad);
+			}
 		};
 
-		std::string Lower(std::string a_text)
+		struct PickContext
 		{
-			for (auto& c : a_text) {
-				c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-			}
-			return a_text;
-		}
-
-		bool IsScreenName(const std::string& a_name)
-		{
-			if (a_name == "Screen:0") {
-				return true;
-			}
-			const auto n = Lower(a_name);
-			return n.find("screen") != std::string::npos && n.find("glow") == std::string::npos &&
-			       n.find("dust") == std::string::npos && n.find("stealth") == std::string::npos &&
-			       n.find("frame") == std::string::npos && n.find("bezel") == std::string::npos;
-		}
-
-		// once per terminal: every geometry in its model, to learn the screen mesh names of all terminal models
-		void LogGeometry(RE::NiAVObject* a_obj, int a_depth = 0)
-		{
-			if (!a_obj || a_depth > 32) {
-				return;
-			}
-			if (auto* geom = a_obj->IsGeometry()) {
-				REX::INFO("screen map:   geometry '{}' radius {:.2f}{}", a_obj->GetName().c_str(), geom->modelBound.fRadius,
-					IsScreenName(a_obj->GetName().c_str()) ? "  <- screen" : "");
-			}
-			if (auto* node = a_obj->IsNode()) {
-				for (auto& child : node->children) {
-					LogGeometry(child.get(), a_depth + 1);
-				}
-			}
-		}
-
-		RE::NiAVObject* TerminalRoot(bool a_log)
-		{
-			auto* player = RE::PlayerCharacter::GetSingleton();
-			if (!player || !player->currentProcess) {
-				return nullptr;
-			}
-			const auto ref = player->currentProcess->GetOccupiedFurniture().get();
-			auto* root = ref ? ref->Get3D() : nullptr;
-			static std::uint32_t loggedRef = 0;
-			if (a_log && ref && ref->GetFormID() != loggedRef) {
-				loggedRef = ref->GetFormID();
-				REX::INFO("screen map: terminal {:08X} '{}', 3D {}", ref->GetFormID(),
-					root ? root->GetName().c_str() : "", static_cast<void*>(root));
-				LogGeometry(root);
-			} else if (a_log && !ref) {
-				REX::INFO("screen map: the player is not using a terminal (no occupied furniture)");
-			}
-			return root;
-		}
-
-		RE::BSGeometry* FindScreen(RE::NiAVObject* a_obj, int a_depth = 0)
-		{
-			if (!a_obj || a_depth > 48) {
-				return nullptr;
-			}
-			if (auto* geom = a_obj->IsGeometry(); geom && IsScreenName(a_obj->GetName().c_str())) {
-				return geom;
-			}
-			if (auto* node = a_obj->IsNode()) {
-				// exact name first, at this level
-				for (auto& child : node->children) {
-					if (child && std::string(child->GetName().c_str()) == "Screen:0" && child->IsGeometry()) {
-						return child->IsGeometry();
-					}
-				}
-				for (auto& child : node->children) {
-					if (auto* found = FindScreen(child.get(), a_depth + 1)) {
-						return found;
-					}
-				}
-			}
-			return nullptr;
-		}
-
-		RE::NiCamera* SceneCamera(RE::NiAVObject* a_obj)
-		{
-			for (auto* p = a_obj; p; p = p->parent) {
-				if (auto* graph = netimmerse_cast<RE::BSSceneGraph*>(p)) {
-					return graph->camera.get();
-				}
-			}
-			return nullptr;
-		}
-
-		bool Project(RE::NiCamera* a_cam, const RE::NiPoint3& a_pt, Screen2D& a_out)
-		{
-			float x = 0, y = 0, z = 0;
-			if (!a_cam->WorldPtToScreenPt3(a_pt, x, y, z, 1e-5f) || z < 0) {
-				return false;
-			}
-			a_out = { x, 1.0f - y };  // port is bottom-up; the finger is top-down
-			return true;
-		}
-
-		// ---- the first-person view -------------------------------------------------------------------------
-		// The first-person body is not in world space: it lives around the origin of its own space, with the
-		// axes of the world and the eye at the first-person skeleton's "Camera" node. It is drawn with the view
-		// direction of the world camera and the first-person FOV. So the view is built here: eye from that
-		// node, axes from the world camera, frustum from the world camera scaled to the first-person FOV.
-		struct View
-		{
-			RE::NiPoint3 eye, dir, up, right;
-			float        l, r, t, b;
+			RE::NiCamera* camera{};
+			RE::NiAVObject* screen{};
+			bool firstPerson{};
+			float thickness{},refraction{};
 		};
 
-		float Dot(const RE::NiPoint3& a_a, const RE::NiPoint3& a_b) { return a_a.x * a_b.x + a_a.y * a_b.y + a_a.z * a_b.z; }
-
-		bool ProjectView(const View& a_view, const RE::NiPoint3& a_pt, Screen2D& a_out)
+		// Match the original menu's three branches: actual furniture terminal,
+		// wrist/handheld Pip-Boy, or power-armor renderer. Do not infer FOV.
+		PickContext Context(Native& n,RE::IMenu* menu,bool terminal)
 		{
-			const RE::NiPoint3 d{ a_pt.x - a_view.eye.x, a_pt.y - a_view.eye.y, a_pt.z - a_view.eye.z };
-			const float depth = Dot(d, a_view.dir);
-			if (depth <= 0.01f) {
-				return false;
+			PickContext c{};
+			auto* player=RE::PlayerCharacter::GetSingleton();
+			auto* world=RE::Main::GetWorldRootNode();
+			if(!player || !world) return c;
+			RE::NiAVObject* root=nullptr;
+			RE::BSFixedString name{"Screen:0"};
+			if(terminal) {
+				if(!*n.terminalRef) return c;
+				root=(*n.terminalRef)->GetCurrent3D();
+				c.camera=world->camera.get();
+			} else if(!RE::PowerArmor::ActorInPowerArmor(*player)) {
+				root=player->Get3D(true);
+				c.camera=world->camera.get();c.firstPerson=true;
+				c.thickness=*n.glass;c.refraction=*n.strength;
+			} else {
+				auto* pa=RE::PowerArmorGeometry::GetSingleton();
+				root=pa?pa->pipboyPAGlass.get():nullptr;
+				auto* renderer=RE::Interface3D::Renderer::GetByName(menu->customRendererName);
+				if(renderer) c.camera=renderer->nativeAspect.get();
+				c.thickness=*n.paGlass;c.refraction=*n.paStrength;
 			}
-			const float u = Dot(d, a_view.right) / depth;
-			const float v = Dot(d, a_view.up) / depth;
-			a_out = { (u - a_view.l) / (a_view.r - a_view.l), 1.0f - (v - a_view.b) / (a_view.t - a_view.b) };
-			return true;
+			if(root) c.screen=RE::BSUtilities::GetObjectByName(root,name,true,true);
+			return c;
 		}
 
-		RE::NiPoint3 Column(const RE::NiMatrix3& a_m, int a_c)
+		// Scope the side effects to a single synchronous UI input calculation.
+		// Native picker already restores the camera FOV. Restore the physical
+		// cursor and all seven picking globals that this function writes.
+		struct PickState
 		{
-			const auto pick = [&](const RE::NiPoint4& a_row) { return a_c == 0 ? a_row.x : a_c == 1 ? a_row.y : a_row.z; };
-			return { pick(a_m.entry[0]), pick(a_m.entry[1]), pick(a_m.entry[2]) };
-		}
+			Native& n;
+			RE::MenuCursor& cursor;
+			std::int32_t x,y;
+			std::uint32_t registrations;
+			RE::NiAVObject* target;
+			bool hit;
+			float u,v,du,dv,lastU,lastV;
+			PickState(Native& api,RE::MenuCursor& c):
+				n(api),cursor(c),x(c.cursorPosX),y(c.cursorPosY),registrations(c.registeredCursors),target(*api.oldTarget),
+				hit(*api.hit),u(*api.u),v(*api.v),du(*api.du),dv(*api.dv),lastU(*api.lastU),lastV(*api.lastV) {
+				if(!cursor.registeredCursors) cursor.registeredCursors=1;
+			}
+			~PickState()
+			{
+				cursor.cursorPosX=x;cursor.cursorPosY=y;cursor.registeredCursors=registrations;
+				n.target(target);*n.hit=hit;*n.u=u;*n.v=v;*n.du=du;*n.dv=dv;*n.lastU=lastU;*n.lastV=lastV;
+			}
+		};
 
-		RE::NiPoint3 Row(const RE::NiMatrix3& a_m, int a_r)
+		Result NativeMap(const std::string& menuName,float fx,float fy,float cw,float ch,float& x,float& y,bool log)
 		{
-			return { a_m.entry[a_r].x, a_m.entry[a_r].y, a_m.entry[a_r].z };
+			// Do not even resolve private picker IDs on an unverified runtime.
+			if(!g_verifiedRuntime) {if(log) REX::INFO("native pick {} unavailable: unsupported runtime",menuName);return Result::unavailable;}
+			if(!RuntimePicker::Enabled()) {if(log) REX::INFO("native pick {} disabled by strict Runtime Database cross-check",menuName);return Result::unavailable;}
+			static Native n;
+			static const bool verified=n.Valid();
+			static bool reported=false;
+			if(!reported) {
+				reported=true;
+				REX::INFO("native screen picker: verified 1.11.240 call sites = {}",verified);
+			}
+			if(!verified) {if(log) REX::INFO("native pick {} unavailable: signature validation failed",menuName);return Result::unavailable;}
+			auto* main=RE::Main::GetSingleton();
+			// UI input is processed on the game thread. Never run native picking
+			// from a worker, even when a movie is created there.
+			if(!main || main->threadID!=::GetCurrentThreadId()) {
+				if(log) REX::INFO("native pick {} unavailable: main thread {} current {}",menuName,main?main->threadID:0,::GetCurrentThreadId());
+				return Result::unavailable;
+			}
+			auto* cursor=RE::MenuCursor::GetSingleton();
+			auto* ui=RE::UI::GetSingleton();
+			if(!cursor || !ui || !*n.width || !*n.height || *n.width>16384 || *n.height>16384) {
+				if(log) REX::INFO("native pick {} unavailable: cursor registrations={} dimensions={}x{}",menuName,cursor?cursor->registeredCursors:0,*n.width,*n.height);
+				return Result::unavailable;
+			}
+			auto menu=ui->GetMenu(menuName);
+			if(!menu || !menu->OnStack() || !menu->uiMovie) {
+				if(log) REX::INFO("native pick {} unavailable: menu not on stack or movie absent",menuName);
+				return Result::unavailable;
+			}
+			auto c=Context(n,menu.get(),menuName=="TerminalMenu");
+			if(!c.screen || !c.camera || !c.screen->IsGeometry() || !std::isfinite(c.thickness) || !std::isfinite(c.refraction)) {
+				if(log) REX::INFO("native pick {} unavailable: screen={} camera={}",menuName,c.screen!=nullptr,c.camera!=nullptr);
+				return Result::unavailable;
+			}
+			PickState saved(n,*cursor);
+			cursor->cursorPosX=static_cast<std::int32_t>(std::lround(fx/cw*float(*n.width)));
+			cursor->cursorPosY=static_cast<std::int32_t>(std::lround(fy/ch*float(*n.height)));
+			n.target(c.screen);
+			if(!n.pick(c.camera,c.firstPerson,c.thickness,c.refraction)) {
+				if(log) REX::INFO("native pick {} miss at ({:.0f},{:.0f}) screen '{}' camera={} registrations={} dimensions={}x{} glass={} strength={}",menuName,fx,fy,c.screen->GetName().c_str(),static_cast<void*>(c.camera),saved.registrations,*n.width,*n.height,c.thickness,c.refraction);
+				return Result::miss;
+			}
+			float u=0,v=0,du=0,dv=0;
+			if(!n.uv(&u,&v) || !n.refract(&du,&dv)) {
+				if(log) REX::INFO("native pick {} coordinate getters rejected hit",menuName);
+				return Result::miss;
+			}
+			const auto& tune=menuName=="PipboyMenu"?Config::Get().pipboy:Config::Get().terminal;
+			// Existing Bridge expects coordinates normalized to its supplied
+			// image size; it uses the movie's actual buffer size/viewport.
+			if(!NativeScreenMath::ImagePoint(u,v,du,dv,tune.menuW,tune.menuH,x,y)) {
+				if(log) REX::INFO("native pick {} outside image: uv=({},{}) correction=({},{})",menuName,u,v,du,dv);
+				return Result::miss;
+			}
+			if(log) REX::INFO("native pick {} hit UV ({:.5f},{:.5f}) refraction ({:.5f},{:.5f}) firstPerson={} -> ({:.1f},{:.1f})",
+				menuName,u,v,du,dv,c.firstPerson,x,y);
+			if(log)
+				REX::INFO("native pick diagnostics: screen '{}' renderer '{}' screen {}x{} cursor registrations={} glass={} strength={}",
+					c.screen->GetName().c_str(),menu->customRendererName.c_str(),*n.width,*n.height,saved.registrations,c.thickness,c.refraction);
+			return Result::hit;
 		}
-
-		RE::NiPoint3 Scale(const RE::NiPoint3& a_v, float a_s) { return { a_v.x * a_s, a_v.y * a_s, a_v.z * a_s }; }
-
-		RE::NiPoint3 Along(const RE::NiPoint3& a_eye, const RE::NiPoint3& a_dir, const RE::NiPoint3& a_right,
-			const RE::NiPoint3& a_up, float a_d, float a_x, float a_y)
-		{
-			return { a_eye.x + (a_dir.x + a_right.x * a_x + a_up.x * a_y) * a_d,
-				a_eye.y + (a_dir.y + a_right.y * a_x + a_up.y * a_y) * a_d,
-				a_eye.z + (a_dir.z + a_right.z * a_x + a_up.z * a_y) * a_d };
-		}
-
-		// Which matrix axes are the camera's direction/up/right is checked once against the game's own projection.
-		int g_convention = -1;
-
-		void CameraAxes(RE::NiCamera* a_cam, int a_conv, RE::NiPoint3& a_dir, RE::NiPoint3& a_up, RE::NiPoint3& a_right)
-		{
-			const auto& m = a_cam->world.rotate;
-			const bool rows = a_conv & 1;
-			a_dir = rows ? Row(m, 0) : Column(m, 0);
-			a_up = rows ? Row(m, 1) : Column(m, 1);
-			a_right = rows ? Row(m, 2) : Column(m, 2);
-			if (a_conv & 2) {
-				a_up = Scale(a_up, -1);
-			}
-			if (a_conv & 4) {
-				a_right = Scale(a_right, -1);
-			}
-		}
-
-		int FindConvention(RE::NiCamera* a_cam)
-		{
-			for (int conv = 0; conv < 8; ++conv) {
-				View v{ a_cam->world.translate };
-				CameraAxes(a_cam, conv, v.dir, v.up, v.right);
-				v.l = a_cam->viewFrustum.left;
-				v.r = a_cam->viewFrustum.right;
-				v.t = a_cam->viewFrustum.top;
-				v.b = a_cam->viewFrustum.bottom;
-				bool ok = true;
-				const float offsets[3][2]{ { 0.3f, 0.2f }, { -0.4f, 0.1f }, { 0.1f, -0.3f } };
-				for (const auto& o : offsets) {
-					const auto p = Along(v.eye, v.dir, v.right, v.up, 300.0f, o[0], o[1]);
-					Screen2D game{}, ours{};
-					if (!Project(a_cam, p, game) || !ProjectView(v, p, ours) || std::abs(game.x - ours.x) > 0.01f ||
-						std::abs(game.y - ours.y) > 0.01f) {
-						ok = false;
-						break;
-					}
-				}
-				if (ok) {
-					REX::INFO("screen map: camera axes convention {} matches the game's projection", conv);
-					return conv;
-				}
-			}
-			REX::WARN("screen map: no camera axes convention matches the game's projection");
-			return -1;
-		}
-
-		RE::NiAVObject* FindNamed(RE::NiAVObject* a_obj, const char* a_name, int a_depth = 0)
-		{
-			if (!a_obj || a_depth > 48) {
-				return nullptr;
-			}
-			if (std::string(a_obj->GetName().c_str()) == a_name) {
-				return a_obj;
-			}
-			if (auto* node = a_obj->IsNode()) {
-				for (auto& child : node->children) {
-					if (auto* found = FindNamed(child.get(), a_name, a_depth + 1)) {
-						return found;
-					}
-				}
-			}
-			return nullptr;
-		}
-
-		bool FirstPersonView(RE::NiAVObject* a_firstPerson, View& a_view, bool a_log)
-		{
-			auto* world = RE::Main::WorldRootCamera();
-			auto* eye = FindNamed(a_firstPerson, "Camera");
-			if (!world || !eye) {
-				if (a_log) {
-					REX::INFO("screen map: first-person view: world camera {}, Camera node {}", world ? "ok" : "missing",
-						eye ? "ok" : "missing");
-				}
-				return false;
-			}
-			if (g_convention < 0) {
-				g_convention = FindConvention(world);
-				if (g_convention < 0) {
-					return false;
-				}
-			}
-			a_view.eye = eye->world.translate;
-			CameraAxes(world, g_convention, a_view.dir, a_view.up, a_view.right);
-			// world frustum, scaled from the world FOV to the first-person FOV
-			float k = 1.0f;
-			if (auto* pc = RE::PlayerCamera::GetSingleton(); pc && pc->worldFOV > 1 && pc->firstPersonFOV > 1) {
-				const float rad = std::numbers::pi_v<float> / 360.0f;  // half angle, degrees -> radians
-				k = std::tan(pc->firstPersonFOV * rad) / std::tan(pc->worldFOV * rad);
-			}
-			const auto& f = world->viewFrustum;
-			a_view.l = f.left * k;
-			a_view.r = f.right * k;
-			a_view.t = f.top * k;
-			a_view.b = f.bottom * k;
-			return true;
-		}
-
 	}
 
-	bool ProjectObject(RE::NiAVObject* a_obj, float& a_x, float& a_y)
+	void SetVerifiedRuntime(bool a_supported)
 	{
-		auto* cam = a_obj ? SceneCamera(a_obj) : nullptr;
-		Screen2D p{};
-		if (!cam || !Project(cam, a_obj->world.translate, p)) {
-			return false;
-		}
-		a_x = p.x;
-		a_y = p.y;
-		return true;
+		g_verifiedRuntime = a_supported;
+		REX::INFO("native screen picker: supported runtime = {}", a_supported);
 	}
 
-	bool Is3DMenu(const std::string& a_menu)
+	bool Is3DMenu(const std::string& menu)
 	{
-		return a_menu == "PipboyMenu" || a_menu == "TerminalMenu";
+		return menu=="PipboyMenu" || menu=="TerminalMenu";
 	}
 
-	bool Map(const std::string& a_menu, float a_fingerX, float a_fingerY, float a_clientW, float a_clientH, float& a_menuX,
-		float& a_menuY, bool a_log)
+	bool ProjectObject(RE::NiAVObject* obj,float& x,float& y)
 	{
-		const auto& cfg = Config::Get();
-		if (a_clientW <= 0 || a_clientH <= 0 || !Is3DMenu(a_menu)) {
-			return false;
+		for(auto* p=obj;p;p=p->parent) {
+			if(auto* graph=netimmerse_cast<RE::BSSceneGraph*>(p);graph && graph->camera) {
+				float z=0;
+				if(!graph->camera->WorldPtToScreenPt3(obj->world.translate,x,y,z,1e-5f) || z<0) return false;
+				y=1-y;return std::isfinite(x)&&std::isfinite(y);
+			}
 		}
-		const bool pipboy = a_menu == "PipboyMenu";
-		const auto& tune = pipboy ? cfg.pipboy : cfg.terminal;
-		RE::NiAVObject* root = nullptr;
-		if (pipboy) {
-			auto* player = RE::PlayerCharacter::GetSingleton();
-			root = player ? player->Get3D(true) : nullptr;
+		return false;
+	}
+
+void BeginFrame() {for(auto& c:g_pickCache)c.valid=false;g_pickIndex=0;LegacyScreenMap::BeginFrame();}
+	void BeginGesture(bool stableMap) {g_route=Route::undecided;g_gesture=true;g_stableMap=stableMap;BeginFrame();}
+	void EndGesture() {g_route=Route::undecided;g_gesture=false;g_stableMap=false;BeginFrame();}
+	void ReleaseScratch() {EndGesture();LegacyScreenMap::ReleaseScratch();}
+
+	bool Map(const std::string& menu,float fx,float fy,float cw,float ch,float& x,float& y,bool log)
+	{
+		if(!Is3DMenu(menu)||!std::isfinite(fx)||!std::isfinite(fy)||!std::isfinite(cw)||!std::isfinite(ch)||cw<=0||ch<=0||
+			fx<0||fy<0||fx>=cw||fy>=ch) return false;
+		const auto& cfg=Config::Get();
+		const bool pip=menu=="PipboyMenu";
+		for(const auto& c:g_pickCache) if(c.valid && c.pipboy==pip && c.fx==fx && c.fy==fy && c.cw==cw && c.ch==ch) {
+			x=c.x;y=c.y;return c.hit;
+		}
+		x=y=0;
+		bool ok=false;
+		if(pip && cfg.pipboyFlatMapping) {
+			x=fx/cw*cfg.pipboy.menuW;y=fy/ch*cfg.pipboy.menuH;
+			ok=std::isfinite(x)&&std::isfinite(y);
+			if(log) REX::INFO("pipboy flat viewport: ({},{}) -> ({},{})",fx,fy,x,y);
 		} else {
-			root = TerminalRoot(a_log);
-		}
-		auto* screen = FindScreen(root);
-		auto* cam = screen ? SceneCamera(screen) : nullptr;
-		View  fpView{};
-		const bool useView = pipboy && screen && FirstPersonView(root, fpView, a_log);
-		auto project = [&](const RE::NiPoint3& a_pt, Screen2D& a_out) {
-			return useView ? ProjectView(fpView, a_pt, a_out) : Project(cam, a_pt, a_out);
-		};
-		if (!screen || (!cam && !useView)) {
-			if (a_log) {
-				REX::INFO("screen map ({}): screen mesh {} camera {}", a_menu, screen ? "found" : "NOT found",
-					cam ? "found" : "NOT found");
+			const auto* player=RE::PlayerCharacter::GetSingleton();
+			const bool wrist=pip && player && !RE::PowerArmor::ActorInPowerArmor(*const_cast<RE::PlayerCharacter*>(player));
+			const auto route=pip&&g_gesture?g_route:Route::undecided;
+			auto choose=[&](Route r){if(pip&&g_gesture&&g_route==Route::undecided) g_route=r;};
+			bool handled=route==Route::rejected;
+			if(route==Route::mesh || (route==Route::undecided && wrist && cfg.pipboyMeshPicking && g_verifiedRuntime &&
+				(cfg.runtimeDatabaseMode!=2 || RuntimePicker::Enabled()))) {
+				auto* main=RE::Main::GetSingleton();
+				const int mesh=wrist&&main&&main->threadID==::GetCurrentThreadId()?LegacyScreenMap::MeshMap(fx,fy,cw,ch,x,y,log):0;
+				if(mesh || route==Route::mesh) {handled=true;ok=mesh==2;choose(mesh==2?Route::mesh:Route::rejected);}
 			}
-			return false;
-		}
-
-		const auto& world = screen->world;
-		const auto& bound = screen->modelBound;
-		const float r = bound.fRadius > 0 ? bound.fRadius : 1.0f;
-		const RE::NiPoint3 centre = world * bound.center;
-
-		Screen2D c{}, a[3]{};
-		if (!project(centre, c)) {
-			return false;
-		}
-		const RE::NiPoint3 axes[3]{ { r, 0, 0 }, { 0, r, 0 }, { 0, 0, r } };
-		float len[3]{};
-		for (int i = 0; i < 3; ++i) {
-			Screen2D p{};
-			if (!project(world * (bound.center + axes[i]), p)) {
-				return false;
+			// Native picking is intermittent across consecutive map contacts.
+			// For a verified wrist map, use the same live projection for both fingers
+			// and across pinches if the real mesh is unavailable. Strict mode stays strict.
+			if(!handled && route==Route::undecided && g_gesture && g_stableMap && wrist &&
+				cfg.pipboyProjectionOnMiss && g_verifiedRuntime && cfg.runtimeDatabaseMode!=2) {
+				ok=LegacyScreenMap::Map(menu,fx,fy,cw,ch,x,y,log);
+				if(ok) {choose(Route::projection);handled=true;if(log) REX::INFO("map: consistent projection route selected");}
 			}
-			a[i] = { p.x - c.x, p.y - c.y };
-			len[i] = std::hypot(a[i].x, a[i].y);
-		}
-		// the axis pointing at the camera barely moves on screen
-		int normal = 0;
-		for (int i = 1; i < 3; ++i) {
-			if (len[i] < len[normal]) {
-				normal = i;
+			if(!handled && route!=Route::projection) {
+				auto result=cfg.nativePicking?NativeMap(menu,fx,fy,cw,ch,x,y,log):Result::unavailable;
+				ok=result==Result::hit;
+				if(ok) {choose(Route::native);handled=true;}
+				else if(route==Route::native) handled=true;
+				else if(!((wrist && cfg.pipboyProjectionOnMiss && g_verifiedRuntime && cfg.runtimeDatabaseMode!=2) ||
+					(result==Result::unavailable && cfg.legacyMapping && cfg.runtimeDatabaseMode!=2))) handled=true;
 			}
+			if(!handled) {
+				ok=LegacyScreenMap::Map(menu,fx,fy,cw,ch,x,y,log);
+				choose(ok?Route::projection:Route::rejected);
+				if(log) REX::INFO("screen projection fallback {}: {} at ({},{}) -> ({},{})",menu,ok,fx,fy,x,y);
+			} else if(!ok) choose(Route::rejected);
 		}
-		int u = (normal + 1) % 3, v = (normal + 2) % 3;
-		if (std::abs(a[v].x) > std::abs(a[u].x)) {
-			std::swap(u, v);  // u is the more horizontal one
-		}
-		Screen2D au = a[u], av = a[v];
-		if (au.x < 0) {
-			au = { -au.x, -au.y };  // u points right
-		}
-		if (av.y < 0) {
-			av = { -av.x, -av.y };  // v points down
-		}
-
-		// The bounding sphere radius is half the screen's diagonal (roughly); the menu is 876x700.
-		const float w = tune.menuW, h = tune.menuH;
-		const float diag = std::hypot(w, h);
-		const float halfW = w / diag, halfH = h / diag;  // in units of r
-		const Screen2D eu{ au.x * halfW, au.y * halfW };
-		const Screen2D ev{ av.x * halfH, av.y * halfH };
-
-		const float fx = a_fingerX / a_clientW - c.x;
-		const float fy = a_fingerY / a_clientH - c.y;
-		const float det = eu.x * ev.y - ev.x * eu.y;
-		if (std::abs(det) < 1e-9f) {
-			return false;
-		}
-		const float s = (fx * ev.y - ev.x * fy) / det;  // -1 left .. 1 right
-		const float t = (eu.x * fy - fx * eu.y) / det;  // -1 top .. 1 bottom
-
-		a_menuX = (0.5f + 0.5f * s * tune.scaleX) * w + tune.offsetX;
-		a_menuY = (0.5f + 0.5f * t * tune.scaleY) * h + tune.offsetY;
-
-		if (a_log) {
-			REX::INFO("screen map ({}): '{}' r {:.2f} centre on screen ({:.4f}, {:.4f}) axis lengths ({:.4f}, {:.4f}, {:.4f}) "
-					  "normal {} u {} v {} | finger ({:.4f}, {:.4f}) -> s {:.3f} t {:.3f} -> menu ({:.0f}, {:.0f}) fov {} ({})",
-				a_menu, screen->GetName().c_str(), r, c.x, c.y, len[0], len[1], len[2], normal, u, v,
-				a_fingerX / a_clientW, a_fingerY / a_clientH, s, t, a_menuX, a_menuY,
-				RE::PlayerCamera::GetSingleton() ? RE::PlayerCamera::GetSingleton()->firstPersonFOV : 0.0f,
-				useView ? "first-person view" : "scene camera");
-		}
-		return s > -1.6f && s < 1.6f && t > -1.6f && t < 1.6f;  // well outside the screen: not a tap on it
+		g_pickCache[g_pickIndex++%g_pickCache.size()]={true,ok,pip,fx,fy,cw,ch,x,y};
+		return ok;
 	}
 }

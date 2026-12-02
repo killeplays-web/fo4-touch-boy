@@ -7,11 +7,12 @@
 #include <RE/I/INPUT_DEVICE.h>
 #include <RE/P/PlayerControls.h>
 
-#include <vector>
+#include <array>
 
 // Outside touch menus, a tap on the Deck is a left click (fires the weapon) and a drag is mouse look.
 // PlayerControls receives the whole input queue; while a finger is on the screen we hand it the queue
 // without the mouse events, then put the queue back as it was for everyone else.
+namespace Menus { bool LoadingPreviewActive(); }
 namespace InputBlock
 {
 	namespace
@@ -24,18 +25,12 @@ namespace InputBlock
 			if (!cfg.enabled || Menus::AnyTouchMenuOpen()) {
 				return false;
 			}
-			switch (cfg.gameplayMouse) {
-			case Config::GameplayMouse::kBlockAll:
-				return true;
-			case Config::GameplayMouse::kBlockTouch:
-				return TouchInput::FingerActive(cfg.touchHoldMs);
-			default:
-				return false;
-			}
+			return TouchInput::FingerActive(cfg.touchHoldMs);
 		}
 
 		void Hooked(RE::BSInputEventReceiver* a_this, const RE::InputEvent* a_queue)
 		{
+			Menus::ProcessGameplayInput();
 			if (!a_queue || !ShouldBlock()) {
 				g_original(a_this, a_queue);
 				return;
@@ -57,15 +52,22 @@ namespace InputBlock
 			RE::InputEvent* event;
 			RE::InputEvent* next;
 		};
-		std::vector<Link> saved;
+		std::array<Link,512> saved;
+		std::size_t count=0;
+		struct Restore {const Link* links;std::size_t count;~Restore(){for(std::size_t i=0;i<count;++i) links[i].event->next=links[i].next;}};
 		RE::InputEvent* head = nullptr;
 		RE::InputEvent* tail = nullptr;
 		std::uint32_t   removed = 0;
 		for (auto* e = const_cast<RE::InputEvent*>(a_queue); e; e = e->next) {
-			saved.push_back({ e, e->next });
+			// Do not mutate an oversized or cyclic queue; let the engine own it.
+			if(count==saved.size()) {a_fn(a_this,a_queue);return 0;}
+			saved[count++]={e,e->next};
 		}
-		for (const auto& link : saved) {
-			if (*link.event->device == RE::INPUT_DEVICE::kMouse) {
+		Restore restore{saved.data(),count};
+		for (std::size_t i=0;i<count;++i) {
+			const auto& link=saved[i];
+			if (*link.event->device == RE::INPUT_DEVICE::kMouse || (Menus::LoadingPreviewActive() &&
+				*link.event->eventType==RE::INPUT_EVENT_TYPE::kCursorMove)) {
 				++removed;
 				continue;
 			}
@@ -80,9 +82,6 @@ namespace InputBlock
 			tail->next = nullptr;
 		}
 		a_fn(a_this, head);  // null when everything was mouse, as for an empty frame
-		for (const auto& link : saved) {
-			link.event->next = link.next;
-		}
 		return removed;
 	}
 

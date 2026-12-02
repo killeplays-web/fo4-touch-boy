@@ -1,4 +1,5 @@
 #include "Config.h"
+#include "GameplayBinding.h"
 
 #include <F4SE/F4SE.h>
 
@@ -8,6 +9,7 @@
 #include <Windows.h>
 
 #include <algorithm>
+#include <cmath>
 #include <sstream>
 #include <string>
 
@@ -56,7 +58,8 @@ namespace Config
 				return a_default;
 			}
 			try {
-				return std::stof(buf);
+				const float value=std::stof(buf);
+			return std::isfinite(value)?value:a_default;
 			} catch (...) {
 				return a_default;
 			}
@@ -79,11 +82,15 @@ namespace Config
 		s.enabled = Int(L"General", L"bEnabled", 1) != 0;
 		s.inputStyle = static_cast<InputStyle>(std::clamp(Int(L"General", L"iInputStyle", 1), 0, 1));
 		s.tapSelectsFirst = Int(L"General", L"bTapSelectsFirst", 1) != 0;
-		s.swipeMinFrac = Float(L"Touch", L"fSwipeMinFraction", s.swipeMinFrac);
 		s.lockFollowsFinger = Int(L"Lockpick", L"bLockFollowsFinger", 1) != 0;
 		s.lockOpenAngle = Float(L"Lockpick", L"fLockOpenAngle", s.lockOpenAngle);
 		s.cursorMode = static_cast<CursorMode>(std::clamp(Int(L"General", L"iCursorMode", 2), 0, 2));
-		s.gameplayMouse = static_cast<GameplayMouse>(std::clamp(Int(L"General", L"iGameplayMouse", 1), 0, 2));
+		const bool gameplayTouch=Int(L"General",L"bGameplayTouch",1)!=0;
+		s.gameplayTap=gameplayTouch?GameplayBinding::Parse(String("General","sGameplayTap","Legacy"),GameplayBinding::Pipboy):GameplayBinding::None;
+		s.gameplayHold=gameplayTouch?GameplayBinding::Parse(String("General","sGameplayHold","Legacy"),GameplayBinding::Flashlight):GameplayBinding::None;
+		s.gameplaySwap=Int(L"General",L"bSwapGameplayTapHold",0)!=0;
+		s.hideMapCursor=Int(L"Pipboy",L"bHideMapCursorOnTouch",1)!=0;
+		if(s.gameplaySwap) std::swap(s.gameplayTap,s.gameplayHold);
 		s.pipboyCursor = Int(L"General", L"bPipboyCursor", 1) != 0;
 		s.injectClicks = Int(L"General", L"bInjectClicks", 1) != 0;
 		s.menuClicksAreTouch = Int(L"Touch", L"bMenuClicksAreTouch", 1) != 0;
@@ -109,9 +116,25 @@ namespace Config
 		s.gestures.slopPx = Float(L"Touch", L"fDragSlopPx", s.gestures.slopPx);
 		s.gestures.tapMaxMs = static_cast<std::uint32_t>(Int(L"Touch", L"iTapMaxMs", static_cast<int>(s.gestures.tapMaxMs)));
 		s.gestures.longPressMs = static_cast<std::uint32_t>(Int(L"Touch", L"iLongPressMs", static_cast<int>(s.gestures.longPressMs)));
-		s.flingFriction = Float(L"Touch", L"fFlingFriction", s.flingFriction);
+		s.flingFriction = std::clamp(Float(L"Touch", L"fFlingFriction", s.flingFriction),12.0f,40.0f);
 		s.swallowPointer = Int(L"Touch", L"bSwallowPointerClick", 1) != 0;
-		s.logInput = Int(L"Debug", L"bLogInput", 1) != 0;
+		s.logInput = Int(L"Debug", L"bLogInput", 0) != 0;
+		s.showTouchProbe = Int(L"Debug", L"bShowTouchProbe", 0) != 0;
+		s.loadingModelTouch = Int(L"ModelPreview", L"bLoadingScreenTouch", 1) != 0;
+		s.examineModelTouch = Int(L"ModelPreview", L"bExamineTouch", 1) != 0;
+		s.directExamineRotation = Int(L"ModelPreview", L"bDirectExamineRotation", 0) != 0;
+		s.examineRotationGain = std::clamp(Float(L"ModelPreview", L"fExamineRotationGain", 0.012f),0.003f,0.025f);
+		s.inventoryModelTouch = Int(L"ModelPreview", L"bInventoryTouch", 0) != 0;
+		s.screenDiagnostics = Int(L"Debug", L"bScreenDiagnostics", 0) != 0;
+		s.runtimeDatabaseMode = std::clamp(Int(L"RuntimeDatabase", L"iMode", 1), 0, 2);
+		s.runtimeDatabasePatterns = Int(L"RuntimeDatabase", L"bResolvePatterns", 0) != 0;
+		s.nativePicking = Int(L"ScreenMapping", L"bUseNativePicking", 1) != 0;
+		s.legacyMapping = Int(L"ScreenMapping", L"bFallbackToLegacyMapping", 0) != 0;
+		s.pipboyMeshPicking = Int(L"Pipboy", L"bMeshPicking", 1) != 0;
+		s.pipboyTabsCompatibility = Int(L"Pipboy", L"bPipboyTabsCompatibility", 1) != 0;
+		s.continuousTabSwipe = Int(L"Pipboy", L"bContinuousTabSwipe", 1) != 0;
+		s.pipboyProjectionOnMiss = Int(L"Pipboy", L"bProjectionOnMiss", 1) != 0;
+		s.pipboyFlatMapping = Int(L"Pipboy", L"bFlatViewport", 0) != 0;
 
 		std::stringstream list(String("General", "sMenus", kDefaultMenus));
 		for (std::string item; std::getline(list, item, ',');) {
@@ -121,11 +144,17 @@ namespace Config
 				s.menus.insert(item);
 			}
 		}
+		// Loading support is separate from normal touch-menu navigation. Keep old INIs working.
+		if(s.loadingModelTouch) s.menus.insert("LoadingMenu");
+		// Migrate existing INIs without forcing these menus when explicitly disabled.
+		if(Int(L"Menus",L"bMainPauseTouch",1)!=0) {s.menus.insert("MainMenu");s.menus.insert("PauseMenu");}
+		else {s.menus.erase("MainMenu");s.menus.erase("PauseMenu");}
 		g_settings = std::move(s);
 
+		REX::INFO("config: gameplay touch tap={} hold={} (automatic touch mouse suppression)",g_settings.gameplayTap,g_settings.gameplayHold);
 		REX::INFO("config: input style {}", g_settings.inputStyle == InputStyle::kController ? "controller" : "mouse");
-		REX::INFO("config: enabled={} cursorMode={} gameplayMouse={} pipboyCursor={} jump={}px slop={}px menus={}",
-			g_settings.enabled, std::to_underlying(g_settings.cursorMode), std::to_underlying(g_settings.gameplayMouse),
+		REX::INFO("config: enabled={} cursorMode={} pipboyCursor={} jump={}px slop={}px menus={}",
+			g_settings.enabled, std::to_underlying(g_settings.cursorMode),
 			g_settings.pipboyCursor, g_settings.touchJumpPx, g_settings.gestures.slopPx, g_settings.menus.size());
 	}
 

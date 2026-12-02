@@ -1,91 +1,51 @@
 # FO4 Touch Boy
 
-Touchscreen support for Fallout 4 menus, built for the Steam Deck. Supported menus include the Pip-Boy,
-terminals, barter, containers, notes and books, dialogue, message boxes and lockpicking.
-During normal gameplay the mod does nothing except keep finger taps from firing your weapon or turning the
-camera.
+Steam Deck-first touchscreen support for Fallout 4 1.11.240 / F4SE 0.7.9.
 
-**Status: 0.2.1 diagnostic build.** Drag scrolling with momentum, cursor placement under the finger and
-gameplay blocking are implemented. The log is deliberately verbose so touch can be calibrated on real
-hardware.
+**Status: 0.9.0-alpha.1 — development pre-release, not stable.** See [0.9 notes](docs/v0.9.0.md), [0.8 notes](docs/v0.8.0.md) and [0.7 notes](docs/v0.7.0.md).
 
-## Requirements
+## Requirements and installation
 
-- Fallout 4 1.11.240
-- F4SE 0.7.9
-- Address Library for F4SE Plugins
+- Fallout 4 1.11.240, F4SE 0.7.9 and Address Library for F4SE Plugins.
+- Optional CommonLibF4RD Runtime Database at `Data/F4SE/Plugins/f4rd-runtime.bin` (not bundled).
 
-## Install
+Install the versioned ZIP from a successful Actions build or published release. It contains F4SE/Plugins/FO4TouchBoy.dll and its INI, Interface/TouchBoyBridge.swf, and the optional isolated F4SE/Plugins/FO4TouchBoy/FO4TouchBoyRD.dll resolver. Keep DLL and SWF from the same build. Merge customized INI settings.
 
-Download `FO4TouchBoy.zip` from the latest workflow run (Actions → Build FO4 Touch Boy → artifact), or
-from a release. Install it with your mod manager. It contains:
+## Gestures (controller style)
 
-- `F4SE/Plugins/FO4TouchBoy.dll`
-- `F4SE/Plugins/FO4TouchBoy.ini`
-- `Interface/TouchBoyBridge.swf`
-
-Log: `Documents/My Games/Fallout4/F4SE/FO4TouchBoy.log`. On the Deck it is inside the Proton prefix:
-`steamapps/compatdata/377160/pfx/drive_c/users/steamuser/Documents/My Games/Fallout4/F4SE/`.
-
-## Gestures (controller style, the default)
-
-The game stays in controller mode, so its button prompts never switch to keyboard and mouse.
-
-| Where | Gesture | Result |
+| Where | Gesture | Intended result |
 |---|---|---|
-| Lists (barter, containers, Pip-Boy, terminals) | Tap an entry | Selects it; tap it again to activate (A) |
-| Lists | Drag up or down | Scroll the list under the finger |
-| Barter and containers | Drag on the left or right half | Scroll that side's list, even if the finger is beside it |
-| Lists | Flick | Momentum scrolling. Touching the list again stops it without clicking |
-| Hacking | Tap a word | Guess it |
-| Buttons, anything that isn't a list entry | Tap | Clicked inside the menu |
-| Pip-Boy | Swipe left/right on the top strip | Previous/next page (LB/RB) |
-| Pip-Boy, other menus | Swipe left/right | Previous/next tab (D-pad left/right) |
-| Terminals | Second finger tap | Back (B) |
-| Lockpicking | Touch the bobby pin and drag | The pin points at your finger |
-| Lockpicking | Touch the lock and rotate clockwise | The lock turns with your finger (up to what the pin allows); rotate back and it follows |
-| Gameplay | Anything | Ignored: no firing, no camera turn |
+| Gameplay | Tap / hold | Pip-Boy / flashlight by default |
+| Gameplay | Drag | No action; promoted mouse input suppressed |
+| Pip-Boy | One / two finger horizontal swipe | Subtab / main page, including over preview or outside projected screen |
+| Pip-Boy | Up from bottom 4%, travel 33% of screen height | Close on release |
+| Inventory | Tap selected item preview | Inspect |
+| Lists | Tap / drag / flick | Select, activate on second tap, scroll, bounded fling |
+| Radio | Tap station | Tune or toggle off |
+| Barter/container | Tap preview | Quantity confirmation first, valid pending trade second, otherwise Inspect |
+| Map | Tap new location | Select and center after double-tap window |
+| Map | Double tap | Custom marker, even on highlighted location |
+| Map | Drag / pinch / parallel two-finger swipe | Pan / zoom / main page |
+| Inspect | Drag / pinch | Native rotation / zoom |
+| Inspect | Tap left, top or right edge | Back |
+| Terminal | Tap / second finger | Select or activate / Back |
+| Lockpicking | Drag pin, rotate lock | Independent fingers |
+| Main/Pause/Favorites/perks | Tap native controls | Intended native navigation; gameplay verification pending |
 
-Each lockpicking finger works on its own, so you can hold the pin and turn the lock at the same time.
+Map centering is interruptible. Fast travel remains on the explicit native control. Modal confirmations take precedence. No new VATS features.
 
-`iInputStyle=0` in the ini switches to mouse style: the cursor goes under your finger and clicks, like a mouse.
+## Configuration
 
-## How it works
+[General]: bGameplayTouch is the master switch. sGameplayTap=Pipboy and sGameplayHold=Flashlight are named bindings. None disables one action; Legacy or missing keys retain legacy defaults. bSwapGameplayTapHold swaps resolved actions. Semantic actions follow ControlMap, raw buttons follow physical assignments. Fire is explicit opt-in, invalid names do nothing. Old iGameplayMouse is ignored.
 
-The DLL (`src/`) reads the finger's absolute position from the game window's messages. On the Deck,
-Proton delivers a touch as a mouse jump plus a left click. The game itself moves its menu cursor with
-relative mouse motion, which is why touch normally feels wrong; while a finger is down the plugin
-discards that motion and puts the cursor under the finger. Touches become gestures (`src/Gestures.h`,
-unit-tested) and are sent to the Flash bridge.
+[Lockpick] owns bLockFollowsFinger and fLockOpenAngle. Direct scene rotation is disabled to preserve the vanilla pivot. Native inventory preview scaling remains experimental and opt-in.
 
-The bridge (`bridge/TouchBoyBridge.as`) is loaded into each touch menu at runtime. It finds the scrollable
-list or text under the finger by looking at what is on screen, not at fixed instance names. That is why it
-works the same with vanilla menus, DEF_UI, PipboyTabs content tabs (Challenges, Affinity, etc.) and
-Recently Acquired's NEW tab, which reuses the stock inventory list. Lists it doesn't recognize get
-mouse-wheel events.
+## Testing and known limits
 
-## Testing the diagnostic build
+Enable [Debug] bLogInput=1 for bug reports and bScreenDiagnostics=1 for projection issues. Both default off. Log: Documents/My Games/Fallout4/F4SE/FO4TouchBoy.log, inside the Steam Deck Proton prefix steamapps/compatdata/377160/pfx/drive_c/users/steamuser/.
 
-Play with `bLogInput=1`, then send the log. Things to try, in order:
-
-1. In gameplay, tap the screen and drag on it. Nothing should fire or turn.
-2. Open a container and tap an item. Check whether the click lands on the item you touched.
-3. Drag each list in a container and in barter. Also drag beside each list on the same half of the screen.
-4. Flick a long list, then touch it to stop.
-5. Use a terminal (tap entries, scroll long text) and read a note.
-6. Open the Pip-Boy inventory, including the NEW tab, and drag the list. Tapping there won't be accurate
-   yet (see below).
-
-## Known limits
-
-- **Pip-Boy and terminal taps** use the game's own projection of the screen mesh, so FOV, power armor and
-  terminal models should be handled, but the exact screen edges are estimated. Fine tuning is in `[Pipboy]`
-  and `[Terminal]` in the ini.
-- **Map zoom, tab swipes**: planned. Map panning should work by dragging (it is the game's own mouse drag).
-- Two fingers are only used for lockpicking (pin and lock at once) and terminal back. Whether a second finger reaches the game can depend on Desktop vs
-  Gaming Mode; the log shows `[second finger]` when it does.
+Latest confirmed full baseline: [46848325583](https://github.com/killeplays-web/fo4-touch-boy/actions/runs/46848325583), commit 3ee9854. Later cumulative changes need build and in-game verification. Main/pause startup, gameplay remaps, map arbitration, crafting, barter and Inspect still require testing. NEW/PipboyTabs prioritized; universal DEF_UI/FallUI compatibility is not established. No bespoke workshop placement or MCM expansion.
 
 ## Build
 
-GitHub Actions builds the bridge with the Apache Flex SDK, runs the gesture tests and builds the plugin
-with xmake and CommonLibF4. Push a `v*` tag to publish a release.
+GitHub Actions compiles Flash with Apache Flex, runs C++ gesture tests, builds pinned CommonLibF4 and smoke-tests the isolated RD resolver. Canonical version is src/Version.h; native F4SE metadata uses the numeric core (0.9.0), while log and ZIP retain the alpha suffix. RD manifest and release tags are checked against the canonical version. Alpha tags publish pre-releases.

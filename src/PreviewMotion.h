@@ -1,0 +1,32 @@
+#pragma once
+#include <algorithm>
+#include <cmath>
+
+namespace PreviewMotion {
+    struct Delta {float x{},y{};};
+    // Aggregate relative displacement, not a synthetic absolute mouse position.
+    // Bound each dispatch so a delayed batch cannot spin the preview wildly.
+    class Batch {
+        Delta pending{};
+    public:
+        void Clear() noexcept {pending={};}
+        void Add(float x,float y) noexcept {
+            if(!std::isfinite(x)||!std::isfinite(y)) return;
+            pending.x=std::clamp(pending.x+x,-120.0f,120.0f);
+            pending.y=std::clamp(pending.y+y,-120.0f,120.0f);
+        }
+        Delta Take() noexcept {auto d=pending;Clear();return d;}
+    };
+    struct PinchDelta {float x{},y{},logScale{};};
+    class PinchBatch {
+        PinchDelta pending{};
+    public:
+        void Add(float x,float y,float logScale) noexcept {
+            if(!std::isfinite(x)||!std::isfinite(y)||!std::isfinite(logScale)) return;
+            pending.x=std::clamp(pending.x+x,-0.5f,0.5f);
+            pending.y=std::clamp(pending.y+y,-0.5f,0.5f);
+            pending.logScale=std::clamp(pending.logScale+logScale,-0.7f,0.7f);
+        }
+        PinchDelta Take() noexcept {auto d=pending;pending={};return d;}
+    };
+}

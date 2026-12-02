@@ -2,6 +2,10 @@
 
 #include "Config.h"
 #include "Gestures.h"
+#include "MobileSwipe.h"
+#include "PreviewMotion.h"
+#include <RE/N/NiAVObject.h>
+#include <RE/N/NiUpdateData.h>
 #include "Pad.h"
 #include "TouchInput.h"
 
@@ -12,14 +16,18 @@
 #include <RE/U/UI.h>
 #include <RE/B/ButtonEvent.h>
 #include <RE/L/LockpickingMenu.h>
+#include <RE/E/ExamineMenu.h>
+#include <RE/P/PipboyManager.h>
+#include <RE/T/ThumbstickEvent.h>
 #include <RE/C/ControlMap.h>
+#include <RE/C/CursorMenu.h>
 
 #include <cmath>
 #include <numbers>
 
 #include <algorithm>
 #include <atomic>
-#include <map>
+#include "ContactStorage.h"
 #include <mutex>
 #include <set>
 
@@ -38,8 +46,30 @@ namespace Menus
 		std::mutex            g_openLock;
 		std::set<std::string> g_open;  // touch menus currently open
 		std::atomic<int>      g_openCount{ 0 };
+		std::atomic<bool> g_modalBlocked{false};
+		std::atomic<std::uint32_t> g_transition{0};
+		std::uint32_t g_seenTransition=0;
+		std::atomic<bool>     g_loadingPreview{ false };
+		std::atomic<std::uint32_t> g_loadingEpoch{0};
+		using LoadingAccept_t=bool (*)(RE::BSInputEventUser*,const RE::InputEvent*);
+		LoadingAccept_t g_loadingAccept=nullptr;
+		bool LoadingAccept(RE::BSInputEventUser* self,const RE::InputEvent* event)
+		{
+			// The loading menu also receives native input, independently of the Flash bridge.
+			// Suppress absolute cursor and raw mouse motion before any native model rotation.
+			if(g_loadingPreview.load() && event && (*event->device==RE::INPUT_DEVICE::kMouse ||
+				*event->eventType==RE::INPUT_EVENT_TYPE::kMouseMove || *event->eventType==RE::INPUT_EVENT_TYPE::kCursorMove)) return false;
+			return g_loadingAccept ? g_loadingAccept(self,event) : false;
+		}
 
 		Gestures::Recognizer       g_gestures;
+		Gestures::Recognizer       g_gameplayGestures;
+		std::uint32_t g_gameplayContact=0;
+		Scaleform::Ptr<Scaleform::GFx::Movie> g_hiddenCursor;
+		bool g_savedCursorVisible=false;
+		std::uint32_t g_cursorStickActivity=0;
+		float g_mapCursorStartX=0,g_mapCursorStartY=0;
+		std::uintptr_t             g_gestureIdentity=0; // comparison only, never dereferenced
 		std::string                g_gestureMenu;  // menu the current gesture started in
 		std::vector<TouchInput::Event> g_events;
 
@@ -58,9 +88,312 @@ namespace Menus
 		float     g_lockTarget = 0;   // how far the turning finger(s) say the lock should be turned (deg)
 
 		// controller style
-		bool  g_ignoringKBM = false;  // ControlMap::ignoreKeyboardMouse is set by us while a finger is down
-		bool  g_savedIgnoreKBM = false;
-		float g_beginX = 0, g_beginY = 0;  // where the current gesture started (client pixels)
+// No persistent ControlMap flags: only filter the actual mouse events.
+		bool g_screenGestureValid = false;
+		bool g_swipeCaptured=false;
+		float g_swipeX=0,g_swipeY=0;
+		bool g_mapCapture = false;
+		Contacts::Set g_mapContacts;
+		bool g_mapCanceled = false;
+		MobileSwipe::Pair g_navPair;
+		Contacts::Set g_navOwned;
+		bool g_navBad=false;
+		Contacts::Set g_closeContacts;
+		MobileSwipe::Point g_closeOrigin{};
+		float g_closeHeight=0;
+		bool g_closeInvalid=false;
+		std::uint32_t g_closeId=0;
+		bool g_singleNav=false,g_singleCommitted=false;
+		MobileSwipe::Point g_singleOrigin{},g_singleStep{};
+		MobileSwipe::Axis g_singleAxis=MobileSwipe::Axis::undecided;
+		std::uint32_t g_singleId=0,g_singleStepMs=0;
+		struct PreviewPoint { float x,y; };
+		Contacts::Map<PreviewPoint> g_previewPoints;
+		Contacts::Set g_inspectBackContacts;
+		MobileSwipe::Point g_inspectBackOrigin{};
+		std::uint32_t g_inspectBackId=0,g_inspectBackMs=0;
+		float g_inspectBackW=0,g_inspectBackH=0;
+		bool g_inspectBackInvalid=false;
+		bool g_previewRotating=false;
+		float g_previewZoom=0;
+		std::size_t g_previewPeak=0;
+		PreviewPoint g_previewOrigin{};
+		bool g_verifiedPreviewRuntime=false;
+		bool g_directExamine=false;
+		bool g_examineInvalidated=false;
+		bool g_examineDragged=false;
+		RE::NiAVObject* g_examineIdentity=nullptr; // identity only; never dereferenced across dispatches
+		PreviewMotion::Batch g_examineMotion;
+		bool FlushExamineMotion(RE::ExamineMenu* menu)
+		{
+			const auto d=g_examineMotion.Take();
+			if(!g_directExamine || g_examineInvalidated) return false;
+			if(!menu || !menu->OnStack() || !menu->inspectMode || menu->textEntry ||
+				g_transition.load()!=g_seenTransition || !menu->GetCurrent3DLoaded()) {g_examineInvalidated=true;return false;}
+			auto* current=menu->GetCurrent3D();
+			if(!current || current!=g_examineIdentity) {g_examineInvalidated=true;return false;}
+			if(d.x==0 && d.y==0) return true;
+			RE::NiPointer<RE::NiAVObject> node(current);
+			RE::NiMatrix3 delta;
+			const float gain=Config::Get().examineRotationGain;
+			delta.FromEulerAnglesXYZ(d.y*gain,0.0f,d.x*gain);
+			node->SetLocalRotate(node->GetLocalRotate()*delta);
+			RE::NiUpdateData data{};node->Update(data);
+			return true;
+		}
+		void StopExamineRotation(RE::ExamineMenu* menu)
+		{
+			if(g_previewRotating && menu) {
+				Bridge::Send(menu,"previewRotateStop",0,0,0,0,0,0,0,0);
+				menu->SetMouseRotation(false);
+			}
+			Pad::ClearPrompt();
+			g_previewRotating=false;
+		}
+		void ClearExamine(RE::ExamineMenu* menu)
+		{
+			StopExamineRotation(menu);
+			g_previewPoints.clear();g_previewRotating=false;g_previewZoom=0;g_previewPeak=0;
+			g_directExamine=false;g_examineInvalidated=false;g_examineDragged=false;g_examineIdentity=nullptr;g_examineMotion.Clear();
+		}
+		bool ExamineTouch(const Top& top,const TouchInput::Event& e)
+		{
+			auto* menu=static_cast<RE::ExamineMenu*>(top.menu);
+			if(e.type==TouchInput::Type::kCancel) {
+				const bool captured=!g_previewPoints.empty();
+				ClearExamine(menu);return captured;
+			}
+			if(e.type==TouchInput::Type::kDown) {
+				if(g_previewPoints.empty()) {
+					if(!e.primary || menu->textEntry) return false;
+					auto size=TouchInput::GetClientSize();
+					float x=e.x,y=e.y;
+					if(!Bridge::ToStage(top.menu,size.w,size.h,x,y) ||
+						!Bridge::Send(top.menu,"previewHit",x,y,0,0,0,0,0,0)) return false;
+				}
+				if(g_previewPoints.empty()) {
+					g_previewPeak=0;g_previewOrigin={e.x,e.y};g_examineMotion.Clear();g_examineInvalidated=false;g_examineDragged=false;
+					// Native Inspect owns the pivot and camera-relative axes. Do not rotate the model root.
+					g_directExamine=false;
+					g_examineIdentity=g_directExamine?menu->GetCurrent3D():nullptr;
+					g_directExamine=g_examineIdentity!=nullptr;
+					if(Config::Get().logInput) REX::INFO("examine: rotation backend={} directRequested={} gain={}",g_directExamine?"direct":"controller",Config::Get().directExamineRotation,Config::Get().examineRotationGain);
+				} else if(g_directExamine) FlushExamineMotion(menu);
+				if(!g_previewPoints.put(e.id,{e.x,e.y})) {ClearExamine(menu);return true;}
+				g_previewPeak=std::max(g_previewPeak,g_previewPoints.size());
+				if(Config::Get().logInput) REX::INFO("examine: captured contact {}",e.id);
+				StopExamineRotation(menu);
+				g_previewZoom=0;
+				return true;
+			}
+			auto it=g_previewPoints.find(e.id);
+			if(it==g_previewPoints.end()) return false;
+			if(e.type==TouchInput::Type::kUp) {
+				if(g_directExamine) {
+					if(!g_examineInvalidated && g_previewPeak==1 && (g_examineDragged ||
+						std::hypot(e.x-g_previewOrigin.x,e.y-g_previewOrigin.y)>=6.0f))
+						g_examineMotion.Add(e.x-it->second.x,it->second.y-e.y);
+					FlushExamineMotion(menu);
+				}
+				g_previewPoints.erase(it);
+				StopExamineRotation(menu);
+				g_previewZoom=0;if(g_previewPoints.empty()) {g_previewPeak=0;g_directExamine=false;g_examineIdentity=nullptr;g_examineMotion.Clear();}return true;
+			}
+			const auto old=it->second;
+			if(g_previewPoints.size()==1 && g_previewPeak==1) {
+				if(g_directExamine) {
+					if(!g_examineInvalidated && (g_examineDragged || std::hypot(e.x-g_previewOrigin.x,e.y-g_previewOrigin.y)>=6.0f)) {
+						g_examineDragged=true;g_examineMotion.Add(e.x-old.x,old.y-e.y);
+					}
+					it->second={e.x,e.y};return true;
+				}
+				if(!g_previewRotating) {
+					if(std::hypot(e.x-g_previewOrigin.x,e.y-g_previewOrigin.y)<6.0f) {it->second={e.x,e.y};return true;}
+					// Use relative right-stick rotation, not absolute cursor warps.
+					g_previewRotating=Bridge::Send(top.menu,"previewRotateStart",0,0,0,0,0,0,0,0);
+					if(!g_previewRotating) {menu->SetMouseRotation(true);g_previewRotating=true;}
+					if(Config::Get().logInput) REX::INFO("examine: native rotate start");
+				}
+				const float dx=e.x-old.x,dy=old.y-e.y;
+				const float len=std::hypot(dx,dy);
+				if(len>=0.5f) {
+					const float strength=std::clamp(len/2.0f,0.80f,1.0f);
+					Pad::DrivePrompt(true,dx/len*strength,dy/len*strength,150);
+				}
+			} else if(g_previewPoints.size()==2 && g_previewPeak==2 && !g_examineInvalidated) {
+				auto other=g_previewPoints.begin();if(other==it) ++other;
+				const float before=std::hypot(old.x-other->second.x,old.y-other->second.y);
+				const float after=std::hypot(e.x-other->second.x,e.y-other->second.y);
+				if(before>5 && after>5) g_previewZoom+=std::log(after/before);
+				if(std::abs(g_previewZoom)>=0.08f) {
+					if(Bridge::Send(top.menu,g_previewZoom>0?"previewZoomIn":"previewZoomOut",0,0,0,0,0,0,0,0))
+						g_previewZoom-=std::copysign(0.08f,g_previewZoom);
+					else g_previewZoom=0;
+					g_previewZoom=std::clamp(g_previewZoom,-0.16f,0.16f);
+				}
+			}
+			it->second={e.x,e.y};return true;
+		}
+		// Experimental inventory preview path: native setters, live model identity checks.
+		struct InventoryPreview {
+			RE::TESForm* item=nullptr;
+			RE::TESObjectREFR* tempRef=nullptr;
+			std::size_t modelCount=0;
+			const void* loadTask=nullptr;
+			std::uint32_t extra=0;
+			float baseScale=0,lastScale=0;
+			RE::NiPoint3 basePos{},lastPos{};
+			Contacts::Map<PreviewPoint> points;
+			bool changedScale=false,changedPos=false,stick=false;
+			bool moved=false;
+			std::size_t peak=0;
+			PreviewPoint origin{};
+			PreviewMotion::PinchBatch motion;
+		} g_inventory;
+		RE::Inventory3DManager* InventoryManager()
+		{
+			auto* pm=RE::PipboyManager::GetSingleton();
+			return pm?&pm->inv3DModelManager:nullptr;
+		}
+		bool SameInventory(RE::Inventory3DManager* mgr)
+		{
+			return mgr && g_inventory.item && !mgr->queueShowItem && mgr->loadedModels.size()>0 &&
+				mgr->itemBase==g_inventory.item && mgr->itemExtraIndex==g_inventory.extra &&
+				mgr->tempRef==g_inventory.tempRef && mgr->loadedModels.size()==g_inventory.modelCount &&
+				mgr->loadTask.get()==g_inventory.loadTask;
+		}
+		bool InventoryStick(RE::Inventory3DManager* mgr,float x,float y)
+		{
+			RE::ThumbstickEvent ev{};
+			ev.device=RE::INPUT_DEVICE::kGamepad;
+			ev.eventType=RE::INPUT_EVENT_TYPE::kThumbstick;
+			ev.idCode=RE::ThumbstickEvent::kRight;
+			ev.xValue=std::clamp(x,-1.0f,1.0f);ev.yValue=std::clamp(y,-1.0f,1.0f);
+			// Use the manager's own virtual dispatch only if it accepts this input.
+			if(!mgr->ShouldHandleEvent(&ev)) return false;
+			mgr->OnThumbstickEvent(&ev);return true;
+		}
+		bool FlushInventoryMotion(RE::Inventory3DManager* mgr)
+		{
+			const auto d=g_inventory.motion.Take();
+			if(!SameInventory(mgr) || g_transition.load()!=g_seenTransition || mgr->disableInputUserCount>0 || !mgr->modelPositionInScreenCoords) return false;
+			if(d.logScale!=0) {
+				const float scale=std::clamp(mgr->modelScale*std::exp(d.logScale),g_inventory.baseScale*0.5f,g_inventory.baseScale*1.8f);
+				if(!std::isfinite(scale)) return false;
+				mgr->SetModelScale(scale);
+				if(!SameInventory(mgr)) return false;
+				g_inventory.lastScale=mgr->modelScale;g_inventory.changedScale=true;
+			}
+			if(d.x!=0 || d.y!=0) {
+				auto pos=mgr->modelPosition;
+				pos.x=std::clamp(pos.x+d.x,0.1f,0.9f);pos.y=std::clamp(pos.y+d.y,0.1f,0.9f);
+				if(!std::isfinite(pos.x)||!std::isfinite(pos.y)) return false;
+				mgr->SetModelScreenPosition(pos,true);
+				if(!SameInventory(mgr)) return false;
+				g_inventory.lastPos=mgr->modelPosition;g_inventory.changedPos=true;
+			}
+			return true;
+		}
+		void ResetInventory(bool restore)
+		{
+			if(g_inventory.item) {
+				auto* mgr=InventoryManager();
+				if(SameInventory(mgr)) {
+					if(g_inventory.stick) InventoryStick(mgr,0,0);
+					if(restore && SameInventory(mgr) && g_inventory.changedScale && std::abs(mgr->modelScale-g_inventory.lastScale)<0.001f)
+						mgr->SetModelScale(g_inventory.baseScale);
+					if(restore && SameInventory(mgr) && g_inventory.changedPos && mgr->modelPositionInScreenCoords && mgr->modelPosition==g_inventory.lastPos)
+						mgr->SetModelScreenPosition(g_inventory.basePos,true);
+				}
+			}
+			g_inventory={};
+		}
+		void EndInventoryCapture(const Top& top,bool restore)
+		{
+			ResetInventory(restore);
+			Bridge::Send(top.menu,"inventoryPreviewEnd",0,0,0,0,0,0,0,0);
+		}
+		bool InventoryTouch(const Top& top,const TouchInput::Event& e)
+		{
+			auto* mgr=InventoryManager();
+			if(e.type==TouchInput::Type::kCancel) {
+				bool captured=!g_inventory.points.empty();EndInventoryCapture(top,true);return captured;
+			}
+			if(g_inventory.item && !SameInventory(mgr)) {
+				const bool captured=!g_inventory.points.empty();EndInventoryCapture(top,false);
+				if(captured && e.type!=TouchInput::Type::kDown) return true;
+			}
+			if(!mgr || !mgr->itemBase || !mgr->loadedModels.size() || mgr->queueShowItem ||
+				mgr->disableInputUserCount>0 || !mgr->modelPositionInScreenCoords ||
+				!std::isfinite(mgr->modelScale) || mgr->modelScale<=0 ||
+				!std::isfinite(mgr->modelPosition.x) || !std::isfinite(mgr->modelPosition.y) ||
+				mgr->modelPosition.x<0 || mgr->modelPosition.x>1 || mgr->modelPosition.y<0 || mgr->modelPosition.y>1) {
+				bool captured=!g_inventory.points.empty();EndInventoryCapture(top,false);return captured;
+			}
+			const auto size=TouchInput::GetClientSize();
+			const auto& tune=Config::Get().pipboy;
+			float x=0,y=0;
+			if(!ScreenMap::Map(top.name,e.x,e.y,size.w,size.h,x,y,false)) {
+				bool captured=!g_inventory.points.empty();if(captured) EndInventoryCapture(top,true);return captured;
+			}
+			const float nx=x/tune.menuW,ny=y/tune.menuH;
+			if(e.type==TouchInput::Type::kDown) {
+				if(g_inventory.points.empty()) {
+					float sx=x,sy=y;
+					const bool near=std::abs(nx-mgr->modelPosition.x)<0.17f && std::abs(ny-mgr->modelPosition.y)<0.20f;
+					if(!e.primary || !near || !Bridge::ToStage(top.menu,tune.menuW,tune.menuH,sx,sy) ||
+						!Bridge::Send(top.menu,"inventoryPreviewBegin",sx,sy,0,0,0,0,0,0)) {
+						if(e.primary) EndInventoryCapture(top,true);
+						return false;
+					}
+					if(!g_inventory.item) {
+						g_inventory.item=mgr->itemBase;g_inventory.extra=mgr->itemExtraIndex;
+						g_inventory.tempRef=mgr->tempRef;g_inventory.modelCount=mgr->loadedModels.size();
+						g_inventory.loadTask=mgr->loadTask.get();
+						g_inventory.baseScale=g_inventory.lastScale=mgr->modelScale;
+						g_inventory.basePos=g_inventory.lastPos=mgr->modelPosition;
+						REX::INFO("preview: captured item model scale {} pos ({},{},{})",mgr->modelScale,mgr->modelPosition.x,mgr->modelPosition.y,mgr->modelPosition.z);
+					}
+				}
+				if(g_inventory.points.empty()) {g_inventory.origin={e.x,e.y};g_inventory.moved=false;g_inventory.peak=0;}
+				if(!g_inventory.points.put(e.id,{nx,ny})) {EndInventoryCapture(top,true);return true;}
+				g_inventory.peak=std::max(g_inventory.peak,g_inventory.points.size());return true;
+			}
+			auto it=g_inventory.points.find(e.id);
+			if(it==g_inventory.points.end()) return false;
+			if(!Bridge::Send(top.menu,"inventoryPreviewPage",0,0,0,0,0,0,0,0)) {EndInventoryCapture(top,true);return true;}
+			if(e.type==TouchInput::Type::kUp) {
+				if(!FlushInventoryMotion(mgr)) {EndInventoryCapture(top,false);return true;}
+				g_inventory.points.erase(it);
+				if(g_inventory.stick) InventoryStick(mgr,0,0);
+				g_inventory.stick=false;
+				if(g_inventory.points.empty() && g_inventory.peak==1 && !g_inventory.moved &&
+					std::hypot(e.x-g_inventory.origin.x,e.y-g_inventory.origin.y)<=12.0f) {
+					float sx=x,sy=y;
+					if(Bridge::ToStage(top.menu,tune.menuW,tune.menuH,sx,sy) &&
+						Bridge::Send(top.menu,"inventoryInspectTap",sx,sy,0,0,0,0,0,0)) {
+						if(Config::Get().logInput) REX::INFO("preview: captured model tap requested inspect");
+					}
+				}
+				if(g_inventory.points.empty()) Bridge::Send(top.menu,"inventoryPreviewEnd",0,0,0,0,0,0,0,0);
+				return true;
+			}
+			if(std::hypot(e.x-g_inventory.origin.x,e.y-g_inventory.origin.y)>12.0f) g_inventory.moved=true;
+			if(g_inventory.peak==1 && !g_inventory.moved) {it->second={nx,ny};return true;}
+			const auto old=it->second;
+			if(g_inventory.points.size()==1 && g_inventory.peak==1) {
+				const float dx=nx-old.x,dy=old.y-ny;
+				g_inventory.stick=InventoryStick(mgr,dx*16,dy*16) || g_inventory.stick;
+			} else if(g_inventory.points.size()==2) {
+				if(g_inventory.stick) {InventoryStick(mgr,0,0);g_inventory.stick=false;}
+				auto other=g_inventory.points.begin();if(other==it) ++other;
+				const float before=std::hypot((old.x-other->second.x)*tune.menuW,(old.y-other->second.y)*tune.menuH);
+				const float after=std::hypot((nx-other->second.x)*tune.menuW,(ny-other->second.y)*tune.menuH);
+				const float logScale=before>8 && after>8?std::log(std::clamp(after/before,0.85f,1.15f)):0.0f;
+				g_inventory.motion.Add((nx-old.x)*0.5f,(ny-old.y)*0.5f,logScale);
+			}
+			it->second={nx,ny};return true;
+		}
 
 		bool ControllerStyle()
 		{
@@ -84,7 +417,7 @@ namespace Menus
 			float    turned{ 0 };      // accumulated clockwise rotation of a lock finger (deg)
 			bool     turning{ false };
 		};
-		std::map<std::uint32_t, LockFinger> g_lockFingers;
+		Contacts::Map<LockFinger> g_lockFingers;
 
 		bool CursorTakesFinger(const std::string& a_menu)
 		{
@@ -109,21 +442,12 @@ namespace Menus
 			}
 			const bool log = Config::Get().logInput && g_overrideLogs < 60;
 			std::int32_t x, y;
-			if (ScreenMap::Is3DMenu(a_menu)) {
-				// Pip-Boy and terminals are drawn on a 3D screen; their cursor works in menu coordinates
-				// (e.g. Pip-Boy centre 437,350 of 876x700).
-				float mx, my;
-				if (!ScreenMap::Map(a_menu, fx, fy, size.w, size.h, mx, my, log)) {
-					return;  // finger is not on the screen: leave the cursor where it is
-				}
-				x = static_cast<std::int32_t>(std::lround(mx));
-				y = static_cast<std::int32_t>(std::lround(my));
-			} else {
-				const auto spanX = static_cast<float>(a_cursor->maxCursorX - a_cursor->minCursorX);
-				const auto spanY = static_cast<float>(a_cursor->maxCursorY - a_cursor->minCursorY);
-				x = a_cursor->minCursorX + static_cast<std::int32_t>(fx / size.w * spanX);
-				y = a_cursor->minCursorY + static_cast<std::int32_t>(fy / size.h * spanY);
-			}
+			// MenuCursor is in physical screen pixels. The native menu converts it
+			// to screen UV itself; pre-mapping here used to apply the transform twice.
+			const auto spanX=static_cast<float>(a_cursor->maxCursorX-a_cursor->minCursorX);
+			const auto spanY=static_cast<float>(a_cursor->maxCursorY-a_cursor->minCursorY);
+			x=a_cursor->minCursorX+static_cast<std::int32_t>(fx/size.w*spanX);
+			y=a_cursor->minCursorY+static_cast<std::int32_t>(fy/size.h*spanY);
 			if (log) {
 				++g_overrideLogs;
 				REX::INFO("cursor: finger ({}, {}) of {}x{} -> cursor ({}, {}) in {} [was ({}, {}), range x {}..{} y {}..{}]",
@@ -222,7 +546,7 @@ namespace Menus
 						f.role = LockRole::kLock;
 						f.lastAngle = angle;
 					}
-					g_lockFingers[a_event.id] = f;
+					if(!g_lockFingers.put(a_event.id,f)) {g_lockFingers.clear();UpdateTurning(lock,"contact overflow");return;}
 					if (cfg.logInput && g_lockLogs < 200) {
 						++g_lockLogs;
 						float cx, cy;
@@ -257,6 +581,7 @@ namespace Menus
 					}
 				}
 				break;
+			case TouchInput::Type::kCancel:
 			case TouchInput::Type::kUp:
 				g_lockFingers.erase(a_event.id);
 				UpdateTurning(lock, "finger lifted");
@@ -329,25 +654,46 @@ namespace Menus
 			g_cursorMove(a_cursor, a_event);
 		}
 
+		const Config::Settings::ScreenTune& TuneFor(const std::string& a_menu)
+		{
+			return a_menu == "PipboyMenu" ? Config::Get().pipboy : Config::Get().terminal;
+		}
+
 		// Controller style: a tap selects the list entry under the finger; tapping the selected one presses A.
 		// Anywhere else (hacking words, buttons, tabs) the spot is clicked inside Flash only, so the game's
 		// prompts stay on controller.
 		void ControllerTap(const Top& a_top, float a_x, float a_y)
 		{
 			const auto size = TouchInput::GetClientSize();
-			float mx = a_x, my = a_y, w = size.w, h = size.h;
-			const bool on3D = ScreenMap::Is3DMenu(a_top.name);
-			if (on3D) {
-				if (!ScreenMap::Map(a_top.name, a_x, a_y, size.w, size.h, mx, my, true)) {
+			// where the tap is: for the bridge (x, y within w x h; 0x0 = already stage coordinates) and for a click
+			float x = a_x, y = a_y, w = size.w, h = size.h;
+			float clickX = a_x, clickY = a_y, clickW = size.w, clickH = size.h;
+			if (ScreenMap::Is3DMenu(a_top.name)) {
+				if (!ScreenMap::Map(a_top.name, a_x, a_y, size.w, size.h, x, y, true)) {
 					REX::INFO("tap: off the {} screen", a_top.name);
 					return;
 				}
 				const auto& tune = a_top.name == "PipboyMenu" ? Config::Get().pipboy : Config::Get().terminal;
-				w = tune.menuW;
-				h = tune.menuH;
+				clickX = x;
+				clickY = y;
+				clickW = tune.menuW;
+				clickH = tune.menuH;
+				if (!Bridge::ToStage(a_top.menu, clickW, clickH, x, y)) {
+					return;
+				}
+				w = h = 0;
 			}
-			const int result = Bridge::Tap(a_top.menu, mx, my, w, h);
+			if(w>0 && h>0) {
+				if(!Bridge::ToStage(a_top.menu,w,h,x,y)) return;
+				w=h=0;
+			}
+			const int result = Bridge::Tap(a_top.menu, x, y, w, h);
 			switch (result) {
+			case -1:
+				REX::WARN("tap ignored: bridge unavailable in {}",a_top.name);
+				break;
+			case 3: // bridge invoked a native header, prompt, modal control, or consumed the tap
+				break;
 			case 2:
 				Pad::Press(Pad::kA, "tap on the selected entry");
 				break;
@@ -357,82 +703,367 @@ namespace Menus
 				}
 				break;
 			default:
-				Bridge::FlashClick(a_top.menu, on3D ? mx : a_x, on3D ? my : a_y, size.w, size.h, on3D);
+				if(a_top.name=="MainMenu" || a_top.name=="PauseMenu" || a_top.name=="FavoritesMenu") break; // no blind raw click for guarded menus
+				if(result==0 && !ScreenMap::Is3DMenu(a_top.name) && a_top.name!="MessageBoxMenu" && a_top.name!="ExamineConfirmMenu") {
+					if(auto* ui=RE::UI::GetSingleton()) {
+						auto bar=ui->GetMenu("ButtonBarMenu");
+						if(bar && bar->OnStack() && Bridge::TapPrompt(bar.get(),a_x,a_y,size.w,size.h)) break;
+					}
+				}
+				Bridge::FlashClick(a_top.menu, clickX, clickY, clickW, clickH);
 				break;
 			}
 		}
 
-		// Horizontal swipe: tabs. Pip-Boy: on the top strip LB/RB (pages), elsewhere left/right (sub-tabs).
-		// Other menus: left/right (e.g. barter's two sides). Finger moving left = next.
-		void ControllerSwipe(const Top& a_top, float a_dx, float a_dy)
-		{
-			const auto size = TouchInput::GetClientSize();
-			if (std::abs(a_dx) < Config::Get().swipeMinFrac * size.w || std::abs(a_dx) < 2.0f * std::abs(a_dy)) {
-				return;  // not a horizontal swipe (vertical drags scroll)
-			}
-			const bool next = a_dx < 0;
-			if (a_top.name == "PipboyMenu" && g_beginY < 0.18f * size.h) {
-				Pad::Press(next ? Pad::kRB : Pad::kLB, next ? "swipe: next Pip-Boy page" : "swipe: previous Pip-Boy page");
-			} else {
-				Pad::Press(next ? Pad::kDpadRight : Pad::kDpadLeft, next ? "swipe: next tab" : "swipe: previous tab");
-			}
-		}
-
-		void Dispatch(const Top& a_top, const std::vector<Gestures::Action>& a_actions)
+		void Dispatch(const Top& a_top, const Gestures::ActionBatch& a_actions)
 		{
 			static const char* kNames[] = { "begin", "dragStart", "drag", "end", "tap", "longPress" };
 			const auto size = TouchInput::GetClientSize();
 			for (const auto& a : a_actions) {
+				if(!a_top.menu || !a_top.menu->OnStack() || TopTouchMenu().menu!=a_top.menu) break;
 				const auto* kind = kNames[static_cast<int>(a.kind)];
-				if (a.kind == Gestures::Kind::Begin && a_top.name == "PipboyMenu") {
-					Probe::OnPipboyTap(a.x, a.y, size.w, size.h);
-				}
 				bool ok = false;
 				float mx, my, px, py;
-				const auto& cfg = Config::Get();
-				if (ScreenMap::Is3DMenu(a_top.name) &&
-					ScreenMap::Map(a_top.name, a.x, a.y, size.w, size.h, mx, my, false) &&
-					ScreenMap::Map(a_top.name, a.x - a.dx, a.y - a.dy, size.w, size.h, px, py, false)) {
-					// 3D screen: the bridge gets menu coordinates (as if the menu filled a window of its own size)
-					const auto& tune = a_top.name == "PipboyMenu" ? cfg.pipboy : cfg.terminal;
+				if (a.kind == Gestures::Kind::Begin) { g_screenGestureValid = true;g_swipeCaptured=false; }
+				const bool on3D = ScreenMap::Is3DMenu(a_top.name);
+				// A tap is handled once, by ControllerTap, not by a second
+				// redundant native hit test plus the no-op bridge "tap" event.
+				if(ControllerStyle() && a.kind==Gestures::Kind::Tap) {
+					if(!on3D || g_screenGestureValid) ControllerTap(a_top,a.x,a.y);
+					continue;
+				}
+				if (on3D && g_screenGestureValid &&
+					ScreenMap::Map(a_top.name, a.x, a.y, size.w, size.h, mx, my, a.kind==Gestures::Kind::Begin && Config::Get().logInput) &&
+					((a.dx==0 && a.dy==0) ? (px=mx,py=my,true) :
+					 ScreenMap::Map(a_top.name, a.x - a.dx, a.y - a.dy, size.w, size.h, px, py, false)) &&
+					Bridge::ToStage(a_top.menu, TuneFor(a_top.name).menuW, TuneFor(a_top.name).menuH, mx, my) &&
+					Bridge::ToStage(a_top.menu, TuneFor(a_top.name).menuW, TuneFor(a_top.name).menuH, px, py)) {
+					// 3D screen: the bridge gets stage coordinates (size 0x0: nothing left to convert)
 					const float moved = std::hypot(a.dx, a.dy);
 					const float ratio = moved > 0.5f ? std::hypot(mx - px, my - py) / moved : 1.0f;
-					ok = Bridge::Send(a_top.menu, kind, mx, my, mx - px, my - py, a.vx * ratio, a.vy * ratio, tune.menuW, tune.menuH);
+					if(a.kind==Gestures::Kind::Begin && a_top.name=="PipboyMenu" && ControllerStyle()) {
+						g_swipeCaptured=Bridge::Send(a_top.menu,"navCanStart",mx,my,0,0,0,0,0,0);g_swipeX=mx;g_swipeY=my;
+					}
+					if(g_swipeCaptured && a.kind!=Gestures::Kind::Begin) {g_swipeX=mx;g_swipeY=my;}
+					ok = Bridge::Send(a_top.menu, kind, mx, my, mx - px, my - py, a.vx * ratio, a.vy * ratio, 0, 0);
+				} else if (on3D) {
+					if(g_screenGestureValid && g_swipeCaptured && (a.kind==Gestures::Kind::DragStart || a.kind==Gestures::Kind::Drag || a.kind==Gestures::Kind::End)) {
+						const float dx=a.dx*2,dy=a.dy*2;
+						g_swipeX+=dx;g_swipeY+=dy;
+						Bridge::Send(a_top.menu,kind,g_swipeX,g_swipeY,dx,dy,a.vx*2,a.vy*2,0,0);
+						if(a.kind==Gestures::Kind::End) g_screenGestureValid=false;
+						continue;
+					}
+					if (g_screenGestureValid) {
+						Bridge::Send(a_top.menu, "cancel", 0, 0, 0, 0, 0, 0, 0, 0);
+						if(Config::Get().logInput) REX::INFO("gesture canceled in {} at ({},{}): screen or viewport rejected {}",a_top.name,a.x,a.y,kind);
+					}
+					g_screenGestureValid = false;
+					continue; // never send desktop coordinates to a wrist/terminal movie
 				} else {
-					ok = Bridge::Send(a_top.menu, kind, a.x, a.y, a.dx, a.dy, a.vx, a.vy, size.w, size.h);
+					mx=a.x;my=a.y;px=a.x-a.dx;py=a.y-a.dy;
+					if(Bridge::ToStage(a_top.menu,size.w,size.h,mx,my) && Bridge::ToStage(a_top.menu,size.w,size.h,px,py)) {
+						const float moved=std::hypot(a.dx,a.dy);
+						const float ratio=moved>0.5f?std::hypot(mx-px,my-py)/moved:1.0f;
+						ok=Bridge::Send(a_top.menu,kind,mx,my,mx-px,my-py,a.vx*ratio,a.vy*ratio,0,0);
+					} else {
+						Bridge::Send(a_top.menu,"cancel",0,0,0,0,0,0,0,0);
+						continue;
+					}
 				}
 				if (Config::Get().logInput && a.kind != Gestures::Kind::Drag) {
 					REX::INFO("gesture: {} in {} at ({}, {}) v=({}, {}){}", kind, a_top.name, a.x, a.y, a.vx, a.vy,
 						ok ? "" : " [no bridge in this menu]");
 				}
-				if (a.kind == Gestures::Kind::Begin) {
-					g_beginX = a.x;
-					g_beginY = a.y;
-				}
-				if (ControllerStyle() && a_top.name != "LockpickingMenu") {
-					if (a.kind == Gestures::Kind::Tap) {
-						ControllerTap(a_top, a.x, a.y);
-					} else if (a.kind == Gestures::Kind::End && a.dragged) {
-						ControllerSwipe(a_top, a.x - g_beginX, a.y - g_beginY);
-					}
-				}
+				// Header swipes are handled by the bridge in their actual hit regions.
 			}
 		}
 
+        void ResetNavigation()
+        {
+            g_navPair.Reset();g_navOwned.clear();g_navBad=false;g_singleNav=false;g_singleCommitted=false;g_singleAxis=MobileSwipe::Axis::undecided;
+        }
+
+        // The bottom 4% is a dedicated edge gesture zone. Consume its whole
+        // sequence so a close gesture cannot also pan, scroll or activate a row.
+        void ResetInspectBack()
+        {
+            g_inspectBackContacts.clear();g_inspectBackInvalid=false;g_inspectBackId=0;
+        }
+        bool InspectBackContact(const Top& top,const TouchInput::Event& e)
+        {
+            if((top.name!="ExamineMenu" && top.name!="CookingMenu") || !ControllerStyle() || !Config::Get().enabled) return false;
+            if(e.type==TouchInput::Type::kCancel) {
+                const bool owned=!g_inspectBackContacts.empty();ResetInspectBack();return owned;
+            }
+            const auto size=TouchInput::GetClientSize();
+            const MobileSwipe::Point point{e.x,e.y};
+            if(g_inspectBackContacts.empty()) {
+                if(e.type!=TouchInput::Type::kDown || !e.primary || !g_previewPoints.empty() ||
+                    !MobileSwipe::InspectEdge(point,float(size.w),float(size.h)) ||
+                    !Bridge::Send(top.menu,"inspectBackAllowed",0,0,0,0,0,0,0,0)) return false;
+                ResetInspectBack();
+                g_inspectBackContacts.insert(e.id);g_inspectBackId=e.id;g_inspectBackMs=e.ms;
+                g_inspectBackOrigin=point;g_inspectBackW=float(size.w);g_inspectBackH=float(size.h);
+                g_gestures.Reset();Pad::ClearPrompt();
+                Bridge::Send(top.menu,"cancel",0,0,0,0,0,0,0,0);
+                return true;
+            }
+            if(e.type==TouchInput::Type::kDown) {
+                g_inspectBackInvalid=true;g_inspectBackContacts.insert(e.id);return true;
+            }
+            if(!g_inspectBackContacts.contains(e.id)) return true;
+            if(!MobileSwipe::Valid(point) || MobileSwipe::Length(MobileSwipe::Delta(point,g_inspectBackOrigin))>12.f ||
+                float(size.w)!=g_inspectBackW || float(size.h)!=g_inspectBackH) g_inspectBackInvalid=true;
+            if(e.type==TouchInput::Type::kUp) {
+                if(!g_inspectBackInvalid && e.id==g_inspectBackId &&
+                    MobileSwipe::InspectBackTap(g_inspectBackOrigin,point,g_inspectBackW,g_inspectBackH,e.ms-g_inspectBackMs)) {
+                    if(Bridge::Send(top.menu,"inspectBack",0,0,0,0,0,0,0,0) && Config::Get().logInput)
+                        REX::INFO("examine: edge tap -> native back");
+                }
+                g_inspectBackContacts.erase(e.id);
+                if(g_inspectBackContacts.empty()) ResetInspectBack();
+            }
+            return true;
+        }
+        void ResetCloseSwipe()
+        {
+            g_closeContacts.clear();g_closeInvalid=false;g_closeId=0;g_closeHeight=0;
+        }
+        bool CloseSwipeContact(const Top& top,const TouchInput::Event& e)
+        {
+            if(top.name!="PipboyMenu" || !ControllerStyle() || !Config::Get().enabled) return false;
+            if(e.type==TouchInput::Type::kCancel) {
+                const bool owned=!g_closeContacts.empty();
+                ResetCloseSwipe();return owned;
+            }
+            const auto size=TouchInput::GetClientSize();
+            const MobileSwipe::Point point{e.x,e.y};
+            if(g_closeContacts.empty()) {
+                if(e.type!=TouchInput::Type::kDown || !e.primary || g_mapCapture || !g_navOwned.empty() ||
+                    !g_inventory.points.empty() || !MobileSwipe::BottomEdge(point,float(size.h)) ||
+                    !Bridge::Send(top.menu,"navGlobalAllowed",0,0,0,0,0,0,0,0)) return false;
+                ResetCloseSwipe();ResetNavigation();
+                g_closeContacts.insert(e.id);g_closeId=e.id;g_closeOrigin=point;g_closeHeight=float(size.h);
+                g_gestures.Reset();g_screenGestureValid=false;g_swipeCaptured=false;
+                Pad::ClearPrompt();ScreenMap::EndGesture();
+                Bridge::Send(top.menu,"cancel",0,0,0,0,0,0,0,0);
+                return true;
+            }
+            if(e.type==TouchInput::Type::kDown) {
+                g_closeInvalid=true;g_closeContacts.insert(e.id);return true;
+            }
+            if(!g_closeContacts.contains(e.id)) return true;
+            if(!MobileSwipe::Valid(point) || std::abs(float(size.h)-g_closeHeight)>1.f) g_closeInvalid=true;
+            if(e.type==TouchInput::Type::kUp) {
+                const bool eligible=!g_closeInvalid && e.id==g_closeId &&
+                    Bridge::Send(top.menu,"navGlobalAllowed",0,0,0,0,0,0,0,0);
+                if(eligible && MobileSwipe::CloseSwipe(g_closeOrigin,point,g_closeHeight)) {
+                    Pad::ClearPulses();
+                    Pad::Press(Pad::kB,"Pipboy bottom-edge close");
+                    if(Config::Get().logInput) REX::INFO("navigation: bottom-edge close swipe");
+                } else if(eligible) {
+                    // Preserve horizontal subtab navigation even at the edge.
+                    const int dir=MobileSwipe::SingleDirection(MobileSwipe::Delta(point,g_closeOrigin));
+                    if(dir) Bridge::Send(top.menu,"subSwipe",0,0,float(dir),0,0,0,0,0);
+                }
+                g_closeContacts.erase(e.id);
+                if(g_closeContacts.empty()) ResetCloseSwipe();
+            }
+            return true;
+        }
+
+        // Map/preview ownership is decided before this path. The first finger
+        // continues as a normal gesture until a second eligible finger joins.
+        bool NavigationContact(const Top& top,const TouchInput::Event& e)
+        {
+            if(top.name!="PipboyMenu"||!ControllerStyle()||!Config::Get().enabled) return false;
+            if(e.type==TouchInput::Type::kCancel) {
+                const bool captured=!g_navOwned.empty();
+                ResetNavigation();
+                if(captured) {Bridge::Send(top.menu,"cancel",0,0,0,0,0,0,0,0);ScreenMap::EndGesture();}
+                return captured;
+            }
+            const auto size=TouchInput::GetClientSize();
+            auto point=[&](MobileSwipe::Point& p) {
+                return ScreenMap::Map(top.name,e.x,e.y,size.w,size.h,p.x,p.y,false) &&
+                    Bridge::ToStage(top.menu,TuneFor(top.name).menuW,TuneFor(top.name).menuH,p.x,p.y);
+            };
+            if(!g_navOwned.empty()) {
+                if(e.type==TouchInput::Type::kDown) {g_navOwned.insert(e.id);g_navBad=true;g_navPair.bad=true;return true;}
+                if(!g_navOwned.contains(e.id)) return true;
+                MobileSwipe::Point p{e.x,e.y};
+                int direction=0;
+                if(e.type==TouchInput::Type::kMove) g_navPair.Move(e.id,p);
+                if(e.type==TouchInput::Type::kUp) {
+                    direction=g_navPair.End(e.id,p,e.ms);
+                    g_navOwned.erase(e.id);
+                    if(g_navOwned.empty()) {
+                        if(direction&&!g_navBad) {
+                            Bridge::Send(top.menu,"mainSwipe",0,0,float(direction),0,0,0,0,0);
+                            if(Config::Get().logInput) REX::INFO("navigation: two-finger main page swipe {}",direction);
+                        }
+                        ResetNavigation();ScreenMap::EndGesture();
+                    }
+                }
+                return true;
+            }
+            if(e.type==TouchInput::Type::kDown&&e.primary) {
+                ResetNavigation();
+                MobileSwipe::Point p{};
+                const bool mapped=point(p);
+                const bool allowed=mapped?Bridge::Send(top.menu,"navCanStart",p.x,p.y,0,0,0,0,0,0):
+                    Bridge::Send(top.menu,"navGlobalAllowed",0,0,0,0,0,0,0,0);
+                if(allowed) {
+                    g_navPair.Begin(e.id,{e.x,e.y},e.ms);
+                    g_singleNav=true;g_singleId=e.id;g_singleOrigin=g_singleStep={e.x,e.y};g_singleStepMs=e.ms;
+                }
+                return false;
+            }
+            if(e.type==TouchInput::Type::kDown&&!e.primary) {
+                if(g_singleCommitted) return true;
+                const bool allowed=Bridge::Send(top.menu,"navGlobalAllowed",0,0,0,0,0,0,0,0);
+                if(allowed && g_navPair.Join(e.id,{e.x,e.y},e.ms)) {
+                    g_singleNav=false;
+                    if(!g_inventory.points.empty()) EndInventoryCapture(top,true);
+                    g_navOwned.insert(g_navPair.id[0]);g_navOwned.insert(e.id);
+                    Bridge::Send(top.menu,"cancel",0,0,0,0,0,0,0,0);
+                    g_gestures.Reset();
+                    Pad::ClearPrompt();g_screenGestureValid=false;
+                    if(Config::Get().logInput) REX::INFO("navigation: two-finger captured");
+                    return true;
+                }
+                g_navPair.Reset();
+                if(g_singleNav) {
+                    g_singleNav=false;
+                    g_gestures.Reset();g_screenGestureValid=false;
+                    Bridge::Send(top.menu,"cancel",0,0,0,0,0,0,0,0);
+                    if(!g_inventory.points.empty()) EndInventoryCapture(top,true);
+                }
+                return false;
+            }
+            if(g_singleNav && e.id==g_singleId && (e.type==TouchInput::Type::kMove || e.type==TouchInput::Type::kUp)) {
+                const MobileSwipe::Point now{e.x,e.y};
+                const auto d=MobileSwipe::Delta(now,g_singleOrigin);
+                if(g_singleAxis==MobileSwipe::Axis::undecided) g_singleAxis=MobileSwipe::Lock(d,12.f);
+                if(!g_singleCommitted && g_singleAxis==MobileSwipe::Axis::horizontal &&
+                    MobileSwipe::SingleDirection(d) && Bridge::Send(top.menu,"navGlobalAllowed",0,0,0,0,0,0,0,0)) {
+                    if(!g_inventory.points.empty()) EndInventoryCapture(top,true);
+                    Bridge::Send(top.menu,"cancel",0,0,0,0,0,0,0,0);
+                    g_gestures.Reset();Pad::ClearPrompt();g_screenGestureValid=false;
+                    g_singleCommitted=true;g_singleStep=now;g_singleStepMs=e.ms;
+                    const int dir=MobileSwipe::SingleDirection(d);
+                    if(Bridge::Send(top.menu,"subSwipe",0,0,float(dir),0,0,0,0,0) && Config::Get().logInput)
+                        REX::INFO("navigation: raw single subtab swipe {}",dir);
+                } else if(g_singleCommitted && Config::Get().continuousTabSwipe && e.ms-g_singleStepMs>=100) {
+                    const int dir=MobileSwipe::SingleDirection(MobileSwipe::Delta(now,g_singleStep),100.f);
+                    if(dir && Bridge::Send(top.menu,"subSwipe",0,0,float(dir),0,0,0,0,0)) {g_singleStep=now;g_singleStepMs=e.ms;}
+                }
+                if(g_singleCommitted) {
+                    if(e.type==TouchInput::Type::kUp) {ResetNavigation();ScreenMap::EndGesture();}
+                    return true;
+                }
+            }
+            if(e.id==g_navPair.id[0]) {
+                if(e.type==TouchInput::Type::kUp) g_navPair.Reset();
+                else if(e.type==TouchInput::Type::kMove) g_navPair.Move(e.id,{e.x,e.y});
+            }
+            if(e.type==TouchInput::Type::kUp && e.id==g_singleId) g_singleNav=false;
+            return false;
+        }
+
 		// Once per frame on the game thread, before the UI processes input.
-		void ProcessTouch()
+		std::atomic_flag g_processing=ATOMIC_FLAG_INIT;
+		struct ProcessingScope {
+			bool owned=!g_processing.test_and_set(std::memory_order_acquire);
+			~ProcessingScope(){if(owned) g_processing.clear(std::memory_order_release);}
+		};
+		void RestoreMapCursor()
 		{
+			if(g_hiddenCursor) {g_hiddenCursor->SetVisible(g_savedCursorVisible);g_hiddenCursor=Scaleform::Ptr<Scaleform::GFx::Movie>{};}
+		}
+		void HideMapCursor()
+		{
+			if(!Config::Get().hideMapCursor) return;
+			auto* ui=RE::UI::GetSingleton();
+			auto cursor=ui?ui->GetMenu<RE::CursorMenu>():Scaleform::Ptr<RE::CursorMenu>{};
+			if(!cursor || !cursor->OnStack() || !cursor->uiMovie) return;
+			if(g_hiddenCursor.get()!=cursor->uiMovie.get()) {
+				RestoreMapCursor();g_hiddenCursor=cursor->uiMovie;g_savedCursorVisible=g_hiddenCursor->GetVisible();
+			}
+			g_hiddenCursor->SetVisible(false);g_cursorStickActivity=Pad::StickActivity();
+		}
+		const char* GameplayBlockReason(const Top& top)
+		{
+			const auto& cfg=Config::Get();
+			if(!cfg.enabled || !ControllerStyle() || (!cfg.gameplayTap && !cfg.gameplayHold)) return "disabled or mouse style";
+			if(top.menu) return "touch menu active";
+			if(g_loadingPreview.load()) return "loading preview";
+			if(g_modalBlocked.load()) return "unrecognized modal layer";
+			if(AnyTouchMenuOpen()) return "open touch-menu count";
+			auto* ui=RE::UI::GetSingleton();auto* map=RE::ControlMap::GetSingleton();
+			if(!ui || !map) return "engine unavailable";
+			if(ui->menuMode) return "menu mode";
+			if(map->byTextEntryCount) return "text entry";
+			if(ui->GetMenuOpen("Console") || ui->GetMenuOpen("PauseMenu") || ui->GetMenuOpen("MainMenu") || ui->GetMenuOpen("LoadingMenu")) return "protected menu";
+			return nullptr;
+		}
+		void GameplayTouch(bool allowed,std::uint32_t now)
+		{
+			Pad::SetGameplayAllowed(allowed);
+			if(!allowed) {g_gameplayGestures.Reset();g_gameplayContact=0;return;}
+			auto dispatch=[](const Gestures::ActionBatch& actions){
+				for(const auto& a:actions) {
+					const int action=a.kind==Gestures::Kind::Tap?Config::Get().gameplayTap:a.kind==Gestures::Kind::LongPress?Config::Get().gameplayHold:0;
+					if(action) {
+						const bool submitted=Pad::PressGameplay(action);
+						if(Config::Get().logInput) REX::INFO("gameplay: touch action {} submitted={}",action,submitted);
+					}
+				}
+			};
+			for(const auto& e:g_events) {
+				if(!e.touch) continue;
+				if(e.type==TouchInput::Type::kCancel || (!e.primary && e.type==TouchInput::Type::kDown)) {g_gameplayGestures.Reset();continue;}
+				if(!e.primary) continue;
+				if(e.type==TouchInput::Type::kDown) {
+					g_gameplayContact=e.id;g_gameplayGestures.OnDown(e.x,e.y,e.ms);
+					if(Config::Get().logInput) REX::INFO("gameplay: captured contact {}",e.id);
+				}
+				else if(e.id==g_gameplayContact && g_gameplayGestures.Down()) {
+					if(e.type==TouchInput::Type::kMove) dispatch(g_gameplayGestures.OnMove(e.x,e.y,e.ms));
+					else if(e.type==TouchInput::Type::kUp) dispatch(g_gameplayGestures.OnUp(e.x,e.y,e.ms));
+				}
+			}
+			if(g_gameplayGestures.Down()) dispatch(g_gameplayGestures.OnTick(now));
+		}
+		void ProcessTouch(bool fromPlayer=false)
+		{
+			ProcessingScope guard;if(!guard.owned) return;
+			const auto top = TopTouchMenu();
+			if(fromPlayer && top.menu) return;
+			ScreenMap::BeginFrame();
 			g_events.clear();
 			TouchInput::Drain(g_events);
-			const auto top = TopTouchMenu();
 			const auto now = TouchInput::NowMs();
 			UpdateMenuState(top);
-			if (g_ignoringKBM && !TouchInput::FingerActive(Config::Get().touchHoldMs)) {
-				if (auto* map = RE::ControlMap::GetSingleton()) {
-					map->ignoreKeyboardMouse = g_savedIgnoreKBM;
+			const auto transition=g_transition.load();
+			const bool changed=transition!=g_seenTransition;
+			g_seenTransition=transition;
+			if(changed) {g_events.clear();g_gameplayGestures.Reset();g_gameplayContact=0;g_gestures.Reset();Pad::ClearPulses();}
+			const char* reason=changed?"menu transition":GameplayBlockReason(top);
+			const bool gameplayAllowed=reason==nullptr;
+			if(!top.menu && reason && Config::Get().logInput) {
+				for(const auto& e:g_events) if(e.touch && e.type==TouchInput::Type::kDown) {
+					REX::INFO("gameplay: touch blocked: {} (open count={})",reason,g_openCount.load());break;
 				}
-				g_ignoringKBM = false;
 			}
+			if(g_hiddenCursor && (top.name!="PipboyMenu" || Pad::StickActivity()!=g_cursorStickActivity || !Bridge::Send(top.menu,"mapPageActive",0,0,0,0,0,0,0,0))) RestoreMapCursor();
+			static std::uint32_t lastMapStickActivity=0;
+			const auto currentStickActivity=Pad::StickActivity();
+			if(top.name=="PipboyMenu" && currentStickActivity!=lastMapStickActivity)
+				Bridge::Send(top.menu,"mapCenterCancel",0,0,0,0,0,0,0,0);
+			lastMapStickActivity=currentStickActivity;
+
 
 			// Put the game's cursor under the finger before this frame's input (the click) is processed. In Gaming
 			// Mode the game gets the click but no mouse motion, so waiting for a mouse-move event is not enough.
@@ -442,19 +1073,103 @@ namespace Menus
 				}
 			}
 
-			if (!top.menu || top.name != g_gestureMenu) {
-				if (g_gestures.Down()) {  // menu closed or changed mid-gesture: end it quietly
-					g_gestures = Gestures::Recognizer(Config::Get().gestures);
+			const auto identity=reinterpret_cast<std::uintptr_t>(top.menu);
+			if(changed || identity!=g_gestureIdentity || top.name!=g_gestureMenu) {
+				if(g_gestureIdentity && !g_gestureMenu.empty()) {
+					if(auto* ui=RE::UI::GetSingleton()) {
+						auto prev=ui->GetMenu(g_gestureMenu);
+						if(prev && reinterpret_cast<std::uintptr_t>(prev.get())==g_gestureIdentity) {
+							Bridge::Send(prev.get(),"suspend",0,0,0,0,0,0,0,0);
+							if(g_gestureMenu=="ExamineMenu" && prev->OnStack()) ClearExamine(static_cast<RE::ExamineMenu*>(prev.get()));
+							if(g_gestureMenu=="LockpickingMenu" && prev->OnStack() && g_turning) static_cast<RE::LockpickingMenu*>(prev.get())->turningLock=false;
+						}
+					}
 				}
-				g_gestureMenu = top.menu ? top.name : std::string{};
+				if(g_gestureMenu=="PipboyMenu") ScreenMap::ReleaseScratch();
+				else ScreenMap::EndGesture();
+				g_gestureIdentity=identity;
+				g_gestureMenu=top.menu?top.name:std::string{};
+				g_gestures.Reset();g_turning=false;g_lockFingers.clear();
+				ResetNavigation();ResetCloseSwipe();ResetInspectBack();
+				g_mapCapture=false;g_mapContacts.clear();g_mapCanceled=false;g_screenGestureValid=false;g_swipeCaptured=false;
+				ResetInventory(true);ClearExamine(nullptr);Pad::ClearPrompt();
 			}
+			GameplayTouch(gameplayAllowed,now);
+			if(!top.menu) return;
 
 			for (const auto& e : g_events) {
+				if(top.menu && (!top.menu->OnStack() || TopTouchMenu().menu!=top.menu)) {Pad::ClearPulses();break;}
 				if (!e.touch) {
 					continue;  // real mouse / trackpad: the game handles it as always
 				}
+				if(top.name=="LoadingMenu") continue;
+				if(top.name=="PipboyMenu" && e.type==TouchInput::Type::kDown)
+					Bridge::Send(top.menu,"mapCenterCancel",0,0,0,0,0,0,0,0);
+				if(CloseSwipeContact(top,e) || InspectBackContact(top,e)) continue;
+				if(top.name=="PipboyMenu" && ControllerStyle() && e.primary && e.type==TouchInput::Type::kDown && !g_mapCapture && g_navOwned.empty()) {
+					const bool stableMap=top.menu && Bridge::Send(top.menu,"mapPageActive",0,0,0,0,0,0,0,0);
+					ScreenMap::BeginGesture(stableMap);
+				}
+				if(!g_navOwned.empty() && NavigationContact(top,e)) continue;
 				if (top.menu && top.name == "LockpickingMenu" && Config::Get().lockpickTouch && Config::Get().enabled) {
+					if(e.type==TouchInput::Type::kCancel) {g_lockFingers.clear();UpdateTurning(static_cast<RE::LockpickingMenu*>(top.menu),"contact canceled");continue;}
 					LockpickFinger(top.menu, e);  // every finger, each on its own
+					continue;
+				}
+				if(top.menu && top.name=="ExamineMenu" && ControllerStyle() && Config::Get().examineModelTouch && ExamineTouch(top,e)) {
+					g_gestures.Reset();
+					continue;
+				}
+				// Give the map viewport first refusal on every contact, including secondary fingers.
+				if(top.menu && top.name=="PipboyMenu" && ControllerStyle() &&
+					(g_mapCapture || (e.primary && e.type==TouchInput::Type::kDown))) {
+					const auto size=TouchInput::GetClientSize();
+					float x=0,y=0;
+					const auto& tune=TuneFor(top.name);
+					const bool mapped=e.type!=TouchInput::Type::kCancel &&
+						ScreenMap::Map(top.name,e.x,e.y,size.w,size.h,x,y,e.type==TouchInput::Type::kDown && Config::Get().logInput) &&
+						Bridge::ToStage(top.menu,tune.menuW,tune.menuH,x,y);
+					if(g_mapCapture) {
+						if(e.type==TouchInput::Type::kDown && !mapped && g_navPair.candidate &&
+							Bridge::Send(top.menu,"navGlobalAllowed",0,0,0,0,0,0,0,0) && g_navPair.Join(e.id,{e.x,e.y},e.ms)) {
+							g_navOwned.insert(g_navPair.id[0]);g_navOwned.insert(e.id);
+							g_mapContacts.clear();g_mapCapture=false;g_mapCanceled=false;g_singleNav=false;
+							Bridge::Send(top.menu,"cancel",0,0,0,0,0,0,0,0);g_gestures.Reset();continue;
+						}
+						if(e.type==TouchInput::Type::kDown && !g_mapContacts.insert(e.id)) g_mapCanceled=true;
+						if(!g_mapCanceled && mapped) {
+							if(e.type==TouchInput::Type::kMove && std::hypot(x-g_mapCursorStartX,y-g_mapCursorStartY)>4.0f) HideMapCursor();
+							const char* kind=e.type==TouchInput::Type::kDown?"contactDown":e.type==TouchInput::Type::kMove?"contactMove":"contactUp";
+							if(!Bridge::Send(top.menu,kind,x,y,static_cast<float>(e.id),e.primary?1.0f:0.0f,e.x,e.y,0,0)) g_mapCanceled=true;
+						} else g_mapCanceled=true;
+						if(g_mapCanceled) Bridge::Send(top.menu,"cancel",0,0,0,0,0,0,0,0);
+						if(e.type==TouchInput::Type::kUp) g_mapContacts.erase(e.id);
+						if(e.type==TouchInput::Type::kCancel) g_mapContacts.clear();
+						if(e.primary && e.type==TouchInput::Type::kMove && g_navPair.candidate) g_navPair.Move(e.id,{e.x,e.y});
+						if(g_mapContacts.empty()) {g_mapCapture=false;g_mapCanceled=false;ResetNavigation();ScreenMap::EndGesture();}
+						continue;
+					}
+					if(mapped && e.primary && e.type==TouchInput::Type::kDown &&
+						Bridge::Send(top.menu,"contactDown",x,y,static_cast<float>(e.id),1,e.x,e.y,0,0)) {
+						ResetNavigation();g_navPair.Begin(e.id,{e.x,e.y},e.ms);
+						g_mapCapture=true;g_mapContacts.insert(e.id);g_mapCanceled=false;g_mapCursorStartX=x;g_mapCursorStartY=y;
+						g_gestures.Reset();
+						if(Config::Get().logInput) REX::INFO("map: captured contact {}",e.id);
+						continue;
+					}
+				}
+				if(NavigationContact(top,e)) continue;
+				if(top.menu && top.name=="PipboyMenu" && ControllerStyle() && Config::Get().inventoryModelTouch && InventoryTouch(top,e)) {
+					g_gestures.Reset();
+					continue;
+				}
+
+				if (e.type == TouchInput::Type::kCancel) {
+					ResetNavigation();ScreenMap::EndGesture();
+					Pad::ClearPrompt();
+					g_lockFingers.clear();g_turning=false;
+					g_gestures.Reset();
+					if (top.menu) { Bridge::Send(top.menu, "cancel", 0, 0, 0, 0, 0, 0, 0, 0); }
 					continue;
 				}
 				if (!e.primary) {
@@ -476,9 +1191,10 @@ namespace Menus
 				if (!top.menu || !Config::Get().enabled) {
 					continue;
 				}
-				std::vector<Gestures::Action> actions;
+				Gestures::ActionBatch actions;
 				switch (e.type) {
 				case TouchInput::Type::kDown:
+					if(g_gestures.Down()) Bridge::Send(top.menu,"cancel",0,0,0,0,0,0,0,0);
 					g_overrideLogs = std::min(g_overrideLogs, 50);  // log the first moves of each touch
 					actions = g_gestures.OnDown(e.x, e.y, e.ms);
 					break;
@@ -488,18 +1204,35 @@ namespace Menus
 				case TouchInput::Type::kUp:
 					actions = g_gestures.OnUp(e.x, e.y, e.ms);
 					break;
+				case TouchInput::Type::kCancel:
+					break;
 				}
+				// Delayed batches may still update the final drag position, but never fling.
+				if(e.type==TouchInput::Type::kUp && TouchInput::NowMs()-e.ms>100)
+					for(auto& a:actions) if(a.kind==Gestures::Kind::End) a.vx=a.vy=0;
 				Dispatch(top, actions);
+				if(e.type==TouchInput::Type::kUp) ScreenMap::EndGesture();
+				const auto current=TopTouchMenu();
+				if(current.menu!=top.menu) {
+					g_gestures.Reset();
+					ScreenMap::EndGesture();ResetNavigation();ResetCloseSwipe();ResetInspectBack();
+					g_mapCapture=false;g_mapContacts.clear();g_mapCanceled=false;g_screenGestureValid=false;Pad::ClearPrompt();
+					return;
+				}
 			}
-			if (top.menu) {
+			if (top.menu && top.menu->OnStack() && TopTouchMenu().menu==top.menu) {
+				if(g_directExamine && top.name=="ExamineMenu") FlushExamineMotion(static_cast<RE::ExamineMenu*>(top.menu));
+				if(top.name=="PipboyMenu" && !g_inventory.points.empty() && !FlushInventoryMotion(InventoryManager())) EndInventoryCapture(top,false);
 				Dispatch(top, g_gestures.OnTick(now));
 			}
 		}
 
 		void TickGestures()
 		{
+			ProcessingScope guard;if(!guard.owned) return;
+			ScreenMap::BeginFrame();
 			const auto top = TopTouchMenu();
-			if (top.menu && top.name == g_gestureMenu) {
+			if (top.menu && reinterpret_cast<std::uintptr_t>(top.menu)==g_gestureIdentity && top.name == g_gestureMenu && g_gestures.Down()) {
 				Dispatch(top, g_gestures.OnTick(TouchInput::NowMs()));
 			}
 		}
@@ -507,7 +1240,7 @@ namespace Menus
 		void UpdateMenuState(const Top& a_top)
 		{
 			const auto& cfg = Config::Get();
-			g_inject = a_top.menu && cfg.injectClicks && !ControllerStyle() && a_top.name != "LockpickingMenu" &&
+			g_inject = a_top.menu && cfg.injectClicks && !ControllerStyle() && a_top.name != "LockpickingMenu" && a_top.name != "LoadingMenu" &&
 			           (!ScreenMap::Is3DMenu(a_top.name) || cfg.pipboyCursor);
 			if (a_top.menu && a_top.name == "LockpickingMenu" && !g_lockAdvance && cfg.lockpickTouch) {
 				g_lockAdvance = Hooks::PatchVfunc<Advance_t>(a_top.menu, 4, &HookedLockAdvance);  // IMenu::AdvanceMovie
@@ -540,7 +1273,7 @@ namespace Menus
 			ProcessTouch();
 			// Controller style: Gaming Mode's click for a finger must not reach the menus (it would also flip the
 			// prompts to keyboard and mouse); the plugin does the tap itself.
-			if (ControllerStyle() && a_queue && TouchInput::FingerActive(Config::Get().touchHoldMs) && AnyTouchMenuOpen()) {
+			if (a_queue && (g_loadingPreview.load() || (ControllerStyle() && TouchInput::FingerActive(Config::Get().touchHoldMs) && (AnyTouchMenuOpen() || g_modalBlocked.load())))) {
 				InputBlock::CallWithoutMouse(g_uiInput, a_this, a_queue);
 				return;
 			}
@@ -580,6 +1313,25 @@ namespace Menus
 				RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override
 			{
 				const std::string name{ a_event.menuName.c_str() };
+				if(name=="LoadingMenu") {
+					g_loadingPreview=false;
+					++g_loadingEpoch;
+					Pad::ClearLoading();
+					g_loadingPreview=a_event.opening && Config::Get().enabled && Config::Get().loadingModelTouch && ControllerStyle();
+					if(g_loadingPreview.load()) {
+						Pad::ClearPulses();
+						if(!g_loadingAccept) {
+							if(auto* ui=RE::UI::GetSingleton()) {
+								auto menu=ui->GetMenu(name);
+								if(menu) g_loadingAccept=Hooks::PatchVfunc<LoadingAccept_t>(static_cast<RE::BSInputEventUser*>(menu.get()),1,&LoadingAccept);
+							}
+						}
+						REX::INFO("loading: drag only, native mouse filter={}",g_loadingAccept!=nullptr);
+					}
+				}
+				if(name!="HUDMenu" && name!="CursorMenu" && name!="ButtonBarMenu" && name!="ActorWidgets" && name!="MWB_AmmoCheck" && name!="VignetteMenu" && name!="CellOffsetGenerator" && name!="FaderMenu16x10") {
+					++g_transition;Pad::SetGameplayAllowed(false);Pad::ClearPulses();
+				}
 				if (!Config::IsTouchMenu(name)) {
 					return RE::BSEventNotifyControl::kContinue;
 				}
@@ -596,12 +1348,12 @@ namespace Menus
 				g_openCount = count;
 				if (count == 0) {
 					g_inject = false;
-					g_turning = false;
-					g_lockFingers.clear();
+					Pad::ClearPulses();
+					Pad::ClearLoading();
 				} else if (a_event.opening) {
 					// ready for the very first tap, before the next input frame updates it
 					const auto& cfg = Config::Get();
-					g_inject = cfg.injectClicks && cfg.inputStyle == Config::InputStyle::kMouse && name != "LockpickingMenu" &&
+					g_inject = cfg.injectClicks && cfg.inputStyle == Config::InputStyle::kMouse && name != "LockpickingMenu" && name != "LoadingMenu" &&
 					           (!ScreenMap::Is3DMenu(name) || cfg.pipboyCursor);
 				}
 				ApplyForceOS(count > 0);
@@ -619,9 +1371,7 @@ namespace Menus
 
 	Top TopTouchMenu()
 	{
-		if (g_openCount.load() == 0) {
-			return {};
-		}
+		g_modalBlocked=false;
 		auto* ui = RE::UI::GetSingleton();
 		if (!ui) {
 			return {};
@@ -634,31 +1384,47 @@ namespace Menus
 			}
 			std::string name{ menu->menuName.c_str() };
 			if (Config::IsTouchMenu(name)) {
-				return { menu, std::move(name) };
+				return { menu, std::move(name), ui->menuStack[i] };
 			}
-			if (name == "Console" || name == "PauseMenu") {
-				return {};  // something not touch-enabled is above: leave it alone
+			if(name=="HUDMenu" || name=="CursorMenu" || name=="ButtonBarMenu" || name=="ActorWidgets" || name=="MWB_AmmoCheck" || name=="VignetteMenu" || name=="CellOffsetGenerator" || name=="FaderMenu16x10") continue;
+			const auto flags=menu->menuFlags;
+			// Ignore non-interactive HUD overlays, not unknown interactive menus.
+			if(!flags.all(RE::UI_MENU_FLAGS::kModal) && !flags.all(RE::UI_MENU_FLAGS::kPausesGame) &&
+				!flags.all(RE::UI_MENU_FLAGS::kUsesCursor) && !flags.all(RE::UI_MENU_FLAGS::kUsesMenuContext) &&
+				!flags.all(RE::UI_MENU_FLAGS::kApplicationMenu) && !flags.all(RE::UI_MENU_FLAGS::kInventoryItemMenu)) continue;
+			if(Config::Get().logInput && TouchInput::FingerActive(0)) {
+				static std::string lastBlocked;
+				if(lastBlocked!=name) {lastBlocked=name;REX::INFO("touch: blocking interactive layer {}",name);}
 			}
+			g_modalBlocked=true;
+			return {}; // Unknown interactive layer: never fall through.
 		}
 		return {};
 	}
 
+	void ProcessGameplayInput()
+	{
+		const auto& cfg=Config::Get();
+		if(!cfg.enabled || !ControllerStyle() || (!cfg.gameplayTap && !cfg.gameplayHold) || g_loadingPreview.load()) return;
+		ProcessTouch(true);
+	}
+
 	void FingerDown()
 	{
-		if (!ControllerStyle() || !Config::Get().enabled) {
-			return;
-		}
-		auto* map = RE::ControlMap::GetSingleton();
-		if (map && !g_ignoringKBM) {
-			g_savedIgnoreKBM = map->ignoreKeyboardMouse;
-			map->ignoreKeyboardMouse = true;  // the touch's mouse click must not switch the prompts
-			g_ignoringKBM = true;
-		}
+		// Window callbacks never change ControlMap flags. The input receivers
+		// already discard promoted mouse events when a touch owns them.
 	}
 
 	bool InjectClicks()
 	{
-		return g_inject.load();
+		return g_inject.load() && !g_modalBlocked.load();
+	}
+
+	std::uint32_t LoadingEpoch() {return g_loadingEpoch.load();}
+
+	bool LoadingPreviewActive()
+	{
+		return g_loadingPreview.load();
 	}
 
 	bool AnyTouchMenuOpen()
@@ -666,17 +1432,28 @@ namespace Menus
 		return g_openCount.load() > 0;
 	}
 
+	void SetVerifiedPreviewRuntime(bool verified) {g_verifiedPreviewRuntime=verified;}
+
 	void Install()
 	{
+		g_events.reserve(TouchInput::kQueueCapacity);
 		g_gestures.SetSettings(Config::Get().gestures);
+		g_gameplayGestures.SetSettings(Config::Get().gestures);
 		auto* ui = RE::UI::GetSingleton();
 		if (ui) {
 			ui->RegisterSink<RE::MenuOpenCloseEvent>(&g_menuSink);
+			// MainMenu may already be on stack before GameDataReady.
+			{
+				std::scoped_lock l{g_openLock};
+				for(const auto& menu:ui->menuStack) if(menu && menu->OnStack() && Config::IsTouchMenu(menu->menuName.c_str())) g_open.insert(menu->menuName.c_str());
+				g_openCount=static_cast<int>(g_open.size());
+			}
 			// UI's first base is BSInputEventReceiver; slot 0 is PerformInputProcessing
 			g_uiInput = Hooks::PatchVfunc<UIInput_t>(ui, 0, &HookedUIInput);
 		}
 		auto* cursor = RE::MenuCursor::GetSingleton();
-		if (cursor) {
+		if (cursor && !ControllerStyle()) {
+			// Cursor hooks are only needed for explicit mouse-style mode.
 			// BSInputEventUser slots: 05 OnCursorMoveEvent, 06 OnMouseMoveEvent
 			g_cursorMove = Hooks::PatchVfunc<CursorMove_t>(cursor, 5, &HookedCursorMove);
 			g_mouseMove = Hooks::PatchVfunc<MouseMove_t>(cursor, 6, &HookedMouseMove);

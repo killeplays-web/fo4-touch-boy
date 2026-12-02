@@ -12,10 +12,11 @@
 //   LongPress - finger held still past the long-press time (fired once, while still down)
 
 #include <cmath>
+#include <algorithm>
 #include <cstdint>
-#include <deque>
-#include <optional>
-#include <vector>
+#include <array>
+#include <cassert>
+#include <cstddef>
 
 namespace Gestures
 {
@@ -49,6 +50,26 @@ namespace Gestures
 		bool  dragged{ false };  // End: the press became a drag
 	};
 
+	// A call emits at most DragStart + Drag + End, or End + Tap.
+	// Return by value without allocating on the input thread.
+	class ActionBatch
+	{
+	public:
+		Action* begin() noexcept { return _data.data(); }
+		Action* end() noexcept { return begin()+_size; }
+		const Action* begin() const noexcept { return _data.data(); }
+		const Action* end() const noexcept { return begin()+_size; }
+		[[nodiscard]] std::size_t size() const noexcept { return _size; }
+		[[nodiscard]] bool empty() const noexcept { return _size==0; }
+		void push_back(Action action) noexcept {
+			assert(_size<_data.size());
+			if(_size<_data.size()) _data[_size++]=action;
+		}
+	private:
+		std::array<Action,3> _data{};
+		std::size_t _size=0;
+	};
+
 	class Recognizer
 	{
 	public:
@@ -57,16 +78,14 @@ namespace Gestures
 		{}
 
 		void SetSettings(const Settings& a_settings) { _s = a_settings; }
+		void Reset() noexcept { _down=_dragging=_longFired=false;_samples.clear(); }
 		[[nodiscard]] bool Down() const noexcept { return _down; }
 		[[nodiscard]] bool Dragging() const noexcept { return _dragging; }
 
-		std::vector<Action> OnDown(float a_x, float a_y, std::uint32_t a_ms)
+		ActionBatch OnDown(float a_x, float a_y, std::uint32_t a_ms)
 		{
-			std::vector<Action> out;
-			if (_down) {  // a missed release: finish the old press first
-				auto end = OnUp(_lastX, _lastY, a_ms);
-				out.insert(out.end(), end.begin(), end.end());
-			}
+			ActionBatch out;
+			// Missing release: do not synthesize a tap or fling.
 			_down = true;
 			_dragging = false;
 			_longFired = false;
@@ -79,9 +98,9 @@ namespace Gestures
 			return out;
 		}
 
-		std::vector<Action> OnMove(float a_x, float a_y, std::uint32_t a_ms)
+		ActionBatch OnMove(float a_x, float a_y, std::uint32_t a_ms)
 		{
-			std::vector<Action> out;
+			ActionBatch out;
 			if (!_down) {
 				return out;
 			}
@@ -96,7 +115,7 @@ namespace Gestures
 				// The slop distance itself is part of the drag, so content follows the finger exactly.
 				out.push_back({ Kind::Drag, a_x, a_y, a_x - _startX, a_y - _startY });
 			} else {
-				out.push_back({ Kind::Drag, a_x, a_y, a_x - _lastX, a_y - _lastY });
+				if(a_x!=_lastX || a_y!=_lastY) out.push_back({ Kind::Drag, a_x, a_y, a_x - _lastX, a_y - _lastY });
 			}
 			_lastX = a_x;
 			_lastY = a_y;
@@ -104,23 +123,22 @@ namespace Gestures
 		}
 
 		// Call regularly (each frame) so a long press fires without movement.
-		std::vector<Action> OnTick(std::uint32_t a_ms)
+		ActionBatch OnTick(std::uint32_t a_ms)
 		{
-			std::vector<Action> out;
+			ActionBatch out;
 			if (_down && !_dragging) {
 				CheckLong(a_ms, out);
 			}
 			return out;
 		}
 
-		std::vector<Action> OnUp(float a_x, float a_y, std::uint32_t a_ms)
+		ActionBatch OnUp(float a_x, float a_y, std::uint32_t a_ms)
 		{
-			std::vector<Action> out;
+			ActionBatch out;
 			if (!_down) {
 				return out;
 			}
-			auto moved = OnMove(a_x, a_y, a_ms);
-			out.insert(out.end(), moved.begin(), moved.end());
+			out = OnMove(a_x, a_y, a_ms);
 
 			Action end{ Kind::End, a_x, a_y };
 			end.dragged = _dragging;
@@ -148,8 +166,9 @@ namespace Gestures
 
 		void Sample(float a_x, float a_y, std::uint32_t a_ms)
 		{
-			_samples.push_back({ a_x, a_y, a_ms });
-			while (_samples.size() > 2 && a_ms - _samples.front().ms > _s.velocityWindowMs) {
+			if(!_samples.empty() && _samples.back().ms==a_ms) _samples.back()={a_x,a_y,a_ms};
+			else _samples.push_back({ a_x, a_y, a_ms });
+			while (_samples.size() > 2 && (a_ms - _samples.front().ms > _s.velocityWindowMs || _samples.size()>128)) {
 				_samples.pop_front();
 			}
 		}
@@ -167,14 +186,19 @@ namespace Gestures
 				return;
 			}
 			const auto dt = static_cast<float>(last.ms - first.ms) / 1000.0f;
-			if (dt <= 0.0f) {
+			// Wine can deliver a batch of events with nearly identical times.
+			// Never turn a sub-24ms burst or a stale sample into momentum.
+			if (dt < 0.024f || dt > 0.12f) {
 				return;
 			}
 			a_vx = (last.x - first.x) / dt;
 			a_vy = (last.y - first.y) / dt;
+			const float speed=std::hypot(a_vx,a_vy);
+			if(!std::isfinite(speed)) {a_vx=a_vy=0;return;}
+			if(speed>1600.0f) {a_vx*=1600.0f/speed;a_vy*=1600.0f/speed;}
 		}
 
-		void CheckLong(std::uint32_t a_ms, std::vector<Action>& a_out)
+		void CheckLong(std::uint32_t a_ms, ActionBatch& a_out)
 		{
 			if (!_longFired && a_ms - _startMs >= _s.longPressMs) {
 				_longFired = true;
@@ -189,7 +213,24 @@ namespace Gestures
 		float             _startX{ 0 }, _startY{ 0 };
 		float             _lastX{ 0 }, _lastY{ 0 };
 		std::uint32_t     _startMs{ 0 };
-		std::deque<Point> _samples;
+		// One temporary extra slot preserves the old push-then-prune order.
+		class SampleRing {
+		public:
+			void clear() noexcept { _first=_size=0; }
+			std::size_t size() const noexcept { return _size; }
+			bool empty() const noexcept { return _size==0; }
+			Point& back() noexcept { return _data[(_first+_size-1)%_data.size()]; }
+			const Point& back() const noexcept { return _data[(_first+_size-1)%_data.size()]; }
+			const Point& front() const noexcept { return _data[_first]; }
+			void push_back(Point p) noexcept {
+				assert(_size<_data.size());
+				_data[(_first+_size)%_data.size()]=p;++_size;
+			}
+			void pop_front() noexcept { _first=(_first+1)%_data.size();--_size; }
+		private:
+			std::array<Point,129> _data{};
+			std::size_t _first=0,_size=0;
+		} _samples;
 	};
 
 	// Heuristic for "this mouse event is a finger": on the Deck a touch arrives as the cursor

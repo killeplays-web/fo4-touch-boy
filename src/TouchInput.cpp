@@ -2,6 +2,10 @@
 
 #include "Config.h"
 #include "Gestures.h"
+#include "LoadingMotion.h"
+#include "Pad.h"
+#include <algorithm>
+#include <cmath>
 
 #include <F4SE/F4SE.h>
 
@@ -11,7 +15,9 @@
 #include <Windows.h>
 
 #include <atomic>
+#include <bit>
 #include <mutex>
+#include "ContactStorage.h"
 #include <string>
 
 namespace Menus
@@ -20,6 +26,8 @@ namespace Menus
 	bool InjectClicks();
 	bool AnyTouchMenuOpen();
 	void FingerDown();
+	bool LoadingPreviewActive();
+	std::uint32_t LoadingEpoch();
 }
 
 namespace TouchInput
@@ -42,7 +50,7 @@ namespace TouchInput
 
 		std::atomic<bool>          g_fingerDown{ false };
 		std::atomic<std::uint32_t> g_fingerUpMs{ 0 };
-		std::atomic<float>         g_fingerX{ 0 }, g_fingerY{ 0 };
+		std::atomic<std::uint64_t> g_fingerPosition{0};
 		std::atomic<bool>          g_haveFinger{ false };
 
 		// Clicks we inject are tagged so the window path ignores them.
@@ -53,8 +61,8 @@ namespace TouchInput
 
 		void SetFingerPos(float a_x, float a_y)
 		{
-			g_fingerX = a_x;
-			g_fingerY = a_y;
+			const auto x=std::bit_cast<std::uint32_t>(a_x),y=std::bit_cast<std::uint32_t>(a_y);
+			g_fingerPosition.store((std::uint64_t(y)<<32)|x,std::memory_order_release);
 			g_haveFinger = true;
 		}
 
@@ -91,7 +99,7 @@ namespace TouchInput
 
 		void InjectDown()
 		{
-			if (!Config::Get().injectClicks || !Menus::InjectClicks()) {
+			if (Menus::LoadingPreviewActive() || !Config::Get().injectClicks || !Menus::InjectClicks()) {
 				return;
 			}
 			Inject(MOUSEEVENTF_MOVE, g_nudge);
@@ -123,19 +131,89 @@ namespace TouchInput
 		constexpr std::uint32_t kJumpWindowMs = 80;     // a jump this recent makes the next press a finger
 		constexpr std::uint32_t kPointerWindowMs = 500; // pointer messages this recent own the stream
 
+		// Separate loading-screen contact stream; does not depend on UI input frames.
+		struct LoadPoint { float x{},y{};LoadingMotion::DragGate gate; };
+		Contacts::Map<LoadPoint> g_loadingPoints;
+		bool g_loadingMulti=false;
+		std::uint32_t g_loadingEpoch=0;
+		void RebaseLoading()
+		{
+			for(auto& [id,p]:g_loadingPoints) p.gate.Reset(p.x,p.y);
+			Pad::ClearLoading();
+		}
+		bool LoadingContact(Type type,float x,float y,bool primary,std::uint32_t id)
+		{
+			const auto epoch=Menus::LoadingEpoch();
+			if(!Menus::LoadingPreviewActive()) {
+				// A contact that began during loading must not become a gesture in the next menu.
+				const bool owned=g_loadingPoints.contains(id);
+				if(owned && (type==Type::kUp || type==Type::kCancel)) g_loadingPoints.erase(id);
+				if(type==Type::kDown) {if(primary) {g_loadingPoints.clear();g_loadingMulti=false;}return false;}
+				return owned;
+			}
+			if(epoch!=g_loadingEpoch) {
+				g_loadingPoints.clear();g_loadingMulti=false;g_loadingEpoch=epoch;
+				if(type!=Type::kDown) return true;
+			}
+			if(type==Type::kCancel) {g_loadingPoints.clear();g_loadingMulti=false;Pad::ClearLoading();return true;}
+			if(type==Type::kDown) {
+				if(primary) {g_loadingPoints.clear();g_loadingMulti=false;}
+				if(!g_loadingPoints.empty()) g_loadingMulti=true;
+				if(!g_loadingPoints.put(id,{x,y,{}})) {g_loadingMulti=true;Pad::ClearLoading();return true;}
+				RebaseLoading();return true;
+			}
+			auto it=g_loadingPoints.find(id);
+			if(it==g_loadingPoints.end()) return true;
+			if(type==Type::kUp) {
+				if(!it->second.gate.dragging && !g_loadingMulti && Config::Get().logInput)
+					REX::INFO("loading: tap ignored ({:.0f},{:.0f})",x,y);
+				g_loadingPoints.erase(it);RebaseLoading();return true;
+			}
+			auto& p=it->second;
+			const float oldX=p.x,oldY=p.y;
+			const bool armed=p.gate.dragging;
+			const auto d=p.gate.Update(x,y,g_loadingPoints.size()==2?8.0f:std::max(12.0f,Config::Get().gestures.slopPx));
+			p.x=x;p.y=y;
+			if(!armed && p.gate.dragging && Config::Get().logInput)
+				REX::INFO("loading: drag armed, contacts={}",g_loadingPoints.size());
+			if(d.x==0 && d.y==0) {
+				if(g_loadingPoints.size()==1) Pad::ClearLoading();
+				return true;
+			}
+			auto bounded=[](float v){return std::clamp(v,-0.65f,0.65f);};
+			if(g_loadingPoints.size()==1) {
+				Pad::DriveLoading(epoch,0,0,bounded(d.x/24.0f),0,0,0);
+			} else if(g_loadingPoints.size()==2) {
+				auto other=g_loadingPoints.begin();
+				if(other->first==id) ++other;
+				const float before=std::hypot(oldX-other->second.x,oldY-other->second.y);
+				const float after=std::hypot(x-other->second.x,y-other->second.y);
+				const float zoom=bounded((after-before)/24.0f);
+				Pad::DriveLoading(epoch,bounded(d.x/32.0f),bounded(-d.y/32.0f),0,0,std::max(0.0f,-zoom),std::max(0.0f,zoom));
+			} else Pad::ClearLoading();
+			return true;
+		}
+
 		void Push(Type a_type, float a_x, float a_y, bool a_touch, bool a_primary = true, std::uint32_t a_id = 0)
 		{
+			if(a_touch && LoadingContact(a_type,a_x,a_y,a_primary,a_id)) return;
 			std::scoped_lock l{ g_lock };
-			if (g_queue.size() > 512) {  // the game thread stopped draining (loading screen): keep it bounded
-				g_queue.erase(g_queue.begin(), g_queue.begin() + 256);
+			if (g_queue.size() >= kQueueCapacity) {
+				// Never truncate a contact sequence into a false tap. Cancel the pending
+				// gesture; orphan moves/up are ignored by the game-thread recognizer.
+				g_queue.clear();
+				g_queue.push_back({Type::kCancel,0,0,NowMs(),true,true,0});
 			}
-			g_queue.push_back({ a_type, a_x, a_y, NowMs(), a_touch, a_primary, a_id });
+			const auto now=NowMs();
+			const auto messageTime=static_cast<std::uint32_t>(::GetMessageTime());
+			const auto eventTime=now-messageTime<=1000?messageTime:now;
+			g_queue.push_back({ a_type, a_x, a_y, eventTime, a_touch, a_primary, a_id });
 		}
 
 		// multi-touch: the first finger down is the primary one (cursor, clicks, gestures); others are extra
 		std::uint32_t g_primaryId = 0;
-		bool          g_primaryDown = false;
-		int           g_extraDown = 0;
+		struct Contact { float x, y; };
+		Contacts::Map<Contact> g_contacts;
 
 		void SetFinger(bool a_down)
 		{
@@ -152,7 +230,7 @@ namespace TouchInput
 			const auto extra = static_cast<std::uintptr_t>(::GetMessageExtraInfo());
 			const auto now = NowMs();
 			const auto& cfg = Config::Get();
-			const bool pointerOwned = now - g_lastPointerMs < kPointerWindowMs;
+			const bool pointerOwned = !g_contacts.empty() || (g_lastPointerMs != 0 && now - g_lastPointerMs < kPointerWindowMs);
 			if (extra == kInjectedTag) {
 				static bool seen = false;
 				if (!seen && cfg.logInput && a_msg != WM_MOUSEMOVE) {
@@ -162,6 +240,12 @@ namespace TouchInput
 				return;
 			}
 
+			// Promoted mouse messages must never end or overwrite a native contact.
+			if (pointerOwned) {
+				g_lastX = x;
+				g_lastY = y;
+				return;
+			}
 			switch (a_msg) {
 			case WM_MOUSEMOVE:
 				if (g_lastX >= 0 && Gestures::IsTouchJump(g_lastX, g_lastY, x, y, cfg.touchJumpPx)) {
@@ -171,7 +255,7 @@ namespace TouchInput
 					// after a pause; then the old touch is over.
 					if (g_mouseDown && g_downIsTouch && !pointerOwned && now - g_lastMoveMs > cfg.stuckPauseMs) {
 						REX::INFO("input: the last touch's release never arrived; releasing it and starting a new touch at ({}, {})", x, y);
-						Push(Type::kUp, g_lastX, g_lastY, true);
+						Push(Type::kCancel, g_lastX, g_lastY, true);
 						Inject(MOUSEEVENTF_LEFTUP);  // clear the held button in Wine and the game
 						Push(Type::kDown, x, y, true);
 						SetFingerPos(x, y);
@@ -207,7 +291,7 @@ namespace TouchInput
 					// the last one has no cursor jump either. In touch menus every left click is therefore taken
 					// as a finger: for a trackpad click that only means "put the cursor where the OS cursor is".
 					const bool inMenu = cfg.menuClicksAreTouch && Menus::AnyTouchMenuOpen();
-					g_downIsTouch = Gestures::IsTouchSignature(extra) || jumped || inMenu;
+					g_downIsTouch = Menus::LoadingPreviewActive() || Gestures::IsTouchSignature(extra) || jumped || inMenu;
 					g_mouseDown = true;
 					g_lastMoveMs = now;
 					g_lastX = x;
@@ -246,68 +330,94 @@ namespace TouchInput
 			}
 		}
 
+		void CancelContacts()
+		{
+			for (const auto& [id, p] : g_contacts) {
+				Push(Type::kCancel, p.x, p.y, true, id == g_primaryId, id);
+			}
+			g_contacts.clear();
+			if (g_mouseDown && g_downIsTouch) {
+				Push(Type::kCancel, g_lastX, g_lastY, true);
+			}
+			g_mouseDown = false;
+			g_downIsTouch = false;
+			InjectUp();
+			SetFinger(false);
+		}
+
+		bool IsNativeTouch(WPARAM w)
+		{
+			// Proton may not implement GetPointerType. Preserve the working pointer path
+			// if the query fails, but do not swallow a known mouse/pen pointer.
+			POINTER_INPUT_TYPE type{};
+			return !::GetPointerType(GET_POINTERID_WPARAM(w),&type) || type==PT_TOUCH;
+		}
 		void OnPointer(HWND a_wnd, UINT a_msg, WPARAM a_wParam, LPARAM a_lParam)
 		{
-			POINT pt{ static_cast<short>(LOWORD(a_lParam)), static_cast<short>(HIWORD(a_lParam)) };  // screen coords
+			if(IS_POINTER_CANCELED_WPARAM(a_wParam)) { CancelContacts();return; }
+			POINT pt{ static_cast<short>(LOWORD(a_lParam)), static_cast<short>(HIWORD(a_lParam)) };
 			::ScreenToClient(a_wnd, &pt);
 			const auto x = static_cast<float>(pt.x);
 			const auto y = static_cast<float>(pt.y);
+			const std::uint32_t id = LOWORD(a_wParam);
 			g_lastPointerMs = NowMs();
 			const auto& cfg = Config::Get();
-			const std::uint32_t id = LOWORD(a_wParam);
-			switch (a_msg) {
-			case kPointerDown:
-				if (!g_primaryDown) {
-					g_primaryDown = true;
+			if (a_msg == kPointerDown) {
+				if (g_contacts.contains(id)) {
+					return;
+				}
+				if(g_contacts.size()>=Contacts::capacity) {CancelContacts();return;}
+				const bool first = g_contacts.empty();
+				if (first) {
+					if (g_mouseDown && g_downIsTouch) {
+						Push(Type::kCancel, g_lastX, g_lastY, true);
+					}
+					g_mouseDown = false;
+					g_downIsTouch = false;
 					g_primaryId = id;
 					SetFinger(true);
 					Menus::FingerDown();
 					SetFingerPos(x, y);
 					g_moveLogCount = 0;
-					Push(Type::kDown, x, y, true, true, id);
+				}
+				if(!g_contacts.put(id, Contact{x,y})) {CancelContacts();return;}
+				Push(Type::kDown, x, y, true, first, id);
+				if (first) {
 					InjectDown();
-				} else if (id != g_primaryId) {
-					++g_extraDown;
-					Push(Type::kDown, x, y, true, false, id);
 				}
 				if (cfg.logInput) {
-					REX::INFO("input: POINTER down id={} ({}, {}){}", id, x, y, id == g_primaryId ? "" : " [second finger]");
+					REX::INFO("input: POINTER down id={} ({}, {}) active={}", id, x, y, g_contacts.size());
 				}
-				break;
-			case kPointerUpdate:
-				if (g_primaryDown && id == g_primaryId) {
+				return;
+			}
+			auto it = g_contacts.find(id);
+			if (it == g_contacts.end()) {
+				return;
+			}
+			const bool primary = id == g_primaryId;
+			if (a_msg == kPointerUpdate) {
+				it->second = {x, y};
+				Push(Type::kMove, x, y, true, primary, id);
+				if (primary) {
 					SetFingerPos(x, y);
-					Push(Type::kMove, x, y, true, true, id);
 					InjectMove();
-					if (cfg.logInput && (++g_moveLogCount % 15) == 1) {
-						REX::INFO("input: POINTER move ({}, {})", x, y);
-					}
-				} else if (g_extraDown > 0 && id != g_primaryId) {
-					Push(Type::kMove, x, y, true, false, id);
 				}
-				break;
-			case kPointerUp:
-				if (g_primaryDown && id == g_primaryId) {
+				if (cfg.logInput && (++g_moveLogCount % 15) == 1) {
+					REX::INFO("input: POINTER move id={} ({}, {}) active={}", id, x, y, g_contacts.size());
+				}
+			} else if (a_msg == kPointerUp) {
+				Push(Type::kUp, x, y, true, primary, id);
+				g_contacts.erase(it);
+				if (primary) {
 					SetFingerPos(x, y);
-					Push(Type::kUp, x, y, true, true, id);
 					InjectUp();
-					g_primaryDown = false;
-					if (g_extraDown == 0) {
-						SetFinger(false);
-					}
-				} else if (g_extraDown > 0) {
-					--g_extraDown;
-					Push(Type::kUp, x, y, true, false, id);
-					if (!g_primaryDown && g_extraDown == 0) {
-						SetFinger(false);
-					}
+				}
+				if (g_contacts.empty()) {
+					SetFinger(false);
 				}
 				if (cfg.logInput) {
-					REX::INFO("input: POINTER up id={} ({}, {})", id, x, y);
+					REX::INFO("input: POINTER up id={} ({}, {}) active={}", id, x, y, g_contacts.size());
 				}
-				break;
-			default:
-				break;
 			}
 		}
 
@@ -318,17 +428,28 @@ namespace TouchInput
 			case WM_LBUTTONDOWN:
 			case WM_LBUTTONUP:
 				OnMouse(a_msg, a_lParam);
+				// Consume promoted absolute mouse messages for the whole loading session,
+				// including the pre-contact cursor warp. DirectInput is filtered separately.
+				if(Menus::LoadingPreviewActive()) return 0;
 				break;
 			case kPointerDown:
 			case kPointerUpdate:
 			case kPointerUp:
+				if(!IsNativeTouch(a_wParam)) break;
 				OnPointer(a_wnd, a_msg, a_wParam, a_lParam);
 				// Wine already turns the finger into a real mouse click (it arrives right after POINTER down).
 				// Passing the pointer message on lets DefWindowProc promote it into a SECOND click
 				// (extra info FF5157xx, sent all at once on release), so one tap would press twice.
-				if (Config::Get().swallowPointer) {
+				if (Menus::LoadingPreviewActive() || Config::Get().swallowPointer) {
 					return 0;
 				}
+				break;
+			case WM_KILLFOCUS:
+			case WM_CANCELMODE:
+				CancelContacts();
+				break;
+			case 0x024C: // WM_POINTERCAPTURECHANGED
+				if (g_contacts.contains(LOWORD(a_wParam))) { CancelContacts(); }
 				break;
 			case kTouch:
 				if (Config::Get().logInput) {
@@ -385,6 +506,7 @@ namespace TouchInput
 			REX::ERROR("touch: game window not found");
 			return false;
 		}
+		{std::scoped_lock l{g_lock};g_queue.reserve(kQueueCapacity);}
 		g_window = wnd;
 		g_original = reinterpret_cast<WNDPROC>(::SetWindowLongPtrW(wnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&WndProc)));
 		if (!g_original) {
@@ -401,8 +523,8 @@ namespace TouchInput
 	void Drain(std::vector<Event>& a_out)
 	{
 		std::scoped_lock l{ g_lock };
-		a_out.insert(a_out.end(), g_queue.begin(), g_queue.end());
-		g_queue.clear();
+		if(a_out.empty()) a_out.swap(g_queue);
+		else {a_out.insert(a_out.end(),g_queue.begin(),g_queue.end());g_queue.clear();}
 	}
 
 	bool FingerActive(std::uint32_t a_holdMs)
@@ -430,8 +552,9 @@ namespace TouchInput
 		if (!g_haveFinger) {
 			return false;
 		}
-		a_x = g_fingerX;
-		a_y = g_fingerY;
+		const auto xy=g_fingerPosition.load(std::memory_order_acquire);
+		a_x=std::bit_cast<float>(static_cast<std::uint32_t>(xy));
+		a_y=std::bit_cast<float>(static_cast<std::uint32_t>(xy>>32));
 		return true;
 	}
 

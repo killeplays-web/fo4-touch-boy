@@ -5,6 +5,7 @@
 #include <string_view>
 
 #include "Gestures.h"
+#include "GameplayBinding.h"
 
 namespace Config
 {
@@ -13,13 +14,6 @@ namespace Config
 		kOff = 0,       // leave the game's cursor alone (diagnostics only)
 		kForceOS = 1,   // ask the game to use the OS cursor position (MenuCursor::forceOSCursorPos)
 		kOverride = 2   // write the finger position into MenuCursor every frame
-	};
-
-	enum class GameplayMouse : int
-	{
-		kAllow = 0,      // touches reach gameplay (fires weapon, turns camera)
-		kBlockTouch = 1, // block mouse input that looks like a finger
-		kBlockAll = 2    // block all mouse input outside supported menus
 	};
 
 	enum class InputStyle : int
@@ -33,22 +27,24 @@ namespace Config
 		bool                  enabled{ true };
 		InputStyle            inputStyle{ InputStyle::kController };
 		bool                  tapSelectsFirst{ true };  // controller style: first tap selects, tap again activates
-		float                 swipeMinFrac{ 0.12f };    // horizontal swipe: fraction of screen width
 		bool                  lockFollowsFinger{ true }; // the lock's angle follows a rotating finger (not just on/off)
 		float                 lockOpenAngle{ 90.0f };    // lock angle when fully turned (open)
 		CursorMode            cursorMode{ CursorMode::kOverride };
-		GameplayMouse         gameplayMouse{ GameplayMouse::kBlockTouch };
+		int gameplayTap{GameplayBinding::Pipboy};
+		int gameplayHold{GameplayBinding::Flashlight};
+		bool gameplaySwap{false};
+		bool hideMapCursor{true};
 		float                 touchJumpPx{ 48.0f };   // cursor jump that marks a new finger
 		std::uint32_t         touchHoldMs{ 250 };     // keep blocking this long after a finger lifts
 		Gestures::Settings    gestures{};
-		float                 flingFriction{ 4.0f };  // momentum decay per second
+		float                 flingFriction{ 16.0f };  // momentum decay per second
 		bool                  pipboyCursor{ true };   // map the finger onto the 3D Pip-Boy screen
 		struct ScreenTune
 		{
 			float menuW, menuH;  // menu size in its own coordinates
 			float scaleX{ 1 }, scaleY{ 1 }, offsetX{ 0 }, offsetY{ 0 };  // fine tuning of the mapping
 		};
-		ScreenTune            pipboy{ 876, 700 };     // vanilla PipboyMenu.swf
+		ScreenTune            pipboy{ 876, 700 };  // no guessed vertical offset
 		ScreenTune            terminal{ 826, 700 };   // vanilla TerminalMenu.swf
 		bool                  injectClicks{ true };   // press the game's mouse button for a finger in menus (Desktop Mode)
 		bool                  menuClicksAreTouch{ true }; // in touch menus every left click is a finger (Gaming Mode)
@@ -60,7 +56,23 @@ namespace Config
 		float                 lockTurnDeg{ 15.0f };   // clockwise rotation of a lock finger that starts the turn
 		bool                  terminalTwoFingerBack{ true };  // second finger in a terminal = back (Tab)
 		bool                  swallowPointer{ true }; // stop Windows' duplicate click promoted from WM_POINTER
-		bool                  logInput{ true };       // verbose input diagnostics (first builds)
+		bool                  showTouchProbe{ false }; // visualize mapped stage coordinate
+		bool                  loadingModelTouch{ true };
+		bool                  examineModelTouch{ true };
+		bool                  directExamineRotation{ false };
+		float                 examineRotationGain{ 0.012f };
+		bool                  inventoryModelTouch{ false }; // experimental, explicit opt-in
+		bool                  screenDiagnostics{ false }; // detailed native mapping diagnostics
+		int                   runtimeDatabaseMode{ 1 }; // 0 baseline, 1 auto, 2 strict
+		bool                  runtimeDatabasePatterns{ false }; // opt-in pattern scan
+		bool                  nativePicking{ true };
+		bool                  legacyMapping{ false };
+		bool                  pipboyMeshPicking{ true };
+		bool                  pipboyTabsCompatibility{ true };
+		bool                  continuousTabSwipe{ true };
+		bool                  pipboyProjectionOnMiss{ true };
+		bool                  pipboyFlatMapping{ false };
+		bool                  logInput{ false };      // opt-in verbose input diagnostics
 		std::set<std::string> menus;                  // menus that take touch
 	};
 

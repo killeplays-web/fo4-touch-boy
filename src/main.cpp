@@ -13,12 +13,13 @@
 #include "Hooks.h"
 #include "Pad.h"
 #include "TouchInput.h"
+#include "Version.h"
 
 #include <F4SE/F4SE.h>
 
 namespace
 {
-	constexpr auto kVersion = "0.2.1";
+	constexpr auto kVersion = FO4TB_VERSION;
 
 	void OnMessage(F4SE::MessagingInterface::Message* a_msg)
 	{
@@ -27,6 +28,11 @@ namespace
 			if (!Config::Get().enabled) {
 				REX::INFO("disabled in FO4TouchBoy.ini");
 				break;
+			}
+			{
+				static bool installed=false;
+				if(installed) break;
+				installed=true;
 			}
 			TouchInput::Install();
 			if (Config::Get().inputStyle == Config::InputStyle::kController) {
@@ -44,6 +50,9 @@ namespace
 F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)
 {
 	F4SE::Init(a_f4se);
+	const bool verified=a_f4se->RuntimeVersion() == REL::Version{1,11,240,0};
+	ScreenMap::SetVerifiedRuntime(verified);
+	Menus::SetVerifiedPreviewRuntime(verified);
 	Config::Load();
 	if (auto* messaging = F4SE::GetMessagingInterface()) {
 		messaging->RegisterListener(OnMessage);
