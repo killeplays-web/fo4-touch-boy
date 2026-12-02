@@ -76,13 +76,14 @@ namespace Pad
 		Axes g_loadingAxes{},g_lastAxes{},g_promptAxes{};
 		std::uint32_t g_axesEpoch=0;
 		std::uint32_t g_promptTime=0;
+		std::uint32_t g_promptDuration=110;
 		std::uint32_t g_axesTime=0;
 		
 		Axes CurrentAxes()
 		{
 			const auto now=TouchInput::NowMs();
 			if(Menus::LoadingPreviewActive()) return g_axesEpoch==Menus::LoadingEpoch() && now-g_axesTime<=45?g_loadingAxes:Axes{};
-			if(Menus::AnyTouchMenuOpen() && TouchInput::FingerActive(0) && now-g_promptTime<=110) return g_promptAxes;
+			if(Menus::AnyTouchMenuOpen() && TouchInput::FingerActive(0) && now-g_promptTime<=g_promptDuration) return g_promptAxes;
 			return {};
 		}
 
@@ -238,7 +239,7 @@ namespace Pad
 		g_axesTime=0;
 	}
 
-	void DrivePrompt(bool right,float x,float y)
+	void DrivePrompt(bool right,float x,float y,std::uint32_t duration)
 	{
 		if(!g_installed || !std::isfinite(x) || !std::isfinite(y)) return;
 		auto stick=[](float v){return static_cast<SHORT>(std::lround(std::clamp(v,-1.0f,1.0f)*32767));};
@@ -246,7 +247,7 @@ namespace Pad
 		g_promptAxes={};
 		if(right) {g_promptAxes.rx=stick(x);g_promptAxes.ry=stick(y);}
 		else {g_promptAxes.lx=stick(x);g_promptAxes.ly=stick(y);}
-		g_promptTime=TouchInput::NowMs();
+		g_promptDuration=std::clamp(duration,30u,150u);g_promptTime=TouchInput::NowMs();
 	}
 	void ClearPrompt()
 	{

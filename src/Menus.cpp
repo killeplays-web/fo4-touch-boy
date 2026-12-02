@@ -121,7 +121,8 @@ namespace Menus
 			if(d.x==0 && d.y==0) return true;
 			RE::NiPointer<RE::NiAVObject> node(current);
 			RE::NiMatrix3 delta;
-			delta.FromEulerAnglesXYZ(d.y*.006f,0.0f,d.x*.006f);
+			const float gain=Config::Get().examineRotationGain;
+			delta.FromEulerAnglesXYZ(d.y*gain,0.0f,d.x*gain);
 			node->SetLocalRotate(node->GetLocalRotate()*delta);
 			RE::NiUpdateData data{};node->Update(data);
 			return true;
@@ -161,6 +162,7 @@ namespace Menus
 					g_directExamine=g_verifiedPreviewRuntime && Config::Get().directExamineRotation && menu->inspectMode && menu->GetCurrent3DLoaded();
 					g_examineIdentity=g_directExamine?menu->GetCurrent3D():nullptr;
 					g_directExamine=g_examineIdentity!=nullptr;
+					if(Config::Get().logInput) REX::INFO("examine: rotation backend={} directRequested={} gain={}",g_directExamine?"direct":"controller",Config::Get().directExamineRotation,Config::Get().examineRotationGain);
 				} else if(g_directExamine) FlushExamineMotion(menu);
 				if(!g_previewPoints.put(e.id,{e.x,e.y})) {ClearExamine(menu);return true;}
 				g_previewPeak=std::max(g_previewPeak,g_previewPoints.size());
@@ -191,7 +193,7 @@ namespace Menus
 					it->second={e.x,e.y};return true;
 				}
 				if(!g_previewRotating) {
-					if(std::hypot(e.x-g_previewOrigin.x,e.y-g_previewOrigin.y)<6.0f) return true;
+					if(std::hypot(e.x-g_previewOrigin.x,e.y-g_previewOrigin.y)<6.0f) {it->second={e.x,e.y};return true;}
 					// Use relative right-stick rotation, not absolute cursor warps.
 					g_previewRotating=Bridge::Send(top.menu,"previewRotateStart",0,0,0,0,0,0,0,0);
 					if(!g_previewRotating) {menu->SetMouseRotation(true);g_previewRotating=true;}
@@ -200,8 +202,8 @@ namespace Menus
 				const float dx=e.x-old.x,dy=old.y-e.y;
 				const float len=std::hypot(dx,dy);
 				if(len>=0.5f) {
-					const float strength=std::clamp(len/7.0f,0.35f,1.0f);
-					Pad::DrivePrompt(true,dx/len*strength,dy/len*strength);
+					const float strength=std::clamp(len/4.0f,0.55f,1.0f);
+					Pad::DrivePrompt(true,dx/len*strength,dy/len*strength,150);
 				}
 			} else if(g_previewPoints.size()==2 && g_previewPeak==2 && !g_examineInvalidated) {
 				auto other=g_previewPoints.begin();if(other==it) ++other;

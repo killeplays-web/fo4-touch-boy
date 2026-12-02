@@ -1392,14 +1392,33 @@ package
 				"OptionsPanel_mc","ControlsPanel_mc","HelpPanel_mc","DLCPanel_mc","InstalledContentPanel_mc","MainPanel_mc"]) {
 				var c:DisplayObjectContainer=childNamed(root,name) as DisplayObjectContainer;
 				if(shown(c)) {if(f && (c==f || c.contains(f)) && (!p || menuListHit(c,p))) return c;
-					if(p && menuListHit(c,p)) {hitPanel=c;++hitCount;} fallback=c;++count;}
+					if(p && menuListHit(c,p)) {if(hitPanel && hitPanel.contains(c)) hitPanel=c;
+						else if(!hitPanel || !c.contains(hitPanel)) {hitPanel=c;++hitCount;}}
+					fallback=c;++count;}
 			}
-			return hitCount==1?hitPanel:count==1?fallback:null;
+			if(hitCount==1) return hitPanel;
+			if(count==1) return fallback;
+			return null;
 		}
 		private function listCapable(o:Object):Boolean
 		{
 			return o && "selectedIndex" in o && "entryList" in o &&
 				(("GetClipByIndex" in o && o.GetClipByIndex is Function && "numListItems" in o) || childNamed(o,"EntryHolder_mc") is DisplayObjectContainer);
+		}
+		// Bethesda's border defines the list extent, even when alpha is zero.
+		// Text and icon art alone is not a reliable row hitbox.
+		private function listRegion(o:Object,padLeft:Boolean=false):Rectangle
+		{
+			var d:DisplayObject=o as DisplayObject;
+			if(!shown(d)) return null;
+			var border:DisplayObject=childNamed(o,"border");
+			var r:Rectangle=border && border.stage?border.getBounds(stage):d.getBounds(stage);
+			if(r.width<=0 || r.height<=0) return null;
+			if(padLeft) {
+				var left:Number=Math.min(28,Math.max(0,r.x));
+				r.x-=left;r.width+=left;
+			}
+			return r;
 		}
 		private function listEntryHit(o:Object,p:Point):Object
 		{
@@ -1407,18 +1426,50 @@ package
 			var holder:DisplayObjectContainer=childNamed(o,"EntryHolder_mc") as DisplayObjectContainer;
 			var nativeClips:Boolean="GetClipByIndex" in o && o.GetClipByIndex is Function && "numListItems" in o;
 			var count:int=Math.max(0,Math.min(512,nativeClips?int(o.numListItems):holder?holder.numChildren:0));
+			var page:DisplayObjectContainer=currentPipboyPage();
+			var listDisplay:DisplayObject=o as DisplayObject;
+			var pipList:Boolean=page && (page===listDisplay || page.contains(listDisplay));
+			var fullRows:Boolean=pipList || mainRoot()!=null;
+			var region:Rectangle=fullRows?listRegion(o,pipList):null;
 			for(var j:int=0;j<count;++j) {
 				var entry:DisplayObject=nativeClips?o.GetClipByIndex(j) as DisplayObject:holder.getChildAt(j);
-				if(!visibleHit(entry,p)) continue;
+				if(!shown(entry)) continue;
+				var hit:Boolean=visibleHit(entry,p);
+				if(!hit && region && region.contains(p.x,p.y)) {
+					var rowBorder:DisplayObject=childNamed(entry,"border");
+					var row:Rectangle=rowBorder && rowBorder.stage?rowBorder.getBounds(stage):entry.getBounds(stage);
+					hit=p.y>=Math.max(region.top,row.top) && p.y<Math.min(region.bottom,row.bottom);
+				}
+				if(!hit) continue;
 				var idx:int="itemIndex" in entry?int(Object(entry).itemIndex):-1;
 				if(idx<0 && o.GetEntryFromClipIndex is Function) idx=int(o.GetEntryFromClipIndex(j));
 				if(idx>=0 && o.entryList && idx<o.entryList.length && o.entryList[idx]!=null) return {list:o,index:idx};
 			}
 			return null;
 		}
+		private function mainControlHit(c:DisplayObjectContainer,p:Point,depth:int=0):Object
+		{
+			if(!c || !shown(c) || depth>7 || listCapable(c)) return null;
+			for(var i:int=c.numChildren-1;i>=0;--i) {
+				var d:DisplayObject=c.getChildAt(i);
+				if(!shown(d) || d===this || listCapable(d)) continue;
+				if(d is DisplayObjectContainer) {
+					var nested:Object=mainControlHit(d as DisplayObjectContainer,p,depth+1);if(nested) return nested;
+				}
+				var o:Object=d;
+				if(!visibleHit(d,p) || ("enabled" in o && !o.enabled) || ("mouseEnabled" in o && !o.mouseEnabled)) continue;
+				var tag:String=(d.name+" "+getQualifiedClassName(d)).toLowerCase();
+				if(!(/button|menuentry|menuitem/.test(tag)) || /holder|hintbar|background/.test(tag)) continue;
+				if(d.hasEventListener(MouseEvent.CLICK)) return {control:d,event:MouseEvent.CLICK};
+				if(d.hasEventListener(MouseEvent.MOUSE_UP)) return {control:d,event:MouseEvent.MOUSE_UP};
+			}
+			return null;
+		}
 		private function menuListHit(c:DisplayObjectContainer,p:Point):Object
 		{
-			return c && shown(c)?entryAt(c,p,0):null;
+			if(!c || !shown(c)) return null;
+			var h:Object=entryAt(c,p,0);
+			return h?h:mainControlHit(c,p);
 		}
 		private function promptIdentity(p:Point):Object
 		{
@@ -1447,12 +1498,20 @@ package
 		{
 			releaseScroll();
 			var prompt:Object=promptIdentity(p);
-			var modal:Boolean=!favorites && (shown(childNamed(root,"ConfirmPanel_mc")) ||
-				shown(childNamed(root,"RemapPrompt_mc")) || shown(childNamed(root,"BlackLoading_mc")));
-			var panel:DisplayObjectContainer=favorites || modal?null:mainPanel(root,p);
+			var modal:Boolean=!favorites && confirmationAtDown!=null;
+			var panel:DisplayObjectContainer=favorites?null:modal?
+				(confirmationAtDown.kind=="main"?confirmationAtDown.panel as DisplayObjectContainer:null):mainPanel(root,p);
 			var hit:Object=prompt?null:favorites?favoriteHit(root,p):menuListHit(panel,p);
+			if(!favorites && !modal && !hit && !prompt) {
+				var focused:DisplayObjectContainer=stage.focus as DisplayObjectContainer;
+				if(focused && shown(focused) && root is DisplayObjectContainer && DisplayObjectContainer(root).contains(focused)) {
+					hit=menuListHit(focused,p);if(hit) panel=focused;
+				}
+			}
+			if(!favorites && !hit && !prompt) log("main: capture miss stage "+int(p.x)+","+int(p.y)+
+				" panel="+(panel?panel.name:"none")+" modal="+modal+" focus="+(stage.focus?stage.focus.name:"none"));
 			var data:Object=null;
-			if(hit && !favorites && hit.list.entryList && hit.index<hit.list.entryList.length) data=hit.list.entryList[hit.index];
+			if(hit && !favorites && hit.list && hit.list.entryList && hit.index<hit.list.entryList.length) data=hit.list.entryList[hit.index];
 			menuGesture={root:root,favorites:favorites,modal:modal,panel:panel,hit:hit,data:data,
 				prompt:prompt,state:favorites?"":mainState(root),focus:stage.focus,dragged:false,ended:false,last:p.clone()};
 			if(!favorites && !modal && !prompt && panel) {
@@ -1465,7 +1524,7 @@ package
 			var g:Object=menuGesture;
 			if(!g || g.ended) return;
 			g.dragged=true;swallowClick=true;
-			if(!g.favorites && !g.modal && !g.prompt && targetObj && mainState(g.root)==g.state && mainPanel(g.root,g.last)===g.panel) {
+			if(!g.favorites && !g.modal && !g.prompt && targetObj && mainState(g.root)==g.state && g.panel && shown(g.panel as DisplayObject) && (targetObj===g.panel || g.panel.contains(targetObj))) {
 				scrollBy((g.last.y-p.y)/scale);
 			}
 			g.last.x=p.x;g.last.y=p.y;
@@ -1497,9 +1556,20 @@ package
 				}
 				return 3;
 			}
-			if(g.modal || mainPanel(root,p)!==g.panel) {log("main: no stable active panel");return 3;}
+			if(!g.panel || !shown(g.panel as DisplayObject) || (g.modal && (!confirmationAtDown || confirmationAtDown.kind!="main" || confirmationAtDown.panel!==g.panel))) {
+				log("main: no stable active panel");return 3;
+			}
+			var active:DisplayObjectContainer=g.modal?g.panel:mainPanel(root,p);
+			if(active!==g.panel && !(g.panel===g.focus && stage.focus===g.focus) &&
+				!(active && (active.contains(g.panel) || g.panel.contains(active)))) {log("main: active panel changed");return 3;}
 			var h:Object=menuListHit(g.panel,p);
-			if(!h || !g.hit || h.list!==g.hit.list || h.index!=g.hit.index || !g.data ||
+			if(h && g.hit && h.control && h.control===g.hit.control && h.event==g.hit.event) {
+				var control:DisplayObject=h.control as DisplayObject;
+				var local:Point=control.globalToLocal(p);
+				control.dispatchEvent(new MouseEvent(h.event,true,true,local.x,local.y));
+				log("main menu: native control "+control.name);return 3;
+			}
+			if(!h || !g.hit || !h.list || h.list!==g.hit.list || h.index!=g.hit.index || !g.data ||
 				!h.list.entryList || h.index>=h.list.entryList.length || h.list.entryList[h.index]!==g.data ||
 				h.list.disableInput || h.list.disableSelection) return 3;
 			if(h.list is flash.display.InteractiveObject) stage.focus=h.list as flash.display.InteractiveObject;
@@ -2506,7 +2576,10 @@ package
 				}
 				var kind:int = scrollKind(child);
 				if (kind) {
-					var b:Rectangle = child.getBounds(stage);
+					var page:DisplayObjectContainer=currentPipboyPage();
+					var pipList:Boolean=kind==1 && page && page.contains(child);
+					var b:Rectangle = kind==1 && (pipList || mainRoot())?listRegion(child,pipList):child.getBounds(stage);
+					if(!b) continue;
 					var onStage:Rectangle = b.intersection(new Rectangle(0, 0, stage.stageWidth, stage.stageHeight));
 					if (onStage.width > 4 && onStage.height > 4) {
 						a_out.push({ obj: child, kind: kind, bounds: b, row: rowHeight(child, kind) });
