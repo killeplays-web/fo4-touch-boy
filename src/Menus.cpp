@@ -167,7 +167,12 @@ namespace Menus
 					if(!g_previewRotating) {menu->SetMouseRotation(true);g_previewRotating=true;}
 					if(Config::Get().logInput) REX::INFO("examine: native rotate start");
 				}
-				Pad::DrivePrompt(true,std::clamp((e.x-old.x)/22.0f,-1.0f,1.0f),std::clamp((old.y-e.y)/22.0f,-1.0f,1.0f));
+				const float dx=e.x-old.x,dy=old.y-e.y;
+				const float len=std::hypot(dx,dy);
+				if(len>=0.5f) {
+					const float strength=std::clamp(len/7.0f,0.35f,1.0f);
+					Pad::DrivePrompt(true,dx/len*strength,dy/len*strength);
+				}
 			} else if(g_previewPoints.size()==2 && g_previewPeak==2) {
 				auto other=g_previewPoints.begin();if(other==it) ++other;
 				const float before=std::hypot(old.x-other->second.x,old.y-other->second.y);
