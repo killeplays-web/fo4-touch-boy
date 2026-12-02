@@ -61,6 +61,7 @@ namespace Bridge
 				a_params.retVal->SetMember("slideSubtabs", Scaleform::GFx::Value(cfg.slideSubtabs));
 				a_params.retVal->SetMember("slideFollow", Scaleform::GFx::Value(cfg.slideFollow));
 				a_params.retVal->SetMember("slideSnapshots", Scaleform::GFx::Value(cfg.slideSnapshots));
+				a_params.retVal->SetMember("slideSyncPreview", Scaleform::GFx::Value(cfg.slideSyncPreview));
 				a_params.retVal->SetMember("slideDurationMs", Scaleform::GFx::Value(double(cfg.slideDurationMs)));
 				a_params.retVal->SetMember("controllerStyle", Scaleform::GFx::Value(cfg.inputStyle==Config::InputStyle::kController));
 			}
@@ -146,6 +147,15 @@ namespace Bridge
 				*p.retVal=Scaleform::GFx::Value(true);
 			}
 		};
+		class SlideModelOffsetFn : public Scaleform::GFx::FunctionHandler
+		{
+		public:
+			void Call(const Params& p) override
+			{
+				if(!Config::Get().slideSyncPreview || p.argCount!=1 || !p.args[0].IsNumber()) return;
+				Menus::SubmitSlidePreview(p.movie,static_cast<float>(p.args[0].GetNumber()));
+			}
+		};
 		template <class T>
 		void AddFunction(Scaleform::GFx::Movie* a_movie, Scaleform::GFx::Value* a_target, const char* a_name)
 		{
@@ -209,6 +219,7 @@ namespace Bridge
 			AddFunction<MoveMouseFn>(a_movie, a_f4seObj, "MoveMouse");
 			AddFunction<PressPromptFn>(a_movie,a_f4seObj,"PressPrompt");
 			AddFunction<DrivePromptFn>(a_movie,a_f4seObj,"DrivePrompt");
+			AddFunction<SlideModelOffsetFn>(a_movie,a_f4seObj,"SlideModelOffset");
 			const auto name = MovieName(a_movie);
 			if (Config::Get().logInput) {
 				REX::INFO("movie loaded: {}", name);

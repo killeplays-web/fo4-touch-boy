@@ -70,7 +70,7 @@ namespace Config
 		bool                  pipboyMeshPicking{ true };
 		bool                  pipboyTabsCompatibility{ true };
 		bool                  continuousTabSwipe{ true };
-		bool slideEnabled{true},slideMainPages{true},slideSubtabs{true},slideFollow{true},slideSnapshots{false};
+		bool slideEnabled{true},slideMainPages{true},slideSubtabs{true},slideFollow{true},slideSnapshots{false},slideSyncPreview{false};
 		int slideDurationMs{220};
 		bool                  pipboyProjectionOnMiss{ true };
 		bool                  pipboyFlatMapping{ false };

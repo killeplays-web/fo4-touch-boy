@@ -22,9 +22,48 @@ package {
         private var job:Object=null;
         private var tracking:Object=null;
         private var captureFailed:Boolean=false;
+        private var previous:Object=null;
+        private var motion:Function;
+        public var syncPreview:Boolean=false;
+        private var motionActive:Boolean=false;
         public function get active():Boolean {return job!=null || tracking!=null;}
-        public function PipboySlide(owner:DisplayObjectContainer,logFn:Function) {
-            layer=owner;logger=logFn;
+        public function PipboySlide(owner:DisplayObjectContainer,logFn:Function,motionFn:Function=null) {
+            layer=owner;logger=logFn;motion=motionFn;
+        }
+        private function modelOffset(s:Object,fraction:Number):void {
+            if(!syncPreview || motion==null) return;
+            try {
+                if(s && s.main==1 && fraction!=0 && isFinite(fraction)) {
+                    motion(fraction);motionActive=true;
+                } else if(motionActive) {motion(0);motionActive=false;}
+            } catch(ignore:Error) {}
+        }
+        private function forgetPrevious():void {
+            var old:Object=previous;previous=null;
+            if(old && old.data) {
+                try {old.data.dispose();} catch(ignore:Error) {}
+            }
+        }
+        public function reset():void {cancel();forgetPrevious();}
+        // Read-only observation; never mutate the inventory filter or selected tab.
+        private function inventoryStamp(root:Object):Object {
+            try {
+                var d:Object=root.DataObj;
+                if(!d || !("InvItems" in d) || !d.InvItems) return null;
+                var items:Array=d.InvItems as Array;
+                if(!items || items.length>2048) return null;
+                var hash:uint=2166136261;
+                for(var i:int=0;i<items.length;++i) {
+                    var e:Object=items[i];if(!e) continue;
+                    var s:String=String(e.nodeID)+":"+String(e.text)+":"+String(e.count)+":"+String(e.filterFlag);
+                    for(var k:int=0;k<s.length;++k) hash=uint((hash^s.charCodeAt(k))*16777619);
+                }
+                return {count:items.length,hash:hash,sort:("SortMode" in d)?int(d.SortMode):0};
+            } catch(ignore:Error) {}
+            return null;
+        }
+        private function sameStamp(a:Object,b:Object):Boolean {
+            return a!=null && b!=null && a.count==b.count && a.hash==b.hash && a.sort==b.sort;
         }
         private function log(s:String):void {if(logger!=null) logger("slide: "+s);}
         private function state(root:Object,page:DisplayObject):Object {
@@ -70,14 +109,51 @@ package {
             var b:Point=p.parent.globalToLocal(layer.localToGlobal(new Point(r.width,0)));
             return isFinite(b.x-a.x) && Math.abs(b.y-a.y)<1?b.x-a.x:0;
         }
+        private function clipPage(j:Object,p:DisplayObject,r:Rectangle):Boolean {
+            if(!p || !p.parent) return false;
+            // A pre-existing native mask belongs to the original UI; leave it alone.
+            if(p.mask) return true;
+            var mask:Sprite=null;
+            try {
+                var parent:DisplayObjectContainer=p.parent;
+                var a:Point=parent.globalToLocal(layer.localToGlobal(r.topLeft));
+                var b:Point=parent.globalToLocal(layer.localToGlobal(new Point(r.right,r.top)));
+                var c:Point=parent.globalToLocal(layer.localToGlobal(r.bottomRight));
+                var d:Point=parent.globalToLocal(layer.localToGlobal(new Point(r.left,r.bottom)));
+                mask=new Sprite();mask.mouseEnabled=false;mask.mouseChildren=false;
+                mask.graphics.beginFill(0xffffff);
+                mask.graphics.moveTo(a.x,a.y);mask.graphics.lineTo(b.x,b.y);
+                mask.graphics.lineTo(c.x,c.y);mask.graphics.lineTo(d.x,d.y);
+                mask.graphics.lineTo(a.x,a.y);mask.graphics.endFill();
+                parent.addChild(mask);j.clipMask=mask;
+                p.mask=mask;
+                return p.mask===mask;
+            } catch(ignore:Error) {
+                try {if(mask && p.mask===mask) p.mask=null;
+                    if(mask && mask.parent) mask.parent.removeChild(mask);} catch(ignore2:Error) {}
+                j.clipMask=null;
+            }
+            return false;
+        }
         private function restore(j:Object):void {
             if(!j) return;
             try {
                 var p:DisplayObject=j.live as DisplayObject;
                 if(p && Math.abs(p.x-Number(j.lastX))<.02) p.x=j.baseX;
             } catch(ignore:Error) {}
+            try {
+                if(p && j.clipMask && p.mask===j.clipMask) p.mask=null;
+                if(j.clipMask && j.clipMask.parent) j.clipMask.parent.removeChild(j.clipMask);
+                j.clipMask=null;
+            } catch(ignoreMask:Error) {}
+            try {
+                if(j.adjBitmap) j.adjBitmap.bitmapData=null;
+                if(j.adjHolder && j.adjHolder.parent) j.adjHolder.parent.removeChild(j.adjHolder);
+                j.adjBitmap=null;j.adjHolder=null;
+            } catch(ignoreAdjacent:Error) {}
         }
         public function cancel():void {
+            modelOffset(null,0);
             var t:Object=tracking;tracking=null;restore(t);
             var j:Object=job;job=null;
             if(!j) return;
@@ -99,7 +175,15 @@ package {
                     if(!r || !s) return false;
                     var w:Number=localWidth(page,r);
                     if(Math.abs(w)<10) return false;
-                    tracking={root:root,current:s,live:page,parent:page.parent,baseX:page.x,lastX:page.x,width:w,main:main};
+                    tracking={root:root,current:s,live:page,parent:page.parent,baseX:page.x,lastX:page.x,width:w,main:main,region:r,adjacent:false};
+                    if(!clipPage(tracking,page,r)) {cancel();return false;}
+                    // Only a route observed in this very menu session is eligible.
+                    if(previous && (getTimer()-previous.saved>8000 || previous.root!==root)) forgetPrevious();
+                    if(snapshots && previous && same(previous.from,s) && previous.main==main &&
+                        previous.region.equals(r) &&
+                        (!(s.main==1 || previous.toMain==1) || sameStamp(previous.stamp,inventoryStamp(root)))) {
+                        tracking.adjacent=true;
+                    }
                 }
                 var t:Object=tracking;
                 if(t.root!==root || t.main!=main || !same(t.current,state(root,page)) ||
@@ -107,10 +191,23 @@ package {
                     cancel();return false;
                 }
                 var v:Number=Math.max(-1,Math.min(1,fraction));
-                var amount:Number=(v<0?-1:1)*.24*(1-Math.exp(-Math.abs(v)*4));
+                var useAdjacent:Boolean=t.adjacent && previous && v*previous.dir<0;
+                var amount:Number=useAdjacent?v*.85:(v<0?-1:1)*.24*(1-Math.exp(-Math.abs(v)*4));
+                if(useAdjacent && !t.adjHolder) {
+                    var clip:Sprite=new Sprite();clip.mouseEnabled=false;clip.mouseChildren=false;
+                    clip.x=t.region.x;clip.y=t.region.y;clip.scrollRect=new Rectangle(0,0,t.region.width,t.region.height);
+                    var bitmap:Bitmap=new Bitmap(previous.data);bitmap.smoothing=true;
+                    clip.addChild(bitmap);layer.addChild(clip);t.adjHolder=clip;t.adjBitmap=bitmap;
+                }
+                if(t.adjHolder) {
+                    t.adjHolder.visible=useAdjacent;
+                    if(useAdjacent) t.adjBitmap.x=(previous.dir+amount)*t.region.width;
+                }
                 page.x=t.baseX+t.width*amount;t.lastX=page.x;
+                modelOffset(t.current,amount);
                 return true;
             } catch(e:Error) {cancel();return false;}
+            return false;
         }
         public function finishAllowed(root:Object,page:DisplayObject,main:Boolean):Boolean {
             try {
@@ -118,6 +215,7 @@ package {
                     same(tracking.current,state(root,page)) && visiblePage(page) &&
                     page.parent===tracking.parent && Math.abs(page.x-Number(tracking.lastX))<.02;
             } catch(e:Error) {return false;}
+            return false;
         }
         private function capture(p:DisplayObject,r:Rectangle):BitmapData {
             var data:BitmapData=null;
@@ -135,6 +233,7 @@ package {
                 if(data) data.dispose();
                 captureFailed=true;log("capture unavailable; live fallback: "+e.toString());return null;
             }
+            return null;
         }
         // Restore the outgoing clip before native navigation. Capture at most
         // once per accepted request, never on every input or render frame.
@@ -146,7 +245,10 @@ package {
                 if(!old || !r || Math.abs(localWidth(page,r))<10) return;
                 job={root:root,old:old,region:r,dir:direction,main:main,armed:false,deadline:getTimer()+700,
                     observed:null,data:null,live:null,holder:null,bitmap:null,baseX:0,lastX:0,start:0,shift:0};
-                if(snapshots && !captureFailed) job.data=capture(page,r);
+                if(snapshots && !captureFailed) {
+                    job.data=capture(page,r);
+                    if(job.data && old.main==1) job.stamp=inventoryStamp(root);
+                }
             } catch(e:Error) {cancel();log("prepare skipped: "+e.toString());}
         }
         public function accepted(ok:Boolean):void {
@@ -159,7 +261,8 @@ package {
             var w:Number=localWidth(p,r);
             if(Math.abs(w)<10) return false;
             j.shift=w*j.dir*(j.data?1:.24);
-            j.baseX=p.x;j.lastX=p.x;j.live=p;j.parent=p.parent;j.current=current;
+            j.baseX=p.x;j.lastX=p.x;j.live=p;j.parent=p.parent;j.current=current;j.width=w;
+            if(!clipPage(j,p,r)) return false;
             if(j.data) {
                 var clip:Sprite=new Sprite();clip.mouseEnabled=false;clip.mouseChildren=false;
                 clip.x=r.x;clip.y=r.y;clip.scrollRect=new Rectangle(0,0,r.width,r.height);
@@ -168,6 +271,7 @@ package {
                 j.holder=clip;j.bitmap=bitmap;
             }
             j.start=getTimer();p.x=j.baseX+j.shift;j.lastX=p.x;
+            modelOffset(current,j.shift/j.width);
             log((j.main?"main":"subtab")+" confirmed; "+(j.data?"two-sided":"live")+" slide");
             return true;
         }
@@ -180,7 +284,7 @@ package {
                     return;
                 }
                 var j:Object=job;
-                if(!j) return;
+                if(!j) {if(previous && getTimer()-previous.saved>8000) forgetPrevious();return;}
                 if(blocked || !layer.stage || root!==j.root) {cancel();return;}
                 var now:int=getTimer();
                 if(!j.armed) {if(now>=j.deadline) cancel();return;}
@@ -200,7 +304,18 @@ package {
                 var q:Number=1-Math.pow(1-t,3);
                 p.x=j.baseX+j.shift*(1-q);j.lastX=p.x;
                 if(j.bitmap) j.bitmap.x=-j.dir*j.region.width*q;
-                if(t>=1) cancel();
+                modelOffset(current,j.shift*(1-q)/j.width);
+                if(t>=1) {
+                    // Transfer the one outgoing surface into a short-lived reverse-route
+                    // cache. At most two pixel buffers exist (cached + current capture).
+                    if(j.data) {
+                        forgetPrevious();
+                        previous={root:root,from:current,toMain:j.old.main,main:j.main,dir:-j.dir,
+                            region:j.region.clone(),data:j.data,saved:now,stamp:j.stamp?j.stamp:inventoryStamp(root)};
+                        j.data=null;
+                    }
+                    cancel();
+                }
             } catch(e:Error) {cancel();log("canceled safely: "+e.toString());}
         }
     }

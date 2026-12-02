@@ -157,7 +157,8 @@ package
 				if("continuousTabSwipe" in s) continuousTabSwipe=Boolean(s.continuousTabSwipe);
 				if("controllerStyle" in s) controllerStyle=Boolean(s.controllerStyle);
 				if("slideEnabled" in s) {
-					slide=new PipboySlide(this,log);
+					slide=new PipboySlide(this,log,slideModelOffset);
+					slide.syncPreview=Boolean(s.slideSyncPreview);
 					slide.enabled=Boolean(s.slideEnabled);
 					slide.mainPages=Boolean(s.slideMainPages);
 					slide.subtabs=Boolean(s.slideSubtabs);
@@ -196,9 +197,9 @@ package
 			releasePending=false;
 			swallowClick=false;
 		}
-		private function resetSession():void
+		private function resetSession(clearSlides:Boolean=true):void
 		{
-			if(slide) slide.cancel();
+			if(slide) {if(clearSlides) slide.reset();else slide.cancel();}
 			cancelMapCenter();clearMap();resetMapTap();releaseGesture();
 			seenQuantity=new Dictionary(true);quantitySeen=false;
 			if(probe) probe.visible=false;
@@ -223,6 +224,10 @@ package
 			}
 		}
 
+		private function slideModelOffset(fraction:Number):void
+		{
+			if(helper && "SlideModelOffset" in helper) helper.SlideModelOffset(fraction);
+		}
 		private function log(a_text:String):void
 		{
 			if (verbose && helper) {
@@ -2224,7 +2229,7 @@ package
 		{
 			try {
 				if(disposed) return false;
-				if(a_kind=="cancel" || a_kind=="suspend") {resetSession();return true;}
+				if(a_kind=="cancel" || a_kind=="suspend") {resetSession(a_kind=="suspend");return true;}
 				if(!stage) return false;
 				var p:Point = toStage(a_x, a_y, a_clientW, a_clientH);
 				if(a_kind.indexOf("contact")==0) {
@@ -2880,7 +2885,7 @@ package
 			if(perkGesture && (!perkGesture.grid.stage || !perkGesture.grid.visible ||
 				(perkGesture.ended && getTimer()-perkGesture.endMs>350))) perkGesture=null;
 			if(mapTapPoint && (getTimer()-mapTapTime>420 || !mapPageActive())) resetMapTap();
-			if(slide && slide.active) {
+			if(slide && (slide.active || (slide.snapshots && currentPipboyPage()!=null))) {
 				try {
 					// Main-page loading can temporarily have no CurrentPage; the
 					// bounded pending job must survive that gap, not cancel on it.

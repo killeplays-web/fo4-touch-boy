@@ -255,6 +255,69 @@ namespace Menus
 			auto* pm=RE::PipboyManager::GetSingleton();
 			return pm?&pm->inv3DModelManager:nullptr;
 		}
+		// Flash only submits a scalar; native writes occur in the existing UI input hook.
+		// No retained scene pointers are dereferenced; every restore revalidates the model.
+		struct SlideRequest {
+			Scaleform::GFx::Movie* movie=nullptr;
+			float fraction=0;
+			std::uint32_t time=0,serial=0,transition=0;
+		} g_slideRequest;
+		struct SlideModelState {
+			RE::Inventory3DManager* manager=nullptr;
+			RE::TESForm* item=nullptr;
+			RE::TESObjectREFR* tempRef=nullptr;
+			const void* task=nullptr;
+			std::size_t count=0;
+			std::uint32_t extra=0,serial=0;
+			RE::NiPoint3 base{},last{};
+			bool blocked=false,changed=false;
+		} g_slideModel;
+		bool SameSlideModel(RE::Inventory3DManager* m)
+		{
+			return m && m==g_slideModel.manager && g_slideModel.item && !m->queueShowItem &&
+				m->itemBase==g_slideModel.item && m->tempRef==g_slideModel.tempRef &&
+				m->itemExtraIndex==g_slideModel.extra && m->loadedModels.size()==g_slideModel.count &&
+				m->loadTask.get()==g_slideModel.task && m->modelPositionInScreenCoords;
+		}
+		void RestoreSlideModel()
+		{
+			auto* m=InventoryManager();
+			if(g_slideModel.changed && SameSlideModel(m) && m->modelPosition==g_slideModel.last)
+				m->SetModelScreenPosition(g_slideModel.base,true);
+			g_slideModel={};
+		}
+		void FlushSlideModel(const Top& top,std::uint32_t now)
+		{
+			const auto r=g_slideRequest;
+			if(!Config::Get().slideSyncPreview || !g_verifiedPreviewRuntime ||
+				top.name!="PipboyMenu" || !top.menu || top.menu->uiMovie.get()!=r.movie ||
+				r.transition!=g_transition.load() || now-r.time>150 || r.fraction==0 ||
+				!g_inventory.points.empty()) {
+				if(g_slideModel.manager) RestoreSlideModel();
+				return;
+			}
+			if(g_slideModel.serial!=r.serial) {RestoreSlideModel();g_slideModel.serial=r.serial;}
+			if(g_slideModel.blocked) return;
+			auto* m=InventoryManager();
+			if(!g_slideModel.manager) {
+				if(!m || !m->itemBase || !m->loadedModels.size() || m->queueShowItem ||
+					m->disableInputUserCount>0 || !m->modelPositionInScreenCoords ||
+					!std::isfinite(m->modelPosition.x) || !std::isfinite(m->modelPosition.y) ||
+					m->modelPosition.x<0 || m->modelPosition.x>1 || m->modelPosition.y<0 || m->modelPosition.y>1) return;
+				g_slideModel.manager=m;g_slideModel.item=m->itemBase;g_slideModel.tempRef=m->tempRef;
+				g_slideModel.task=m->loadTask.get();g_slideModel.count=m->loadedModels.size();
+				g_slideModel.extra=m->itemExtraIndex;g_slideModel.base=g_slideModel.last=m->modelPosition;
+			}
+			if(!SameSlideModel(m) || m->disableInputUserCount>0 || m->modelPosition!=g_slideModel.last) {
+				RestoreSlideModel();g_slideModel.serial=r.serial;g_slideModel.blocked=true;return;
+			}
+			auto position=g_slideModel.base;
+			position.x=std::clamp(position.x+std::clamp(r.fraction,-.24f,.24f),.05f,.95f);
+			if(std::abs(position.x-m->modelPosition.x)<.0005f) return;
+			m->SetModelScreenPosition(position,true);
+			if(SameSlideModel(m)) {g_slideModel.last=m->modelPosition;g_slideModel.changed=true;}
+			else {g_slideModel.blocked=true;g_slideModel.changed=false;}
+		}
 		bool SameInventory(RE::Inventory3DManager* mgr)
 		{
 			return mgr && g_inventory.item && !mgr->queueShowItem && mgr->loadedModels.size()>0 &&
@@ -1076,6 +1139,8 @@ namespace Menus
 			const auto transition=g_transition.load();
 			const bool changed=transition!=g_seenTransition;
 			g_seenTransition=transition;
+			if(changed && g_slideModel.manager) RestoreSlideModel();
+			FlushSlideModel(top,now);
 			if(changed) {g_events.clear();g_gameplayGestures.Reset();g_gameplayContact=0;g_gestures.Reset();Pad::ClearPulses();}
 			const char* reason=changed?"menu transition":GameplayBlockReason(top);
 			const bool gameplayAllowed=reason==nullptr;
@@ -1459,6 +1524,15 @@ namespace Menus
 	bool AnyTouchMenuOpen()
 	{
 		return g_openCount.load() > 0;
+	}
+
+	void SubmitSlidePreview(Scaleform::GFx::Movie* movie,float fraction)
+	{
+		if(!g_verifiedPreviewRuntime || !Config::Get().slideSyncPreview || !movie || !std::isfinite(fraction)) return;
+		// GFx movie advancement and UI input dispatch are on the game thread.
+		if(fraction==0 || g_slideRequest.movie!=movie) ++g_slideRequest.serial;
+		g_slideRequest.movie=movie;g_slideRequest.fraction=std::clamp(fraction,-1.f,1.f);
+		g_slideRequest.time=TouchInput::NowMs();g_slideRequest.transition=g_transition.load();
 	}
 
 	void SetVerifiedPreviewRuntime(bool verified) {g_verifiedPreviewRuntime=verified;}
