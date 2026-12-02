@@ -80,7 +80,7 @@ namespace Pad
 		{
 			const auto now=TouchInput::NowMs();
 			if(Menus::LoadingPreviewActive()) return now-g_axesTime<=45?g_loadingAxes:Axes{};
-			if(Menus::AnyTouchMenuOpen() && TouchInput::FingerActive(0) && now-g_promptTime<=65) return g_promptAxes;
+			if(Menus::AnyTouchMenuOpen() && TouchInput::FingerActive(0) && now-g_promptTime<=110) return g_promptAxes;
 			return {};
 		}
 
