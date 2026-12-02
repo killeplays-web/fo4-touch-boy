@@ -46,6 +46,8 @@ namespace TouchInput
 
 	// A finger is on the screen, or left it less than holdMs ago.
 	bool FingerActive(std::uint32_t a_holdMs);
+	// Revoke stale contact ownership on menu exit; window-thread cleanup is deferred safely.
+	void ResetOnMenuExit();
 
 	// Latest finger position (client pixels), straight from the window messages. False if none yet.
 	bool          LastFinger(float& a_x, float& a_y);

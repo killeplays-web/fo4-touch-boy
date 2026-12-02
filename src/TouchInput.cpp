@@ -51,6 +51,8 @@ namespace TouchInput
 		std::uint32_t g_lastMoveMs = 0;            // last WM_MOUSEMOVE while the button is held
 
 		std::atomic<bool>          g_fingerDown{ false };
+		std::atomic<bool>          g_exitResetRequested{false};
+		UINT g_exitResetMessage=0;
 		std::atomic<std::uint32_t> g_fingerUpMs{ 0 };
 		std::atomic<std::uint64_t> g_fingerPosition{0};
 		std::atomic<bool>          g_haveFinger{ false };
@@ -425,6 +427,13 @@ namespace TouchInput
 
 		LRESULT CALLBACK WndProc(HWND a_wnd, UINT a_msg, WPARAM a_wParam, LPARAM a_lParam)
 		{
+			// Only this thread owns contact maps and any injected mouse button.
+			// Handle the request before a new down, even if posting failed.
+			if(g_exitResetRequested.exchange(false)) {
+				CancelContacts();
+				g_lastJumpMs=0;
+			}
+			if(g_exitResetMessage && a_msg==g_exitResetMessage) return 0;
 			switch (a_msg) {
 			case WM_MOUSEMOVE:
 			case WM_LBUTTONDOWN:
@@ -510,6 +519,7 @@ namespace TouchInput
 		}
 		{std::scoped_lock l{g_lock};g_queue.reserve(kQueueCapacity);}
 		g_window = wnd;
+		g_exitResetMessage=::RegisterWindowMessageW(L"FO4TouchBoy.ResetContactOnExit.v1");
 		g_original = reinterpret_cast<WNDPROC>(::SetWindowLongPtrW(wnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&WndProc)));
 		if (!g_original) {
 			REX::ERROR("touch: could not subclass the game window (error {})", ::GetLastError());
@@ -531,7 +541,18 @@ namespace TouchInput
 
 	bool FingerActive(std::uint32_t a_holdMs)
 	{
+		if(g_exitResetRequested.load()) return false;
 		return g_fingerDown || (g_haveFinger && NowMs() - g_fingerUpMs < std::min(a_holdMs,1000u));
+	}
+
+	void ResetOnMenuExit()
+	{
+		// Normal releases retain their bounded promoted-mouse suppression tail.
+		// A lost release must not keep gameplay mouse filtering alive forever.
+		if(!g_fingerDown.load()) return;
+		if(g_exitResetRequested.exchange(true)) return;
+		REX::INFO("input: menu exit revoked a still-active touch contact");
+		if(g_window && g_exitResetMessage) ::PostMessageW(g_window,g_exitResetMessage,0,0);
 	}
 
 	void TapKey(std::uint16_t a_scanCode)

@@ -67,6 +67,8 @@ namespace Pad
 		std::optional<Pulse> g_pending;
 		std::uint64_t g_context=0;
 		DWORD             g_packetBias = 0;
+		std::uint32_t g_exitTraceAt=0;
+		bool g_exitTracePending=false;
 			std::uint16_t     g_lastAdded = 0;
 		struct Axes {
 			SHORT lx{},ly{},rx{},ry{};
@@ -123,6 +125,17 @@ namespace Pad
 			std::scoped_lock l{g_lock};
 			const auto pulse = Current();
 			const auto add=pulse.buttons;
+			if(g_exitTracePending) {
+				const auto& real=a_state->pad;
+				if(TouchInput::NowMs()-g_exitTraceAt>15000) g_exitTracePending=false;
+				else if(real.wButtons || real.bLeftTrigger>30 || real.bRightTrigger>30 ||
+					std::abs(int(real.sThumbLX))>9000 || std::abs(int(real.sThumbLY))>9000 ||
+					std::abs(int(real.sThumbRX))>9000 || std::abs(int(real.sThumbRY))>9000) {
+					g_exitTracePending=false;
+					REX::INFO("pad: physical input after menu exit buttons={:04X} LX={} LY={} RX={} RY={} LT={} RT={} synthetic={:04X}",
+						real.wButtons,real.sThumbLX,real.sThumbLY,real.sThumbRX,real.sThumbRY,real.bLeftTrigger,real.bRightTrigger,add);
+				}
+			}
 			auto axes=CurrentAxes();
 			axes.lt=std::max(axes.lt,pulse.lt);axes.rt=std::max(axes.rt,pulse.rt);
 			if (add != g_lastAdded || !(axes==g_lastAxes)) {
@@ -293,6 +306,12 @@ namespace Pad
 		std::scoped_lock l{g_lock};
 		++g_context;g_pending.reset();
 		g_promptAxes={};g_promptTime=0;
+	}
+	void TraceMenuExit()
+	{
+		std::scoped_lock l{g_lock};
+		g_exitTraceAt=TouchInput::NowMs();g_exitTracePending=true;
+		REX::INFO("pad: menu exit virtual state cleared; last synthetic buttons={:04X}",g_lastAdded);
 	}
 	bool TryNavigation(std::uint16_t button)
 	{

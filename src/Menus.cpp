@@ -49,6 +49,8 @@ namespace Menus
 		std::atomic<bool> g_modalBlocked{false};
 		std::atomic<std::uint32_t> g_transition{0};
 		std::uint32_t g_seenTransition=0;
+		std::uint32_t g_exitTraceAt=0;
+		bool g_exitTracePending=false;
 		std::atomic<bool>     g_loadingPreview{ false };
 		std::atomic<std::uint32_t> g_loadingEpoch{0};
 		using LoadingAccept_t=bool (*)(RE::BSInputEventUser*,const RE::InputEvent*);
@@ -141,12 +143,10 @@ namespace Menus
 			RE::NiUpdateData data{};node->Update(data);
 			return true;
 		}
-		void StopExamineRotation(RE::ExamineMenu* menu)
+		void StopExamineRotation(RE::ExamineMenu*)
 		{
-			if(g_previewRotating && menu) {
-				Bridge::Send(menu,"previewRotateStop",0,0,0,0,0,0,0,0);
-				menu->SetMouseRotation(false);
-			}
+			// Controller-style rotation owns only a short right-stick pulse.
+			// Never enter native mouse capture, which can survive a missed release.
 			Pad::ClearPrompt();
 			g_previewRotating=false;
 		}
@@ -209,10 +209,10 @@ namespace Menus
 				}
 				if(!g_previewRotating) {
 					if(std::hypot(e.x-g_previewOrigin.x,e.y-g_previewOrigin.y)<6.0f) {it->second={e.x,e.y};return true;}
-					// Use relative right-stick rotation, not absolute cursor warps.
-					g_previewRotating=Bridge::Send(top.menu,"previewRotateStart",0,0,0,0,0,0,0,0);
-					if(!g_previewRotating) {menu->SetMouseRotation(true);g_previewRotating=true;}
-					if(Config::Get().logInput) REX::INFO("examine: native rotate start");
+					// Use the game's ordinary right-stick rotation. The native
+					// StartRotate3DItem/SetMouseRotation path is mouse-only.
+					g_previewRotating=true;
+					if(Config::Get().logInput) REX::INFO("examine: controller rotate start (no mouse capture)");
 				}
 				const float dx=e.x-old.x,dy=old.y-e.y;
 				const float len=std::hypot(dx,dy);
@@ -1036,6 +1036,14 @@ namespace Menus
 			}
 			if(g_gameplayGestures.Down()) dispatch(g_gameplayGestures.OnTick(now));
 		}
+		void TraceExitContext(const char* phase,const Top& top)
+		{
+			auto* ui=RE::UI::GetSingleton();auto* map=RE::ControlMap::GetSingleton();
+			REX::INFO("exit: {} top={} touchMenus={} loading={} finger={} menuMode={} contexts={} textEntry={} ignoreKeyboardMouse={}",
+				phase,top.menu?top.name:"none",g_openCount.load(),g_loadingPreview.load(),TouchInput::FingerActive(0),
+				ui?int(ui->menuMode):-1,map?int(map->contextPriorityStack.size()):-1,
+				map?int(map->byTextEntryCount):-1,map?map->ignoreKeyboardMouse:false);
+		}
 		void ProcessTouch(bool fromPlayer=false)
 		{
 			ProcessingScope guard;if(!guard.owned) return;
@@ -1075,6 +1083,16 @@ namespace Menus
 
 			const auto identity=reinterpret_cast<std::uintptr_t>(top.menu);
 			if(changed || identity!=g_gestureIdentity || top.name!=g_gestureMenu) {
+				const bool leavingPreview=g_gestureIdentity && (g_gestureMenu=="PipboyMenu" || g_gestureMenu=="ExamineMenu") &&
+					(identity!=g_gestureIdentity || top.name!=g_gestureMenu);
+				if(leavingPreview) {
+					Pad::ClearPulses();Pad::ClearLoading();
+					TouchInput::ResetOnMenuExit();
+					g_events.clear();
+					TraceExitContext("transition",top);
+					g_exitTraceAt=now;g_exitTracePending=true;
+					Pad::TraceMenuExit();
+				}
 				if(g_gestureIdentity && !g_gestureMenu.empty()) {
 					if(auto* ui=RE::UI::GetSingleton()) {
 						auto prev=ui->GetMenu(g_gestureMenu);
@@ -1093,6 +1111,9 @@ namespace Menus
 				ResetNavigation();ResetCloseSwipe();ResetInspectBack();
 				g_mapCapture=false;g_mapContacts.clear();g_mapCanceled=false;g_screenGestureValid=false;g_swipeCaptured=false;
 				ResetInventory(true);ClearExamine(nullptr);Pad::ClearPrompt();
+			}
+			if(g_exitTracePending && now-g_exitTraceAt>=1000) {
+				g_exitTracePending=false;TraceExitContext("settled",top);
 			}
 			GameplayTouch(gameplayAllowed,now);
 			if(!top.menu) return;
@@ -1313,6 +1334,8 @@ namespace Menus
 				RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override
 			{
 				const std::string name{ a_event.menuName.c_str() };
+				if(name=="PipboyMenu" || name=="ExamineMenu")
+					REX::INFO("exit: native menu event {} {}",name,a_event.opening?"open":"close");
 				if(name=="LoadingMenu") {
 					g_loadingPreview=false;
 					++g_loadingEpoch;

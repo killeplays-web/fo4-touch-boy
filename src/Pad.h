@@ -30,6 +30,7 @@ namespace Pad
 	void DrivePrompt(bool right,float x,float y,std::uint32_t duration=110);
 	void ClearPrompt();
 	void ClearPulses();
+	void TraceMenuExit();
 	void SetGameplayAllowed(bool allowed);
 	bool PressGameplay(int action);
 	std::uint32_t StickActivity();
