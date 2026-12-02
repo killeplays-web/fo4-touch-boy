@@ -744,9 +744,9 @@ package
 		private function tradeHit(p:Point):Object
 		{
 			var counter:Object=tradeCounterHit(p);
-			if(counter) {counter.kind="counter";return counter;}
+			if(counter && validTrade(counter.owner)) {counter.kind="counter";return counter;}
 			var owner:Object=tradeOwner(menuRoot() as DisplayObjectContainer);
-			if(!owner || activeQuantity()) return null;
+			if(!owner || activeQuantity() || !validTrade(owner)) return null;
 			var r:Rectangle=previewRegion(null,owner);
 			// A quantity dialog previously reported the same center gap.
 			// Do not use a hardcoded screen fraction or claim a list/card.
@@ -1230,6 +1230,7 @@ package
 				return Boolean(owner.ProcessUserEvent("R3",false));
 			}
 			if(owner.onInspect is Function && "ContainerList_mc" in owner) {
+				if(activeQuantity() || validTrade(tradeOwner(owner as DisplayObjectContainer))) return false;
 				var focus:Object=stage.focus;
 				if(!focus || !("selectedEntry" in focus) || !focus.selectedEntry || focus.disableInput) return false;
 				var display:DisplayObject=owner as DisplayObject;
@@ -1254,6 +1255,9 @@ package
 				if(!(d && visibleHit(d,p)) && !(p.x>lb.right && p.x<stage.stageWidth*.94 &&
 					p.y>Math.max(lb.top,stage.stageHeight*.16) && p.y<Math.min(lb.bottom,stage.stageHeight*.78))) return null;
 			} else {
+				var lootOwner:Object=inventoryCategoryOwner();
+				if(lootOwner) root=lootOwner;
+				if(tradeHit(p)) return null;
 				var region:Rectangle=previewRegion(null,root);
 				if(!region || !region.contains(p.x,p.y)) return null;
 			}
@@ -1261,7 +1265,9 @@ package
 			var owner:Object=page?page:root;
 			if(!hint && !(owner && (owner===page ? owner.ProcessUserEvent is Function : owner.onInspect is Function))) return null;
 			var selection:Object=owner===page?childNamed(owner,"List_mc"):stage.focus;
-			if(!selection || !("selectedEntry" in selection) || !selection.selectedEntry || selection.disableInput) return null;
+			if(owner!==page && "PlayerInventory_mc" in owner && "ContainerList_mc" in owner &&
+				selection!==owner.ContainerList_mc && selection!==childNamed(owner.PlayerInventory_mc,"PlayerList_mc")) return null;
+			if(!selection || !("selectedEntry" in selection) || !selection.selectedEntry || selection.disableInput || selection.disableSelection) return null;
 			return {hint:hint,owner:owner,list:selection,entry:selection.selectedEntry};
 		}
 		private function inventorySelection():Object
@@ -2217,6 +2223,14 @@ package
 				if(a_kind=="navGlobalAllowed") return navAllowed() && !confirmationState();
 				if(a_kind=="subSwipe") return !confirmationState() && changeTab(int(a_dx),false);
 				if(a_kind=="mainSwipe") return !confirmationState() && changeTab(int(a_dx),true);
+				if(a_kind=="inspectBackAllowed" || a_kind=="inspectBack") {
+					var inspectRoot:Object=examineRoot(menuRoot() as DisplayObjectContainer);
+					if(!inspectRoot || !isInspect(inspectRoot) || confirmationState() ||
+						("enteringText" in inspectRoot && inspectRoot.enteringText) ||
+						!(inspectRoot.ProcessUserEvent is Function)) return false;
+					if(a_kind=="inspectBackAllowed") return true;
+					return Boolean(inspectRoot.ProcessUserEvent("Cancel",false));
+				}
 				if(a_kind=="previewHit") return examineHit(p);
 				if(a_kind=="inventoryPreviewEnd") {nativePreviewSelection=null;return true;}
 				if(a_kind=="inventoryPreviewBegin") {
@@ -2312,6 +2326,10 @@ package
 							if(quantityAt(quantityGesture,p)) {quantityDrag=quantityGesture;quantitySliderCaptured=true;}
 							return true;
 						}
+						// Quantity dialogs already own the preview above. A pending valid
+						// trade owns the same box before the ordinary Inspect action.
+						tradeAtDown=tradeHit(p);
+						if(tradeAtDown) {log("trade: captured "+tradeAtDown.kind+" "+tradeAtDown.bounds);return true;}
 						previewInspectAtDown=previewInspect(p);
 						if(previewInspectAtDown) {log("preview: tap candidate captured");return true;}
 						// Explicit controls win before a general navigation gesture.
@@ -2329,8 +2347,6 @@ package
 						if(headerKind) return true;
 						headerButton=hitHeader(menuRoot(),p);
 						if(headerButton) return true;
-						tradeAtDown=tradeHit(p);
-						if(tradeAtDown) {log("trade: captured "+tradeAtDown.kind+" "+tradeAtDown.bounds);return true;}
 						barterSwipe=barterInventory(p);
 						if(barterSwipe) {
 							inventoryFocusChanged=stage.focus!==barterSwipe.list;

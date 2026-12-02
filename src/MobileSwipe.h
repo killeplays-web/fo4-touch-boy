@@ -17,6 +17,16 @@ namespace MobileSwipe
         return Axis::undecided;
     }
     // Raw client coordinates: independent of the Pip-Boy's projected mesh.
+    inline bool InspectEdge(Point p,float width,float height) {
+        if(!Valid(p)||!std::isfinite(width)||!std::isfinite(height)||width<=0||height<=0||
+            p.x<0||p.x>width||p.y<0||p.y>height) return false;
+        const float band=.10f*std::min(width,height);
+        return p.x<=band||p.x>=width-band||p.y<=band;
+    }
+    inline bool InspectBackTap(Point start,Point end,float width,float height,std::uint32_t elapsed) {
+        return elapsed<=350 && InspectEdge(start,width,height) && InspectEdge(end,width,height) &&
+            Length(Delta(end,start))<=12.f;
+    }
     inline bool BottomEdge(Point p,float height) {
         return Valid(p)&&std::isfinite(height)&&height>0&&p.y>=height*.96f&&p.y<=height;
     }

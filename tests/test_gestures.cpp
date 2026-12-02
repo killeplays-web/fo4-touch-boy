@@ -295,6 +295,14 @@ static void RealMeshPicking()
 static void MobileNavigation()
 {
     using namespace MobileSwipe;
+    CHECK(InspectEdge({40,400},1280,800));
+    CHECK(InspectEdge({1240,400},1280,800));
+    CHECK(InspectEdge({640,40},1280,800));
+    CHECK(!InspectEdge({640,760},1280,800));
+    CHECK(!InspectEdge({640,400},1280,800));
+    CHECK(InspectBackTap({40,400},{45,404},1280,800,150));
+    CHECK(!InspectBackTap({40,400},{60,440},1280,800,150));
+    CHECK(!InspectBackTap({40,400},{40,400},1280,800,351));
     CHECK(BottomEdge({640,780},800));
     CHECK(!BottomEdge({640,760},800));
     CHECK(CloseSwipe({640,790},{650,525},800));

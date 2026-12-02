@@ -109,6 +109,11 @@ namespace Menus
 		std::uint32_t g_singleId=0,g_singleStepMs=0;
 		struct PreviewPoint { float x,y; };
 		Contacts::Map<PreviewPoint> g_previewPoints;
+		Contacts::Set g_inspectBackContacts;
+		MobileSwipe::Point g_inspectBackOrigin{};
+		std::uint32_t g_inspectBackId=0,g_inspectBackMs=0;
+		float g_inspectBackW=0,g_inspectBackH=0;
+		bool g_inspectBackInvalid=false;
 		bool g_previewRotating=false;
 		float g_previewZoom=0;
 		std::size_t g_previewPeak=0;
@@ -781,6 +786,46 @@ namespace Menus
 
         // The bottom 4% is a dedicated edge gesture zone. Consume its whole
         // sequence so a close gesture cannot also pan, scroll or activate a row.
+        void ResetInspectBack()
+        {
+            g_inspectBackContacts.clear();g_inspectBackInvalid=false;g_inspectBackId=0;
+        }
+        bool InspectBackContact(const Top& top,const TouchInput::Event& e)
+        {
+            if((top.name!="ExamineMenu" && top.name!="CookingMenu") || !ControllerStyle() || !Config::Get().enabled) return false;
+            if(e.type==TouchInput::Type::kCancel) {
+                const bool owned=!g_inspectBackContacts.empty();ResetInspectBack();return owned;
+            }
+            const auto size=TouchInput::GetClientSize();
+            const MobileSwipe::Point point{e.x,e.y};
+            if(g_inspectBackContacts.empty()) {
+                if(e.type!=TouchInput::Type::kDown || !e.primary || !g_previewPoints.empty() ||
+                    !MobileSwipe::InspectEdge(point,float(size.w),float(size.h)) ||
+                    !Bridge::Send(top.menu,"inspectBackAllowed",0,0,0,0,0,0,0,0)) return false;
+                ResetInspectBack();
+                g_inspectBackContacts.insert(e.id);g_inspectBackId=e.id;g_inspectBackMs=e.ms;
+                g_inspectBackOrigin=point;g_inspectBackW=float(size.w);g_inspectBackH=float(size.h);
+                g_gestures.Reset();Pad::ClearPrompt();
+                Bridge::Send(top.menu,"cancel",0,0,0,0,0,0,0,0);
+                return true;
+            }
+            if(e.type==TouchInput::Type::kDown) {
+                g_inspectBackInvalid=true;g_inspectBackContacts.insert(e.id);return true;
+            }
+            if(!g_inspectBackContacts.contains(e.id)) return true;
+            if(!MobileSwipe::Valid(point) || MobileSwipe::Length(MobileSwipe::Delta(point,g_inspectBackOrigin))>12.f ||
+                float(size.w)!=g_inspectBackW || float(size.h)!=g_inspectBackH) g_inspectBackInvalid=true;
+            if(e.type==TouchInput::Type::kUp) {
+                if(!g_inspectBackInvalid && e.id==g_inspectBackId &&
+                    MobileSwipe::InspectBackTap(g_inspectBackOrigin,point,g_inspectBackW,g_inspectBackH,e.ms-g_inspectBackMs)) {
+                    if(Bridge::Send(top.menu,"inspectBack",0,0,0,0,0,0,0,0) && Config::Get().logInput)
+                        REX::INFO("examine: edge tap -> native back");
+                }
+                g_inspectBackContacts.erase(e.id);
+                if(g_inspectBackContacts.empty()) ResetInspectBack();
+            }
+            return true;
+        }
         void ResetCloseSwipe()
         {
             g_closeContacts.clear();g_closeInvalid=false;g_closeId=0;g_closeHeight=0;
@@ -1045,7 +1090,7 @@ namespace Menus
 				g_gestureIdentity=identity;
 				g_gestureMenu=top.menu?top.name:std::string{};
 				g_gestures.Reset();g_turning=false;g_lockFingers.clear();
-				ResetNavigation();ResetCloseSwipe();
+				ResetNavigation();ResetCloseSwipe();ResetInspectBack();
 				g_mapCapture=false;g_mapContacts.clear();g_mapCanceled=false;g_screenGestureValid=false;g_swipeCaptured=false;
 				ResetInventory(true);ClearExamine(nullptr);Pad::ClearPrompt();
 			}
@@ -1060,7 +1105,7 @@ namespace Menus
 				if(top.name=="LoadingMenu") continue;
 				if(top.name=="PipboyMenu" && e.type==TouchInput::Type::kDown)
 					Bridge::Send(top.menu,"mapCenterCancel",0,0,0,0,0,0,0,0);
-				if(CloseSwipeContact(top,e)) continue;
+				if(CloseSwipeContact(top,e) || InspectBackContact(top,e)) continue;
 				if(top.name=="PipboyMenu" && ControllerStyle() && e.primary && e.type==TouchInput::Type::kDown && !g_mapCapture && g_navOwned.empty()) {
 					const bool stableMap=top.menu && Bridge::Send(top.menu,"mapPageActive",0,0,0,0,0,0,0,0);
 					ScreenMap::BeginGesture(stableMap);
@@ -1170,7 +1215,7 @@ namespace Menus
 				const auto current=TopTouchMenu();
 				if(current.menu!=top.menu) {
 					g_gestures.Reset();
-					ScreenMap::EndGesture();ResetNavigation();ResetCloseSwipe();
+					ScreenMap::EndGesture();ResetNavigation();ResetCloseSwipe();ResetInspectBack();
 					g_mapCapture=false;g_mapContacts.clear();g_mapCanceled=false;g_screenGestureValid=false;Pad::ClearPrompt();
 					return;
 				}
