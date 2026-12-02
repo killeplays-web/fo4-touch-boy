@@ -14,17 +14,20 @@
 #include "Pad.h"
 #include "TouchInput.h"
 #include "Version.h"
+#include "RuntimePicker.h"
 
 #include <F4SE/F4SE.h>
 
 namespace
 {
 	constexpr auto kVersion = FO4TB_VERSION;
+	bool g_verifiedRuntime=false;
 
 	void OnMessage(F4SE::MessagingInterface::Message* a_msg)
 	{
 		switch (a_msg->type) {
 		case F4SE::MessagingInterface::kGameDataReady:
+			if(!g_verifiedRuntime) break;
 			if (!Config::Get().enabled) {
 				REX::INFO("disabled in FO4TouchBoy.ini");
 				break;
@@ -34,7 +37,8 @@ namespace
 				if(installed) break;
 				installed=true;
 			}
-			TouchInput::Install();
+			if(Config::Get().nativePicking || Config::Get().runtimeDatabaseMode==2) RuntimePicker::Install();
+			if(!TouchInput::Install()) {REX::WARN("touch window unavailable; no input hooks installed");break;}
 			if (Config::Get().inputStyle == Config::InputStyle::kController) {
 				Pad::Install();
 			}
@@ -51,6 +55,8 @@ F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)
 {
 	F4SE::Init(a_f4se);
 	const bool verified=a_f4se->RuntimeVersion() == REL::Version{1,11,240,0};
+	g_verifiedRuntime=verified;
+	if(!verified) {REX::WARN("unsupported Fallout 4 runtime; FO4 Touch Boy requires 1.11.240. All hooks disabled.");return true;}
 	ScreenMap::SetVerifiedRuntime(verified);
 	Menus::SetVerifiedPreviewRuntime(verified);
 	Config::Load();

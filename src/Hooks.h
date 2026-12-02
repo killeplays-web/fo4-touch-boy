@@ -3,6 +3,7 @@
 #include <RE/Fallout.h>
 
 #include <cstdint>
+#include <cstdlib>
 #include <string>
 
 // Hooks are installed by patching the live object's vtable (read from the singleton itself), so they do
@@ -10,13 +11,15 @@
 namespace Hooks
 {
 	template <class F>
-	F PatchVfunc(void* a_object, std::size_t a_index, F a_replacement)
+	F PatchVfunc(void* a_object, std::size_t a_index, F a_replacement, F a_savedOriginal)
 	{
 		auto* vtable = *reinterpret_cast<std::uintptr_t**>(a_object);
 		const auto original = vtable[a_index];
 		const auto replacement = reinterpret_cast<std::uintptr_t>(a_replacement);
 		if (original == replacement) {
-			return nullptr;
+			// Idempotent for the same saved original. An unknown preinstalled hook is unsafe.
+			if(!a_savedOriginal) std::abort();
+			return a_savedOriginal;
 		}
 		REL::WriteSafe(&vtable[a_index], &replacement, sizeof(replacement));
 		return reinterpret_cast<F>(original);

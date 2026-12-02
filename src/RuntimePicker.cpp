@@ -2,10 +2,12 @@
 #include "Config.h"
 #include <F4SE/F4SE.h>
 #include <filesystem>
+#include <optional>
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #define NOGDI
 #include <Windows.h>
+#include "ModulePath.h"
 
 namespace RuntimePicker
 {
@@ -35,20 +37,12 @@ namespace RuntimePicker
                 const auto mode=cfg.runtimeDatabaseMode;
                 if(mode!=0) {
                     std::error_code ec;
-                    const auto db=std::filesystem::absolute(
-                        L"Data/F4SE/Plugins/f4rd-runtime.bin",ec);
-                    if(!ec && std::filesystem::is_regular_file(db,ec) && !ec) {
-                        HMODULE self=nullptr;
-                        wchar_t path[32768]{};
-                        if(::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                            reinterpret_cast<LPCWSTR>(&SafeResolve),&self)) {
-                            const auto n=::GetModuleFileNameW(self,path,32768);
-                            if(n>0 && n<32768) {
-                                auto helper=std::filesystem::path(path).parent_path()/
-                                    L"FO4TouchBoy"/L"FO4TouchBoyRD.dll";
-                                // Absolute path; helper is intentionally outside the
-                                // root F4SE plugin scan. Keep it loaded for process life.
+                    const auto module=ModulePath::FromAddress(reinterpret_cast<LPCWSTR>(&SafeResolve));
+                    const auto dir=module.parent_path();
+                    const auto db=dir/L"f4rd-runtime.bin";
+                    if(!module.empty() && std::filesystem::is_regular_file(db,ec) && !ec) {
+                        auto helper=dir/L"FO4TouchBoy"/L"FO4TouchBoyRD.dll";
+                        // Absolute module-relative paths. Keep the isolated helper loaded.
                                 auto dll=::LoadLibraryExW(helper.c_str(),nullptr,
                                     LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
                                 if(dll) {
@@ -64,8 +58,6 @@ namespace RuntimePicker
                                                 ids[i],statuses[i],baseline[i],rd[i],rd[i]!=0 && rd[i]==baseline[i]);
                                     } else REX::WARN("F4RD picker: missing or incompatible helper ABI");
                                 } else REX::WARN("F4RD picker: optional helper unavailable (Win32 {})",::GetLastError());
-                            }
-                        }
                     } else REX::INFO("F4RD picker: runtime database not installed or inaccessible");
                 }
                 decision=Select(mode,baseline,rd);
@@ -75,12 +67,14 @@ namespace RuntimePicker
                     decision==Decision::disabled?"disabled (strict cross-check failed)":"Address Library",mode);
             }
         };
-        Selection& GetSelection(){static Selection s;return s;}
+        std::optional<Selection> g_selection;
     }
-    bool Enabled(){return GetSelection().decision!=Decision::disabled;}
+    void Install(){if(!g_selection) g_selection.emplace();}
+    bool Enabled(){return g_selection && g_selection->decision!=Decision::disabled;}
     std::uintptr_t Address(std::uint64_t id)
     {
-        const auto& s=GetSelection();
+        if(!Enabled()) return 0;
+        const auto& s=*g_selection;
         for(std::size_t i=0;i<ids.size();++i) if(ids[i]==id) return s.addresses[i];
         return 0;
     }

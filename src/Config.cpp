@@ -1,5 +1,6 @@
 #include "Config.h"
 #include "GameplayBinding.h"
+#include "ConfigValues.h"
 
 #include <F4SE/F4SE.h>
 
@@ -7,6 +8,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOGDI  // wingdi.h defines ERROR, which breaks REX::ERROR
 #include <Windows.h>
+#include "ModulePath.h"
 
 #include <algorithm>
 #include <cmath>
@@ -22,55 +24,48 @@ namespace Config
 		// The ini sits next to the DLL (Data/F4SE/Plugins/FO4TouchBoy.ini). GetPrivateProfile* needs an
 		// absolute path, otherwise it looks in the Windows directory.
 		std::wstring g_pathW;
-		std::string  g_pathA;
 
 		void ResolvePath()
 		{
-			HMODULE self = nullptr;
-			::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-				reinterpret_cast<LPCWSTR>(&ResolvePath), &self);
-			wchar_t buf[MAX_PATH]{};
-			::GetModuleFileNameW(self, buf, MAX_PATH);
-			g_pathW = buf;
-			if (const auto dot = g_pathW.find_last_of(L'.'); dot != std::wstring::npos) {
-				g_pathW.resize(dot);
-			}
-			g_pathW += L".ini";
-			char bufA[MAX_PATH * 3]{};
-			::WideCharToMultiByte(CP_ACP, 0, g_pathW.c_str(), -1, bufA, sizeof(bufA), nullptr, nullptr);
-			g_pathA = bufA;
+			auto path=ModulePath::FromAddress(reinterpret_cast<LPCWSTR>(&ResolvePath));
+			if(path.empty()) {g_pathW.clear();REX::WARN("config: plugin path unavailable; using defaults");return;}
+			path.replace_extension(L".ini");
+			g_pathW=path.wstring();
 		}
 		constexpr auto kDefaultMenus =
-			"PipboyMenu,TerminalMenu,TerminalHolotapeMenu,PipboyHolotapeMenu,ContainerMenu,BarterMenu,BookMenu,"
+			L"PipboyMenu,TerminalMenu,TerminalHolotapeMenu,PipboyHolotapeMenu,ContainerMenu,BarterMenu,BookMenu,"
 			"DialogueMenu,MessageBoxMenu,ExamineMenu,ExamineConfirmMenu,LevelUpMenu,SleepWaitMenu,LockpickingMenu,"
 			"WorkshopMenu,LooksMenu,FavoritesMenu,VATSMenu,PauseMenu,MainMenu,CookingMenu";
 
-		int Int(const wchar_t* a_section, const wchar_t* a_key, int a_default)
+		std::string String(const wchar_t* section,const wchar_t* key,const wchar_t* fallback=L"")
 		{
-			return static_cast<int>(::GetPrivateProfileIntW(a_section, a_key, a_default, g_pathW.c_str()));
+			std::wstring value(fallback);
+			if(!g_pathW.empty()) {
+				std::wstring buffer(8192,L'\0');
+				const auto n=::GetPrivateProfileStringW(section,key,fallback,buffer.data(),
+					static_cast<DWORD>(buffer.size()),g_pathW.c_str());
+				if(n<buffer.size()-1) {buffer.resize(n);value=std::move(buffer);}
+			}
+			if(value.empty()) return {};
+			const auto n=::WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,value.data(),
+				static_cast<int>(value.size()),nullptr,0,nullptr,nullptr);
+			if(n<=0) return {};
+			std::string out(n,'\0');
+			if(!::WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,value.data(),
+				static_cast<int>(value.size()),out.data(),n,nullptr,nullptr)) return {};
+			return out;
 		}
 
-		float Float(const wchar_t* a_section, const wchar_t* a_key, float a_default)
+		int Int(const wchar_t* section,const wchar_t* key,int fallback)
 		{
-			wchar_t buf[64]{};
-			::GetPrivateProfileStringW(a_section, a_key, L"", buf, 64, g_pathW.c_str());
-			if (!buf[0]) {
-				return a_default;
-			}
-			try {
-				const float value=std::stof(buf);
-			return std::isfinite(value)?value:a_default;
-			} catch (...) {
-				return a_default;
-			}
+			return ConfigValues::Parse<int>(String(section,key),fallback);
 		}
 
-		std::string String(const char* a_section, const char* a_key, const char* a_default)
+		float Float(const wchar_t* section,const wchar_t* key,float fallback)
 		{
-			char buf[2048]{};
-			::GetPrivateProfileStringA(a_section, a_key, a_default, buf, sizeof(buf), g_pathA.c_str());
-			return buf;
+			return ConfigValues::Parse<float>(String(section,key),fallback);
 		}
+
 	}
 
 	const Settings& Get() { return g_settings; }
@@ -83,11 +78,11 @@ namespace Config
 		s.inputStyle = static_cast<InputStyle>(std::clamp(Int(L"General", L"iInputStyle", 1), 0, 1));
 		s.tapSelectsFirst = Int(L"General", L"bTapSelectsFirst", 1) != 0;
 		s.lockFollowsFinger = Int(L"Lockpick", L"bLockFollowsFinger", 1) != 0;
-		s.lockOpenAngle = Float(L"Lockpick", L"fLockOpenAngle", s.lockOpenAngle);
+		s.lockOpenAngle = std::clamp(Float(L"Lockpick", L"fLockOpenAngle", s.lockOpenAngle),10.f,180.f);
 		s.cursorMode = static_cast<CursorMode>(std::clamp(Int(L"General", L"iCursorMode", 2), 0, 2));
 		const bool gameplayTouch=Int(L"General",L"bGameplayTouch",1)!=0;
-		s.gameplayTap=gameplayTouch?GameplayBinding::Parse(String("General","sGameplayTap","Legacy"),GameplayBinding::Pipboy):GameplayBinding::None;
-		s.gameplayHold=gameplayTouch?GameplayBinding::Parse(String("General","sGameplayHold","Legacy"),GameplayBinding::Flashlight):GameplayBinding::None;
+		s.gameplayTap=gameplayTouch?GameplayBinding::Parse(String(L"General",L"sGameplayTap",L"Legacy"),GameplayBinding::Pipboy):GameplayBinding::None;
+		s.gameplayHold=gameplayTouch?GameplayBinding::Parse(String(L"General",L"sGameplayHold",L"Legacy"),GameplayBinding::Flashlight):GameplayBinding::None;
 		s.gameplaySwap=Int(L"General",L"bSwapGameplayTapHold",0)!=0;
 		s.hideMapCursor=Int(L"Pipboy",L"bHideMapCursorOnTouch",1)!=0;
 		if(s.gameplaySwap) std::swap(s.gameplayTap,s.gameplayHold);
@@ -95,27 +90,28 @@ namespace Config
 		s.injectClicks = Int(L"General", L"bInjectClicks", 1) != 0;
 		s.menuClicksAreTouch = Int(L"Touch", L"bMenuClicksAreTouch", 1) != 0;
 		s.nudgeCursor = Int(L"Touch", L"bNudgeCursor", 1) != 0;
-		s.stuckPauseMs = static_cast<std::uint32_t>(Int(L"Touch", L"iStuckPauseMs", static_cast<int>(s.stuckPauseMs)));
+		s.stuckPauseMs = ConfigValues::Milliseconds(Int(L"Touch", L"iStuckPauseMs", static_cast<int>(s.stuckPauseMs)),100,3000);
 		s.lockpickTouch = Int(L"General", L"bLockpickTouch", 1) != 0;
-		s.lockRadius = Float(L"Lockpick", L"fLockRadius", s.lockRadius);
-		s.pinHitDeg = Float(L"Lockpick", L"fPinHitDegrees", s.pinHitDeg);
-		s.lockTurnDeg = Float(L"Lockpick", L"fLockTurnDegrees", s.lockTurnDeg);
+		s.lockRadius = std::clamp(Float(L"Lockpick", L"fLockRadius", s.lockRadius),.05f,.8f);
+		s.pinHitDeg = std::clamp(Float(L"Lockpick", L"fPinHitDegrees", s.pinHitDeg),1.f,90.f);
+		s.lockTurnDeg = std::clamp(Float(L"Lockpick", L"fLockTurnDegrees", s.lockTurnDeg),1.f,90.f);
 		s.terminalTwoFingerBack = Int(L"General", L"bTerminalTwoFingerBack", 1) != 0;
 		auto tune = [](const wchar_t* a_section, Settings::ScreenTune& a_tune) {
-			a_tune.menuW = Float(a_section, L"fMenuWidth", a_tune.menuW);
-			a_tune.menuH = Float(a_section, L"fMenuHeight", a_tune.menuH);
-			a_tune.scaleX = Float(a_section, L"fScaleX", a_tune.scaleX);
-			a_tune.scaleY = Float(a_section, L"fScaleY", a_tune.scaleY);
-			a_tune.offsetX = Float(a_section, L"fOffsetX", a_tune.offsetX);
-			a_tune.offsetY = Float(a_section, L"fOffsetY", a_tune.offsetY);
+			a_tune.menuW = std::clamp(Float(a_section, L"fMenuWidth", a_tune.menuW),100.f,4096.f);
+			a_tune.menuH = std::clamp(Float(a_section, L"fMenuHeight", a_tune.menuH),100.f,4096.f);
+			a_tune.scaleX = std::clamp(Float(a_section, L"fScaleX", a_tune.scaleX),.1f,4.f);
+			a_tune.scaleY = std::clamp(Float(a_section, L"fScaleY", a_tune.scaleY),.1f,4.f);
+			a_tune.offsetX = std::clamp(Float(a_section, L"fOffsetX", a_tune.offsetX),-4096.f,4096.f);
+			a_tune.offsetY = std::clamp(Float(a_section, L"fOffsetY", a_tune.offsetY),-4096.f,4096.f);
 		};
 		tune(L"Pipboy", s.pipboy);
 		tune(L"Terminal", s.terminal);
-		s.touchJumpPx = Float(L"Touch", L"fTouchJumpPx", s.touchJumpPx);
-		s.touchHoldMs = static_cast<std::uint32_t>(Int(L"Touch", L"iTouchHoldMs", static_cast<int>(s.touchHoldMs)));
-		s.gestures.slopPx = Float(L"Touch", L"fDragSlopPx", s.gestures.slopPx);
-		s.gestures.tapMaxMs = static_cast<std::uint32_t>(Int(L"Touch", L"iTapMaxMs", static_cast<int>(s.gestures.tapMaxMs)));
-		s.gestures.longPressMs = static_cast<std::uint32_t>(Int(L"Touch", L"iLongPressMs", static_cast<int>(s.gestures.longPressMs)));
+		s.touchJumpPx = std::clamp(Float(L"Touch", L"fTouchJumpPx", s.touchJumpPx),8.f,512.f);
+		s.touchHoldMs = ConfigValues::Milliseconds(Int(L"Touch", L"iTouchHoldMs", static_cast<int>(s.touchHoldMs)),0,1000);
+		s.gestures.slopPx = std::clamp(Float(L"Touch", L"fDragSlopPx", s.gestures.slopPx),2.f,64.f);
+		s.gestures.tapMaxMs = ConfigValues::Milliseconds(Int(L"Touch", L"iTapMaxMs", static_cast<int>(s.gestures.tapMaxMs)),50,1000);
+		s.gestures.longPressMs = ConfigValues::Milliseconds(Int(L"Touch", L"iLongPressMs", static_cast<int>(s.gestures.longPressMs)),150,3000);
+		s.gestures.longPressMs=std::max(s.gestures.longPressMs,s.gestures.tapMaxMs+1);
 		s.flingFriction = std::clamp(Float(L"Touch", L"fFlingFriction", s.flingFriction),12.0f,40.0f);
 		s.swallowPointer = Int(L"Touch", L"bSwallowPointerClick", 1) != 0;
 		s.logInput = Int(L"Debug", L"bLogInput", 0) != 0;
@@ -136,7 +132,7 @@ namespace Config
 		s.pipboyProjectionOnMiss = Int(L"Pipboy", L"bProjectionOnMiss", 1) != 0;
 		s.pipboyFlatMapping = Int(L"Pipboy", L"bFlatViewport", 0) != 0;
 
-		std::stringstream list(String("General", "sMenus", kDefaultMenus));
+		std::stringstream list(String(L"General", L"sMenus", kDefaultMenus));
 		for (std::string item; std::getline(list, item, ',');) {
 			item.erase(0, item.find_first_not_of(" \t"));
 			item.erase(item.find_last_not_of(" \t") + 1);
@@ -151,7 +147,7 @@ namespace Config
 		else {s.menus.erase("MainMenu");s.menus.erase("PauseMenu");}
 		g_settings = std::move(s);
 
-		REX::INFO("config: gameplay touch tap={} hold={} (automatic touch mouse suppression)",g_settings.gameplayTap,g_settings.gameplayHold);
+		REX::INFO("config: gameplay touch tap={} hold={} (automatic touch mouse suppression)",GameplayBinding::Name(g_settings.gameplayTap),GameplayBinding::Name(g_settings.gameplayHold));
 		REX::INFO("config: input style {}", g_settings.inputStyle == InputStyle::kController ? "controller" : "mouse");
 		REX::INFO("config: enabled={} cursorMode={} pipboyCursor={} jump={}px slop={}px menus={}",
 			g_settings.enabled, std::to_underlying(g_settings.cursorMode),

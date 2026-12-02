@@ -39,7 +39,9 @@ namespace TouchInput
 		std::mutex       g_lock;
 		std::vector<Event> g_queue;
 
-		// window-thread state
+		// WndProc owns these fields and contact maps (normally the game window thread).
+		// Only the locked event queue and atomic snapshots cross to input consumers.
+		// Menus::FingerDown assumes the game window and game UI share a thread.
 		float         g_lastX = -1, g_lastY = -1;   // last cursor position
 		std::uint32_t g_lastJumpMs = 0;            // last time the cursor jumped like a finger
 		std::uint32_t g_lastPointerMs = 0;         // last WM_POINTER message
@@ -256,7 +258,7 @@ namespace TouchInput
 					if (g_mouseDown && g_downIsTouch && !pointerOwned && now - g_lastMoveMs > cfg.stuckPauseMs) {
 						REX::INFO("input: the last touch's release never arrived; releasing it and starting a new touch at ({}, {})", x, y);
 						Push(Type::kCancel, g_lastX, g_lastY, true);
-						Inject(MOUSEEVENTF_LEFTUP);  // clear the held button in Wine and the game
+						InjectUp();  // release only a button this plugin actually injected
 						Push(Type::kDown, x, y, true);
 						SetFingerPos(x, y);
 						Menus::FingerDown();
@@ -529,7 +531,7 @@ namespace TouchInput
 
 	bool FingerActive(std::uint32_t a_holdMs)
 	{
-		return g_fingerDown || NowMs() - g_fingerUpMs < a_holdMs;
+		return g_fingerDown || (g_haveFinger && NowMs() - g_fingerUpMs < std::min(a_holdMs,1000u));
 	}
 
 	void TapKey(std::uint16_t a_scanCode)

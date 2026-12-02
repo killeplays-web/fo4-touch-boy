@@ -12,11 +12,14 @@ namespace GameplayBinding {
         DpadUp=16,DpadDown=17,DpadLeft=18,DpadRight=19,Start=20,Fire=21 };
     struct Button {std::uint16_t mask{};std::uint8_t lt{},rt{};
         constexpr explicit operator bool() const {return mask||lt||rt;}};
+    inline constexpr std::array<std::string_view,22> names={"none","pipboy","flashlight","pause","view","favorites",
+        "a","b","x","y","lb","rb","lt","rt","l3","r3","dpadup","dpaddown","dpadleft","dpadright","start","fire"};
+    constexpr std::string_view Name(int a) {
+        return a>=0 && static_cast<std::size_t>(a)<names.size()?names[a]:"invalid";
+    }
     inline int Parse(std::string_view raw,int legacy) {
         std::string s;for(unsigned char c:raw) if(c!=' ' && c!='_' && c!='-' && c!='\t') s+=static_cast<char>(std::tolower(c));
         if(s.empty() || s=="legacy") return legacy>=0 && legacy<=2?legacy:None;
-        constexpr std::array<std::string_view,22> names={"none","pipboy","flashlight","pause","view","favorites",
-            "a","b","x","y","lb","rb","lt","rt","l3","r3","dpadup","dpaddown","dpadleft","dpadright","start","fire"};
         if(s=="back" || s=="select") return View;
         if(s=="menu") return Start;
         if(s=="light" || s=="pipboylight") return Flashlight;

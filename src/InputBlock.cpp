@@ -87,13 +87,14 @@ namespace InputBlock
 
 	void Install()
 	{
+		if(g_original) return;
 		auto* controls = RE::PlayerControls::GetSingleton();
 		if (!controls) {
 			REX::ERROR("gameplay: PlayerControls not available; touches will reach gameplay");
 			return;
 		}
 		// PlayerControls' first base is BSInputEventReceiver; slot 0 is PerformInputProcessing
-		g_original = Hooks::PatchVfunc<Receiver_t>(controls, 0, &Hooked);
+		g_original = Hooks::PatchVfunc<Receiver_t>(controls, 0, &Hooked, g_original);
 		REX::INFO("gameplay: mouse filter {}", g_original ? "installed" : "NOT installed");
 	}
 }

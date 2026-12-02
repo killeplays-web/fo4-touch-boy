@@ -1,3 +1,4 @@
+#include "ConfigValues.h"
 #include "../src/GameplayBinding.h"
 #include "Gestures.h"
 #include "ContactStorage.h"
@@ -354,6 +355,16 @@ static void ResetStress()
 
 static void GameplayBindings()
 {
+    using ConfigValues::Parse;
+    CHECK(Parse<float>("0.30",9.f)==.30f);
+    CHECK(Parse<float>("0,30",9.f)==9.f);
+    CHECK(Parse<float>("nan",9.f)==9.f);
+    CHECK(Parse<float>("2junk",9.f)==9.f);
+    CHECK(Parse<int>(" -1 ",0)==-1);
+    CHECK(Parse<int>("999999999999",250)==250);
+    CHECK(ConfigValues::Milliseconds(-1,0,1000)==0);
+    CHECK(ConfigValues::Milliseconds(2000000000,0,1000)==1000);
+    CHECK(ConfigValues::Milliseconds(-1,50,1000)==50);
     using namespace GameplayBinding;
     CHECK(Parse("legacy",1)==Pipboy);CHECK(Parse("Pip-Boy",0)==Pipboy);
     CHECK(Parse("Legacy",2)==Flashlight);CHECK(Parse("Flashlight",0)==Flashlight);

@@ -1243,7 +1243,7 @@ namespace Menus
 			g_inject = a_top.menu && cfg.injectClicks && !ControllerStyle() && a_top.name != "LockpickingMenu" && a_top.name != "LoadingMenu" &&
 			           (!ScreenMap::Is3DMenu(a_top.name) || cfg.pipboyCursor);
 			if (a_top.menu && a_top.name == "LockpickingMenu" && !g_lockAdvance && cfg.lockpickTouch) {
-				g_lockAdvance = Hooks::PatchVfunc<Advance_t>(a_top.menu, 4, &HookedLockAdvance);  // IMenu::AdvanceMovie
+				g_lockAdvance = Hooks::PatchVfunc<Advance_t>(a_top.menu, 4, &HookedLockAdvance, g_lockAdvance);  // IMenu::AdvanceMovie
 				REX::INFO("lockpick: per-frame hook {}", g_lockAdvance ? "installed" : "NOT installed");
 			}
 		}
@@ -1323,7 +1323,7 @@ namespace Menus
 						if(!g_loadingAccept) {
 							if(auto* ui=RE::UI::GetSingleton()) {
 								auto menu=ui->GetMenu(name);
-								if(menu) g_loadingAccept=Hooks::PatchVfunc<LoadingAccept_t>(static_cast<RE::BSInputEventUser*>(menu.get()),1,&LoadingAccept);
+								if(menu) g_loadingAccept = Hooks::PatchVfunc<LoadingAccept_t>(static_cast<RE::BSInputEventUser*>(menu.get()),1,&LoadingAccept, g_loadingAccept);
 							}
 						}
 						REX::INFO("loading: drag only, native mouse filter={}",g_loadingAccept!=nullptr);
@@ -1436,6 +1436,7 @@ namespace Menus
 
 	void Install()
 	{
+		if(g_uiInput) return; // avoid duplicate sink registration and hooks
 		g_events.reserve(TouchInput::kQueueCapacity);
 		g_gestures.SetSettings(Config::Get().gestures);
 		g_gameplayGestures.SetSettings(Config::Get().gestures);
@@ -1449,14 +1450,14 @@ namespace Menus
 				g_openCount=static_cast<int>(g_open.size());
 			}
 			// UI's first base is BSInputEventReceiver; slot 0 is PerformInputProcessing
-			g_uiInput = Hooks::PatchVfunc<UIInput_t>(ui, 0, &HookedUIInput);
+			g_uiInput = Hooks::PatchVfunc<UIInput_t>(ui, 0, &HookedUIInput, g_uiInput);
 		}
 		auto* cursor = RE::MenuCursor::GetSingleton();
 		if (cursor && !ControllerStyle()) {
 			// Cursor hooks are only needed for explicit mouse-style mode.
 			// BSInputEventUser slots: 05 OnCursorMoveEvent, 06 OnMouseMoveEvent
-			g_cursorMove = Hooks::PatchVfunc<CursorMove_t>(cursor, 5, &HookedCursorMove);
-			g_mouseMove = Hooks::PatchVfunc<MouseMove_t>(cursor, 6, &HookedMouseMove);
+			g_cursorMove = Hooks::PatchVfunc<CursorMove_t>(cursor, 5, &HookedCursorMove, g_cursorMove);
+			g_mouseMove = Hooks::PatchVfunc<MouseMove_t>(cursor, 6, &HookedMouseMove, g_mouseMove);
 		}
 		REX::INFO("hooks: UI input={} cursor move={} mouse move={}", g_uiInput != nullptr, g_cursorMove != nullptr,
 			g_mouseMove != nullptr);

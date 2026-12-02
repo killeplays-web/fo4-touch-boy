@@ -25,5 +25,6 @@ namespace RuntimePicker
         return Decision::verifiedRD;
     }
     std::uintptr_t Address(std::uint64_t id);
+    void Install(); // game-data-ready, before any UI input hook
     bool Enabled();
 }
