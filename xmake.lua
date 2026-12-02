@@ -3,7 +3,10 @@
 includes("lib/commonlibf4")
 
 set_project("FO4TouchBoy")
-set_version("0.9.0")
+-- REL::Version requires the numeric core.
+local release_version = io.readfile(path.join(os.scriptdir(), "src/Version.h")):match('FO4TB_VERSION%s+"([^"]+)"')
+assert(release_version, "Missing canonical version")
+set_version(release_version:match("^%d+%.%d+%.%d+"))
 set_languages("c++23")
 add_rules("mode.debug", "mode.releasedbg")
 set_defaultmode("releasedbg")

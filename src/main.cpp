@@ -13,12 +13,13 @@
 #include "Hooks.h"
 #include "Pad.h"
 #include "TouchInput.h"
+#include "Version.h"
 
 #include <F4SE/F4SE.h>
 
 namespace
 {
-	constexpr auto kVersion = "0.9.0-alpha.1";
+	constexpr auto kVersion = FO4TB_VERSION;
 
 	void OnMessage(F4SE::MessagingInterface::Message* a_msg)
 	{

@@ -5,6 +5,7 @@
 #include <string_view>
 
 #include "Gestures.h"
+#include "GameplayBinding.h"
 
 namespace Config
 {
@@ -29,8 +30,8 @@ namespace Config
 		bool                  lockFollowsFinger{ true }; // the lock's angle follows a rotating finger (not just on/off)
 		float                 lockOpenAngle{ 90.0f };    // lock angle when fully turned (open)
 		CursorMode            cursorMode{ CursorMode::kOverride };
-		int gameplayTap{1}; // 0 none, 1 Pip-Boy tap, 2 Pip-Boy hold (light)
-		int gameplayHold{2};
+		int gameplayTap{GameplayBinding::Pipboy};
+		int gameplayHold{GameplayBinding::Flashlight};
 		bool gameplaySwap{false};
 		bool hideMapCursor{true};
 		float                 touchJumpPx{ 48.0f };   // cursor jump that marks a new finger
@@ -71,7 +72,7 @@ namespace Config
 		bool                  continuousTabSwipe{ true };
 		bool                  pipboyProjectionOnMiss{ true };
 		bool                  pipboyFlatMapping{ false };
-		bool                  logInput{ true };       // verbose input diagnostics (first builds)
+		bool                  logInput{ false };      // opt-in verbose input diagnostics
 		std::set<std::string> menus;                  // menus that take touch
 	};
 

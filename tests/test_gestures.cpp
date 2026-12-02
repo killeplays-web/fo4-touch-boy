@@ -356,6 +356,13 @@ static void GameplayBindings()
 {
     using namespace GameplayBinding;
     CHECK(Parse("legacy",1)==Pipboy);CHECK(Parse("Pip-Boy",0)==Pipboy);
+    CHECK(Parse("Legacy",2)==Flashlight);CHECK(Parse("Flashlight",0)==Flashlight);
+    CHECK(Parse("Fire",0)==Fire && Fire!=Flashlight);
+    CHECK(std::string_view(Event(Flashlight))=="Pipboy" && HoldMs(Flashlight)==900);
+    CHECK(std::string_view(Event(Fire))=="PrimaryAttack" && HoldMs(Fire)==70);
+    CHECK(std::string_view(Event(Pause))=="Pause" && std::string_view(Event(Favorites))=="Quickkeys");
+    CHECK(!Event(A) && Raw(A).mask==0x1000 && HoldMs(A)==70);
+    CHECK(!Event(None) && !Raw(None));
     CHECK(Parse("Pause",0)==Pause);CHECK(Parse("Favorites",0)==Favorites);
     CHECK(Parse("dpad-left",0)==DpadLeft);CHECK(Parse("VATS",1)==None);
     CHECK(Parse("typo",1)==None);CHECK(Parse("",-1)==None);

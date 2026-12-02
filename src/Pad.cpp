@@ -263,9 +263,9 @@ namespace Pad
 			if(Config::Get().logInput) REX::INFO("gameplay: pad rejected installed={} allowed={} menu={}",g_installed.load(),g_gameplayAllowed.load(),Menus::AnyTouchMenuOpen());
 			return false;
 		}
-		if(action!=1 && action!=2) return false;
-		GameplayBinding::Button binding{};
-		if(const char* event=GameplayBinding::Event(GameplayBinding::Pipboy)) {
+		if(action==GameplayBinding::None) return false;
+		auto binding=GameplayBinding::Raw(action);
+		if(const char* event=GameplayBinding::Event(action)) {
 			auto* map=RE::ControlMap::GetSingleton();
 			if(!map) return false;
 			auto mask=map->GetMappedKey(event,RE::INPUT_DEVICE::kGamepad);
@@ -277,7 +277,7 @@ namespace Pad
 		if(!binding) return false;
 		std::scoped_lock l{g_lock};
 		if(!g_gameplayAllowed || Menus::AnyTouchMenuOpen()) return false;
-		Pulse p{};p.gameplay=true;p.queuedAt=TouchInput::NowMs();p.holdMs=action==2?900u:70u;
+		Pulse p{};p.gameplay=true;p.queuedAt=TouchInput::NowMs();p.holdMs=GameplayBinding::HoldMs(action);
 		p.buttons=binding.mask;p.lt=binding.lt;p.rt=binding.rt;
 		const bool submitted=Submit(p);
 		if(Config::Get().logInput) REX::INFO("gameplay: binding mask={:X} hold={}ms submitted={}",p.buttons,p.holdMs,submitted);

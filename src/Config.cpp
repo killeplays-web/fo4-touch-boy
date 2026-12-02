@@ -86,8 +86,8 @@ namespace Config
 		s.lockOpenAngle = Float(L"Lockpick", L"fLockOpenAngle", s.lockOpenAngle);
 		s.cursorMode = static_cast<CursorMode>(std::clamp(Int(L"General", L"iCursorMode", 2), 0, 2));
 		const bool gameplayTouch=Int(L"General",L"bGameplayTouch",1)!=0;
-		s.gameplayTap=gameplayTouch?1:0;
-		s.gameplayHold=gameplayTouch?2:0;
+		s.gameplayTap=gameplayTouch?GameplayBinding::Parse(String("General","sGameplayTap","Legacy"),GameplayBinding::Pipboy):GameplayBinding::None;
+		s.gameplayHold=gameplayTouch?GameplayBinding::Parse(String("General","sGameplayHold","Legacy"),GameplayBinding::Flashlight):GameplayBinding::None;
 		s.gameplaySwap=Int(L"General",L"bSwapGameplayTapHold",0)!=0;
 		s.hideMapCursor=Int(L"Pipboy",L"bHideMapCursorOnTouch",1)!=0;
 		if(s.gameplaySwap) std::swap(s.gameplayTap,s.gameplayHold);
@@ -118,7 +118,7 @@ namespace Config
 		s.gestures.longPressMs = static_cast<std::uint32_t>(Int(L"Touch", L"iLongPressMs", static_cast<int>(s.gestures.longPressMs)));
 		s.flingFriction = std::clamp(Float(L"Touch", L"fFlingFriction", s.flingFriction),12.0f,40.0f);
 		s.swallowPointer = Int(L"Touch", L"bSwallowPointerClick", 1) != 0;
-		s.logInput = Int(L"Debug", L"bLogInput", 1) != 0;
+		s.logInput = Int(L"Debug", L"bLogInput", 0) != 0;
 		s.showTouchProbe = Int(L"Debug", L"bShowTouchProbe", 0) != 0;
 		s.loadingModelTouch = Int(L"ModelPreview", L"bLoadingScreenTouch", 1) != 0;
 		s.examineModelTouch = Int(L"ModelPreview", L"bExamineTouch", 1) != 0;

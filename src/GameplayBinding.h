@@ -7,18 +7,19 @@
 
 namespace GameplayBinding {
     // Keep the original numeric INI assignments. Named settings take precedence.
-    enum Action : int { None=0, Pipboy=1, Fire=2, Pause=3, View=4, Favorites=5,
+    enum Action : int { None=0, Pipboy=1, Flashlight=2, Pause=3, View=4, Favorites=5,
         A=6,B=7,X=8,Y=9,LB=10,RB=11,LT=12,RT=13,L3=14,R3=15,
-        DpadUp=16,DpadDown=17,DpadLeft=18,DpadRight=19,Start=20 };
+        DpadUp=16,DpadDown=17,DpadLeft=18,DpadRight=19,Start=20,Fire=21 };
     struct Button {std::uint16_t mask{};std::uint8_t lt{},rt{};
         constexpr explicit operator bool() const {return mask||lt||rt;}};
     inline int Parse(std::string_view raw,int legacy) {
         std::string s;for(unsigned char c:raw) if(c!=' ' && c!='_' && c!='-' && c!='\t') s+=static_cast<char>(std::tolower(c));
         if(s.empty() || s=="legacy") return legacy>=0 && legacy<=2?legacy:None;
-        constexpr std::array<std::string_view,21> names={"none","pipboy","fire","pause","view","favorites",
-            "a","b","x","y","lb","rb","lt","rt","l3","r3","dpadup","dpaddown","dpadleft","dpadright","start"};
+        constexpr std::array<std::string_view,22> names={"none","pipboy","flashlight","pause","view","favorites",
+            "a","b","x","y","lb","rb","lt","rt","l3","r3","dpadup","dpaddown","dpadleft","dpadright","start","fire"};
         if(s=="back" || s=="select") return View;
         if(s=="menu") return Start;
+        if(s=="light" || s=="pipboylight") return Flashlight;
         for(std::size_t i=0;i<names.size();++i) if(s==names[i]) return static_cast<int>(i);
         return None; // typo must never produce an action
     }
@@ -44,9 +45,10 @@ namespace GameplayBinding {
             default:return {};
         }
     }
+    constexpr std::uint32_t HoldMs(int a) {return a==Flashlight?900u:70u;}
     constexpr const char* Event(int a) {
         switch(a) {
-            case Pipboy:return "Pipboy";case Fire:return "PrimaryAttack";
+            case Pipboy:case Flashlight:return "Pipboy";case Fire:return "PrimaryAttack";
             case Pause:return "Pause";case Favorites:return "Quickkeys";
             default:return nullptr;
         }
