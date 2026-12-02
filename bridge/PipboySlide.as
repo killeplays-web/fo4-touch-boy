@@ -27,6 +27,7 @@ package {
         public var syncPreview:Boolean=false;
         private var motionActive:Boolean=false;
         public function get active():Boolean {return job!=null || tracking!=null;}
+        public function expire():void {if(!active && previous && getTimer()-previous.saved>8000) forgetPrevious();}
         public function PipboySlide(owner:DisplayObjectContainer,logFn:Function,motionFn:Function=null) {
             layer=owner;logger=logFn;motion=motionFn;
         }
@@ -157,6 +158,7 @@ package {
             var t:Object=tracking;tracking=null;restore(t);
             var j:Object=job;job=null;
             if(!j) return;
+            restore(j.hold);j.hold=null;
             restore(j);
             try {
                 if(j.holder && j.holder.parent) j.holder.parent.removeChild(j.holder);
@@ -238,16 +240,37 @@ package {
         // Restore the outgoing clip before native navigation. Capture at most
         // once per accepted request, never on every input or render frame.
         public function prepare(root:Object,page:DisplayObject,direction:int,main:Boolean):void {
+            var amount:Number=0;
+            if(tracking && tracking.root===root && tracking.live===page && tracking.main==main &&
+                Math.abs(page.x-Number(tracking.lastX))<.02) {
+                amount=(tracking.lastX-tracking.baseX)/tracking.width;
+                if(!isFinite(amount) || amount*direction>0) amount=0;
+                amount=Math.max(-.85,Math.min(.85,amount));
+            }
             cancel();
             if(!enabled || (main?!mainPages:!subtabs) || Math.abs(direction)!=1 || !visiblePage(page)) return;
             try {
                 var old:Object=state(root,page),r:Rectangle=region(root);
                 if(!old || !r || Math.abs(localWidth(page,r))<10) return;
                 job={root:root,old:old,region:r,dir:direction,main:main,armed:false,deadline:getTimer()+700,
-                    observed:null,data:null,live:null,holder:null,bitmap:null,baseX:0,lastX:0,start:0,shift:0};
+                    observed:null,data:null,live:null,holder:null,bitmap:null,baseX:0,lastX:0,start:0,shift:0,
+                    fromAmount:amount,hold:null};
                 if(snapshots && !captureFailed) {
                     job.data=capture(page,r);
                     if(job.data && old.main==1) job.stamp=inventoryStamp(root);
+                }
+                // Retain the release displacement during the bounded native
+                // request. Never change selected indices to obtain a preview.
+                if(amount!=0) {
+                    var width:Number=localWidth(page,r);
+                    if(Math.abs(width)>10) {
+                        var hold:Object={live:page,parent:page.parent,baseX:page.x,lastX:page.x};
+                        job.hold=hold;
+                        if(clipPage(hold,page,r)) {
+                            page.x=hold.baseX+width*amount;hold.lastX=page.x;
+                            modelOffset(old,amount);
+                        } else {restore(hold);job.hold=null;job.fromAmount=0;}
+                    }
                 }
             } catch(e:Error) {cancel();log("prepare skipped: "+e.toString());}
         }
@@ -257,16 +280,18 @@ package {
             job.armed=true;
         }
         private function begin(j:Object,current:Object):Boolean {
+            restore(j.hold);j.hold=null;
             var p:DisplayObject=current.page as DisplayObject,r:Rectangle=j.region;
             var w:Number=localWidth(p,r);
             if(Math.abs(w)<10) return false;
-            j.shift=w*j.dir*(j.data?1:.24);
+            j.shift=w*(j.data?(j.dir+j.fromAmount):j.dir*.24);
             j.baseX=p.x;j.lastX=p.x;j.live=p;j.parent=p.parent;j.current=current;j.width=w;
             if(!clipPage(j,p,r)) return false;
             if(j.data) {
                 var clip:Sprite=new Sprite();clip.mouseEnabled=false;clip.mouseChildren=false;
                 clip.x=r.x;clip.y=r.y;clip.scrollRect=new Rectangle(0,0,r.width,r.height);
                 var bitmap:Bitmap=new Bitmap(j.data);bitmap.smoothing=true;
+                bitmap.x=j.fromAmount*r.width;
                 clip.addChild(bitmap);layer.addChild(clip);
                 j.holder=clip;j.bitmap=bitmap;
             }
@@ -303,7 +328,7 @@ package {
                 var t:Number=Math.min(1,Math.max(0,(now-j.start)/duration));
                 var q:Number=1-Math.pow(1-t,3);
                 p.x=j.baseX+j.shift*(1-q);j.lastX=p.x;
-                if(j.bitmap) j.bitmap.x=-j.dir*j.region.width*q;
+                if(j.bitmap) j.bitmap.x=(j.fromAmount*(1-q)-j.dir*q)*j.region.width;
                 modelOffset(current,j.shift*(1-q)/j.width);
                 if(t>=1) {
                     // Transfer the one outgoing surface into a short-lived reverse-route
