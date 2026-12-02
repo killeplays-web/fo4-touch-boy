@@ -624,7 +624,7 @@ namespace Menus
 			}
 		}
 
-		void Dispatch(const Top& a_top, const std::vector<Gestures::Action>& a_actions)
+		void Dispatch(const Top& a_top, const Gestures::ActionBatch& a_actions)
 		{
 			static const char* kNames[] = { "begin", "dragStart", "drag", "end", "tap", "longPress" };
 			const auto size = TouchInput::GetClientSize();
@@ -792,7 +792,7 @@ namespace Menus
 		{
 			Pad::SetGameplayAllowed(allowed);
 			if(!allowed) {g_gameplayGestures.Reset();g_gameplayContact=0;return;}
-			auto dispatch=[](const std::vector<Gestures::Action>& actions){
+			auto dispatch=[](const Gestures::ActionBatch& actions){
 				for(const auto& a:actions) {
 					const int action=a.kind==Gestures::Kind::Tap?Config::Get().gameplayTap:a.kind==Gestures::Kind::LongPress?Config::Get().gameplayHold:0;
 					if(action && Pad::PressGameplay(action) && Config::Get().logInput) REX::INFO("gameplay: touch action {}",action);
@@ -940,7 +940,7 @@ namespace Menus
 				if (!top.menu || !Config::Get().enabled) {
 					continue;
 				}
-				std::vector<Gestures::Action> actions;
+				Gestures::ActionBatch actions;
 				switch (e.type) {
 				case TouchInput::Type::kDown:
 					if(g_gestures.Down()) Bridge::Send(top.menu,"cancel",0,0,0,0,0,0,0,0);

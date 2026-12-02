@@ -14,9 +14,9 @@
 #include <cmath>
 #include <algorithm>
 #include <cstdint>
-#include <deque>
-#include <optional>
-#include <vector>
+#include <array>
+#include <cassert>
+#include <cstddef>
 
 namespace Gestures
 {
@@ -50,6 +50,26 @@ namespace Gestures
 		bool  dragged{ false };  // End: the press became a drag
 	};
 
+	// A call emits at most DragStart + Drag + End, or End + Tap.
+	// Return by value without allocating on the input thread.
+	class ActionBatch
+	{
+	public:
+		Action* begin() noexcept { return _data.data(); }
+		Action* end() noexcept { return begin()+_size; }
+		const Action* begin() const noexcept { return _data.data(); }
+		const Action* end() const noexcept { return begin()+_size; }
+		[[nodiscard]] std::size_t size() const noexcept { return _size; }
+		[[nodiscard]] bool empty() const noexcept { return _size==0; }
+		void push_back(Action action) noexcept {
+			assert(_size<_data.size());
+			if(_size<_data.size()) _data[_size++]=action;
+		}
+	private:
+		std::array<Action,3> _data{};
+		std::size_t _size=0;
+	};
+
 	class Recognizer
 	{
 	public:
@@ -62,11 +82,10 @@ namespace Gestures
 		[[nodiscard]] bool Down() const noexcept { return _down; }
 		[[nodiscard]] bool Dragging() const noexcept { return _dragging; }
 
-		std::vector<Action> OnDown(float a_x, float a_y, std::uint32_t a_ms)
+		ActionBatch OnDown(float a_x, float a_y, std::uint32_t a_ms)
 		{
-			std::vector<Action> out;
+			ActionBatch out;
 			// Missing release: do not synthesize a tap or fling.
-			if (_down) { _samples.clear(); }
 			_down = true;
 			_dragging = false;
 			_longFired = false;
@@ -79,9 +98,9 @@ namespace Gestures
 			return out;
 		}
 
-		std::vector<Action> OnMove(float a_x, float a_y, std::uint32_t a_ms)
+		ActionBatch OnMove(float a_x, float a_y, std::uint32_t a_ms)
 		{
-			std::vector<Action> out;
+			ActionBatch out;
 			if (!_down) {
 				return out;
 			}
@@ -104,23 +123,22 @@ namespace Gestures
 		}
 
 		// Call regularly (each frame) so a long press fires without movement.
-		std::vector<Action> OnTick(std::uint32_t a_ms)
+		ActionBatch OnTick(std::uint32_t a_ms)
 		{
-			std::vector<Action> out;
+			ActionBatch out;
 			if (_down && !_dragging) {
 				CheckLong(a_ms, out);
 			}
 			return out;
 		}
 
-		std::vector<Action> OnUp(float a_x, float a_y, std::uint32_t a_ms)
+		ActionBatch OnUp(float a_x, float a_y, std::uint32_t a_ms)
 		{
-			std::vector<Action> out;
+			ActionBatch out;
 			if (!_down) {
 				return out;
 			}
-			auto moved = OnMove(a_x, a_y, a_ms);
-			out.insert(out.end(), moved.begin(), moved.end());
+			out = OnMove(a_x, a_y, a_ms);
 
 			Action end{ Kind::End, a_x, a_y };
 			end.dragged = _dragging;
@@ -180,7 +198,7 @@ namespace Gestures
 			if(speed>1600.0f) {a_vx*=1600.0f/speed;a_vy*=1600.0f/speed;}
 		}
 
-		void CheckLong(std::uint32_t a_ms, std::vector<Action>& a_out)
+		void CheckLong(std::uint32_t a_ms, ActionBatch& a_out)
 		{
 			if (!_longFired && a_ms - _startMs >= _s.longPressMs) {
 				_longFired = true;
@@ -195,7 +213,24 @@ namespace Gestures
 		float             _startX{ 0 }, _startY{ 0 };
 		float             _lastX{ 0 }, _lastY{ 0 };
 		std::uint32_t     _startMs{ 0 };
-		std::deque<Point> _samples;
+		// One temporary extra slot preserves the old push-then-prune order.
+		class SampleRing {
+		public:
+			void clear() noexcept { _first=_size=0; }
+			std::size_t size() const noexcept { return _size; }
+			bool empty() const noexcept { return _size==0; }
+			Point& back() noexcept { return _data[(_first+_size-1)%_data.size()]; }
+			const Point& back() const noexcept { return _data[(_first+_size-1)%_data.size()]; }
+			const Point& front() const noexcept { return _data[_first]; }
+			void push_back(Point p) noexcept {
+				assert(_size<_data.size());
+				_data[(_first+_size)%_data.size()]=p;++_size;
+			}
+			void pop_front() noexcept { _first=(_first+1)%_data.size();--_size; }
+		private:
+			std::array<Point,129> _data{};
+			std::size_t _first=0,_size=0;
+		} _samples;
 	};
 
 	// Heuristic for "this mouse event is a finger": on the Deck a touch arrives as the cursor

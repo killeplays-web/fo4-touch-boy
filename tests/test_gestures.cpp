@@ -24,7 +24,7 @@ static int g_failed = 0;
 		}                                                                 \
 	} while (0)
 
-static bool Has(const std::vector<Action>& a_list, Kind a_kind)
+static bool Has(const Gestures::ActionBatch& a_list, Kind a_kind)
 {
 	for (const auto& a : a_list) {
 		if (a.kind == a_kind) {
@@ -34,7 +34,7 @@ static bool Has(const std::vector<Action>& a_list, Kind a_kind)
 	return false;
 }
 
-static const Action* Find(const std::vector<Action>& a_list, Kind a_kind)
+static const Action* Find(const Gestures::ActionBatch& a_list, Kind a_kind)
 {
 	for (const auto& a : a_list) {
 		if (a.kind == a_kind) {
@@ -345,8 +345,31 @@ static void GameplayBindings()
     for(const auto& a:r.OnUp(10,10,1000)) CHECK(a.kind!=Gestures::Kind::Tap);
 }
 
+static void BoundedGestureStorage()
+{
+    using namespace Gestures;
+    Recognizer r;
+    r.OnDown(0,0,0);
+    auto release=r.OnUp(0,30,40);
+    CHECK(release.size()==3);
+    auto it=release.begin();
+    CHECK(it[0].kind==Kind::DragStart && it[1].kind==Kind::Drag && it[2].kind==Kind::End);
+    Settings settings{};
+    settings.velocityWindowMs=1000;
+    r.SetSettings(settings);
+    r.OnDown(0,0,100);
+    for(std::uint32_t i=1;i<=500;++i) r.OnMove(float(i),0,100+i);
+    auto end=r.OnUp(501,0,601);
+    CHECK(Has(end,Kind::End));
+    r.Reset();CHECK(r.OnUp(0,0,602).empty());
+    r.OnDown(0,0,700);
+    auto tap=r.OnUp(0,0,710);
+    CHECK(tap.size()==2 && Has(tap,Kind::Tap));
+}
+
 int main()
 {
+    BoundedGestureStorage();
     GameplayBindings();
     ResetStress();
 	MobileNavigation();
