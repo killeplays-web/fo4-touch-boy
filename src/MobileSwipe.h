@@ -16,6 +16,15 @@ namespace MobileSwipe
         if(y>=1.2f*x||Length(d)>=2.5f*slop) return Axis::vertical;
         return Axis::undecided;
     }
+    // Raw client coordinates: independent of the Pip-Boy's projected mesh.
+    inline bool BottomEdge(Point p,float height) {
+        return Valid(p)&&std::isfinite(height)&&height>0&&p.y>=height*.96f&&p.y<=height;
+    }
+    inline bool CloseSwipe(Point start,Point end,float height) {
+        if(!BottomEdge(start,height)||!Valid(end)||end.y<0) return false;
+        const float up=start.y-end.y;
+        return up>=height*.33f&&up>=1.5f*std::abs(end.x-start.x);
+    }
     inline constexpr float kSwipeThreshold=26.f;
     inline int SingleDirection(Point d,float threshold=kSwipeThreshold) {
         if(!Valid(d)||std::abs(d.x)<threshold||std::abs(d.x)<1.35f*std::abs(d.y)) return 0;

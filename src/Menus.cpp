@@ -98,6 +98,11 @@ namespace Menus
 		MobileSwipe::Pair g_navPair;
 		Contacts::Set g_navOwned;
 		bool g_navBad=false;
+		Contacts::Set g_closeContacts;
+		MobileSwipe::Point g_closeOrigin{};
+		float g_closeHeight=0;
+		bool g_closeInvalid=false;
+		std::uint32_t g_closeId=0;
 		bool g_singleNav=false,g_singleCommitted=false;
 		MobileSwipe::Point g_singleOrigin{},g_singleStep{};
 		MobileSwipe::Axis g_singleAxis=MobileSwipe::Axis::undecided;
@@ -774,6 +779,55 @@ namespace Menus
             g_navPair.Reset();g_navOwned.clear();g_navBad=false;g_singleNav=false;g_singleCommitted=false;g_singleAxis=MobileSwipe::Axis::undecided;
         }
 
+        // The bottom 4% is a dedicated edge gesture zone. Consume its whole
+        // sequence so a close gesture cannot also pan, scroll or activate a row.
+        void ResetCloseSwipe()
+        {
+            g_closeContacts.clear();g_closeInvalid=false;g_closeId=0;g_closeHeight=0;
+        }
+        bool CloseSwipeContact(const Top& top,const TouchInput::Event& e)
+        {
+            if(top.name!="PipboyMenu" || !ControllerStyle() || !Config::Get().enabled) return false;
+            if(e.type==TouchInput::Type::kCancel) {
+                const bool owned=!g_closeContacts.empty();
+                ResetCloseSwipe();return owned;
+            }
+            const auto size=TouchInput::GetClientSize();
+            const MobileSwipe::Point point{e.x,e.y};
+            if(g_closeContacts.empty()) {
+                if(e.type!=TouchInput::Type::kDown || !e.primary || g_mapCapture || !g_navOwned.empty() ||
+                    !g_inventory.points.empty() || !MobileSwipe::BottomEdge(point,float(size.h)) ||
+                    !Bridge::Send(top.menu,"navGlobalAllowed",0,0,0,0,0,0,0,0)) return false;
+                ResetCloseSwipe();ResetNavigation();
+                g_closeContacts.insert(e.id);g_closeId=e.id;g_closeOrigin=point;g_closeHeight=float(size.h);
+                g_gestures.Reset();g_screenGestureValid=false;g_swipeCaptured=false;
+                Pad::ClearPrompt();ScreenMap::EndGesture();
+                Bridge::Send(top.menu,"cancel",0,0,0,0,0,0,0,0);
+                return true;
+            }
+            if(e.type==TouchInput::Type::kDown) {
+                g_closeInvalid=true;g_closeContacts.insert(e.id);return true;
+            }
+            if(!g_closeContacts.contains(e.id)) return true;
+            if(!MobileSwipe::Valid(point) || std::abs(float(size.h)-g_closeHeight)>1.f) g_closeInvalid=true;
+            if(e.type==TouchInput::Type::kUp) {
+                const bool eligible=!g_closeInvalid && e.id==g_closeId &&
+                    Bridge::Send(top.menu,"navGlobalAllowed",0,0,0,0,0,0,0,0);
+                if(eligible && MobileSwipe::CloseSwipe(g_closeOrigin,point,g_closeHeight)) {
+                    Pad::ClearPulses();
+                    Pad::Press(Pad::kB,"Pipboy bottom-edge close");
+                    if(Config::Get().logInput) REX::INFO("navigation: bottom-edge close swipe");
+                } else if(eligible) {
+                    // Preserve horizontal subtab navigation even at the edge.
+                    const int dir=MobileSwipe::SingleDirection(MobileSwipe::Delta(point,g_closeOrigin));
+                    if(dir) Bridge::Send(top.menu,"subSwipe",0,0,float(dir),0,0,0,0,0);
+                }
+                g_closeContacts.erase(e.id);
+                if(g_closeContacts.empty()) ResetCloseSwipe();
+            }
+            return true;
+        }
+
         // Map/preview ownership is decided before this path. The first finger
         // continues as a normal gesture until a second eligible finger joins.
         bool NavigationContact(const Top& top,const TouchInput::Event& e)
@@ -991,7 +1045,7 @@ namespace Menus
 				g_gestureIdentity=identity;
 				g_gestureMenu=top.menu?top.name:std::string{};
 				g_gestures.Reset();g_turning=false;g_lockFingers.clear();
-				ResetNavigation();
+				ResetNavigation();ResetCloseSwipe();
 				g_mapCapture=false;g_mapContacts.clear();g_mapCanceled=false;g_screenGestureValid=false;g_swipeCaptured=false;
 				ResetInventory(true);ClearExamine(nullptr);Pad::ClearPrompt();
 			}
@@ -1006,6 +1060,7 @@ namespace Menus
 				if(top.name=="LoadingMenu") continue;
 				if(top.name=="PipboyMenu" && e.type==TouchInput::Type::kDown)
 					Bridge::Send(top.menu,"mapCenterCancel",0,0,0,0,0,0,0,0);
+				if(CloseSwipeContact(top,e)) continue;
 				if(top.name=="PipboyMenu" && ControllerStyle() && e.primary && e.type==TouchInput::Type::kDown && !g_mapCapture && g_navOwned.empty()) {
 					const bool stableMap=top.menu && Bridge::Send(top.menu,"mapPageActive",0,0,0,0,0,0,0,0);
 					ScreenMap::BeginGesture(stableMap);
@@ -1115,7 +1170,7 @@ namespace Menus
 				const auto current=TopTouchMenu();
 				if(current.menu!=top.menu) {
 					g_gestures.Reset();
-					ScreenMap::EndGesture();ResetNavigation();
+					ScreenMap::EndGesture();ResetNavigation();ResetCloseSwipe();
 					g_mapCapture=false;g_mapContacts.clear();g_mapCanceled=false;g_screenGestureValid=false;Pad::ClearPrompt();
 					return;
 				}

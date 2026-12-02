@@ -295,6 +295,13 @@ static void RealMeshPicking()
 static void MobileNavigation()
 {
     using namespace MobileSwipe;
+    CHECK(BottomEdge({640,780},800));
+    CHECK(!BottomEdge({640,760},800));
+    CHECK(CloseSwipe({640,790},{650,525},800));
+    CHECK(!CloseSwipe({640,790},{650,527},800));
+    CHECK(!CloseSwipe({640,790},{900,500},800));
+    CHECK(!CloseSwipe({640,700},{640,350},800));
+    CHECK(CloseSwipe({100,1060},{100,700},1080));
     CHECK(Lock({2,3},12)==Axis::undecided);
     CHECK(Lock({20,4},12)==Axis::horizontal);
     CHECK(Lock({4,20},12)==Axis::vertical);
