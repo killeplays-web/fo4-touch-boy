@@ -15,6 +15,7 @@
 #include <Windows.h>
 
 #include <atomic>
+#include <bit>
 #include <mutex>
 #include "ContactStorage.h"
 #include <string>
@@ -26,6 +27,7 @@ namespace Menus
 	bool AnyTouchMenuOpen();
 	void FingerDown();
 	bool LoadingPreviewActive();
+	std::uint32_t LoadingEpoch();
 }
 
 namespace TouchInput
@@ -48,7 +50,7 @@ namespace TouchInput
 
 		std::atomic<bool>          g_fingerDown{ false };
 		std::atomic<std::uint32_t> g_fingerUpMs{ 0 };
-		std::atomic<float>         g_fingerX{ 0 }, g_fingerY{ 0 };
+		std::atomic<std::uint64_t> g_fingerPosition{0};
 		std::atomic<bool>          g_haveFinger{ false };
 
 		// Clicks we inject are tagged so the window path ignores them.
@@ -59,8 +61,8 @@ namespace TouchInput
 
 		void SetFingerPos(float a_x, float a_y)
 		{
-			g_fingerX = a_x;
-			g_fingerY = a_y;
+			const auto x=std::bit_cast<std::uint32_t>(a_x),y=std::bit_cast<std::uint32_t>(a_y);
+			g_fingerPosition.store((std::uint64_t(y)<<32)|x,std::memory_order_release);
 			g_haveFinger = true;
 		}
 
@@ -133,6 +135,7 @@ namespace TouchInput
 		struct LoadPoint { float x{},y{};LoadingMotion::DragGate gate; };
 		Contacts::Map<LoadPoint> g_loadingPoints;
 		bool g_loadingMulti=false;
+		std::uint32_t g_loadingEpoch=0;
 		void RebaseLoading()
 		{
 			for(auto& [id,p]:g_loadingPoints) p.gate.Reset(p.x,p.y);
@@ -140,12 +143,17 @@ namespace TouchInput
 		}
 		bool LoadingContact(Type type,float x,float y,bool primary,std::uint32_t id)
 		{
+			const auto epoch=Menus::LoadingEpoch();
 			if(!Menus::LoadingPreviewActive()) {
 				// A contact that began during loading must not become a gesture in the next menu.
 				const bool owned=g_loadingPoints.contains(id);
 				if(owned && (type==Type::kUp || type==Type::kCancel)) g_loadingPoints.erase(id);
-				if(type==Type::kDown) {g_loadingPoints.clear();g_loadingMulti=false;return false;}
+				if(type==Type::kDown) {if(primary) {g_loadingPoints.clear();g_loadingMulti=false;}return false;}
 				return owned;
+			}
+			if(epoch!=g_loadingEpoch) {
+				g_loadingPoints.clear();g_loadingMulti=false;g_loadingEpoch=epoch;
+				if(type!=Type::kDown) return true;
 			}
 			if(type==Type::kCancel) {g_loadingPoints.clear();g_loadingMulti=false;Pad::ClearLoading();return true;}
 			if(type==Type::kDown) {
@@ -174,14 +182,14 @@ namespace TouchInput
 			}
 			auto bounded=[](float v){return std::clamp(v,-0.65f,0.65f);};
 			if(g_loadingPoints.size()==1) {
-				Pad::DriveLoading(0,0,bounded(d.x/24.0f),0,0,0);
+				Pad::DriveLoading(epoch,0,0,bounded(d.x/24.0f),0,0,0);
 			} else if(g_loadingPoints.size()==2) {
 				auto other=g_loadingPoints.begin();
 				if(other->first==id) ++other;
 				const float before=std::hypot(oldX-other->second.x,oldY-other->second.y);
 				const float after=std::hypot(x-other->second.x,y-other->second.y);
 				const float zoom=bounded((after-before)/24.0f);
-				Pad::DriveLoading(bounded(d.x/32.0f),bounded(-d.y/32.0f),0,0,std::max(0.0f,-zoom),std::max(0.0f,zoom));
+				Pad::DriveLoading(epoch,bounded(d.x/32.0f),bounded(-d.y/32.0f),0,0,std::max(0.0f,-zoom),std::max(0.0f,zoom));
 			} else Pad::ClearLoading();
 			return true;
 		}
@@ -544,8 +552,9 @@ namespace TouchInput
 		if (!g_haveFinger) {
 			return false;
 		}
-		a_x = g_fingerX;
-		a_y = g_fingerY;
+		const auto xy=g_fingerPosition.load(std::memory_order_acquire);
+		a_x=std::bit_cast<float>(static_cast<std::uint32_t>(xy));
+		a_y=std::bit_cast<float>(static_cast<std::uint32_t>(xy>>32));
 		return true;
 	}
 

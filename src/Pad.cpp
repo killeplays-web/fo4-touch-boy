@@ -23,7 +23,8 @@
 #include <mutex>
 #include <string>
 
-namespace Menus { bool LoadingPreviewActive(); bool AnyTouchMenuOpen(); }
+namespace Menus { bool LoadingPreviewActive();
+	std::uint32_t LoadingEpoch(); bool AnyTouchMenuOpen(); }
 
 namespace Pad
 {
@@ -73,13 +74,14 @@ namespace Pad
 			bool operator==(const Axes&) const = default;
 		};
 		Axes g_loadingAxes{},g_lastAxes{},g_promptAxes{};
+		std::uint32_t g_axesEpoch=0;
 		std::uint32_t g_promptTime=0;
 		std::uint32_t g_axesTime=0;
 		
 		Axes CurrentAxes()
 		{
 			const auto now=TouchInput::NowMs();
-			if(Menus::LoadingPreviewActive()) return now-g_axesTime<=45?g_loadingAxes:Axes{};
+			if(Menus::LoadingPreviewActive()) return g_axesEpoch==Menus::LoadingEpoch() && now-g_axesTime<=45?g_loadingAxes:Axes{};
 			if(Menus::AnyTouchMenuOpen() && TouchInput::FingerActive(0) && now-g_promptTime<=110) return g_promptAxes;
 			return {};
 		}
@@ -220,13 +222,14 @@ namespace Pad
 		return g_installed;
 	}
 
-	void DriveLoading(float lx,float ly,float rx,float ry,float lt,float rt)
+	void DriveLoading(std::uint32_t epoch,float lx,float ly,float rx,float ry,float lt,float rt)
 	{
 		auto stick=[](float v){return static_cast<SHORT>(std::lround(std::clamp(v,-1.0f,1.0f)*32767));};
 		auto trigger=[](float v){return static_cast<BYTE>(std::lround(std::clamp(v,0.0f,1.0f)*255));};
 		std::scoped_lock l{g_lock};
+		if(!Menus::LoadingPreviewActive() || Menus::LoadingEpoch()!=epoch) return;
 		g_loadingAxes={stick(lx),stick(ly),stick(rx),stick(ry),trigger(lt),trigger(rt)};
-		g_axesTime=TouchInput::NowMs();
+		g_axesEpoch=epoch;g_axesTime=TouchInput::NowMs();
 	}
 	void ClearLoading()
 	{

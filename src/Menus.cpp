@@ -47,6 +47,7 @@ namespace Menus
 		std::atomic<std::uint32_t> g_transition{0};
 		std::uint32_t g_seenTransition=0;
 		std::atomic<bool>     g_loadingPreview{ false };
+		std::atomic<std::uint32_t> g_loadingEpoch{0};
 		using LoadingAccept_t=bool (*)(RE::BSInputEventUser*,const RE::InputEvent*);
 		LoadingAccept_t g_loadingAccept=nullptr;
 		bool LoadingAccept(RE::BSInputEventUser* self,const RE::InputEvent* event)
@@ -176,6 +177,9 @@ namespace Menus
 		// Experimental inventory preview path: native setters, live model identity checks.
 		struct InventoryPreview {
 			RE::TESForm* item=nullptr;
+			RE::TESObjectREFR* tempRef=nullptr;
+			std::size_t modelCount=0;
+			const void* loadTask=nullptr;
 			std::uint32_t extra=0;
 			float baseScale=0,lastScale=0;
 			RE::NiPoint3 basePos{},lastPos{};
@@ -192,7 +196,10 @@ namespace Menus
 		}
 		bool SameInventory(RE::Inventory3DManager* mgr)
 		{
-			return mgr && g_inventory.item && mgr->itemBase==g_inventory.item && mgr->itemExtraIndex==g_inventory.extra;
+			return mgr && g_inventory.item && !mgr->queueShowItem && mgr->loadedModels.size()>0 &&
+				mgr->itemBase==g_inventory.item && mgr->itemExtraIndex==g_inventory.extra &&
+				mgr->tempRef==g_inventory.tempRef && mgr->loadedModels.size()==g_inventory.modelCount &&
+				mgr->loadTask.get()==g_inventory.loadTask;
 		}
 		bool InventoryStick(RE::Inventory3DManager* mgr,float x,float y)
 		{
@@ -211,9 +218,9 @@ namespace Menus
 				auto* mgr=InventoryManager();
 				if(SameInventory(mgr)) {
 					if(g_inventory.stick) InventoryStick(mgr,0,0);
-					if(restore && g_inventory.changedScale && std::abs(mgr->modelScale-g_inventory.lastScale)<0.001f)
+					if(restore && SameInventory(mgr) && g_inventory.changedScale && std::abs(mgr->modelScale-g_inventory.lastScale)<0.001f)
 						mgr->SetModelScale(g_inventory.baseScale);
-					if(restore && g_inventory.changedPos && mgr->modelPositionInScreenCoords && mgr->modelPosition==g_inventory.lastPos)
+					if(restore && SameInventory(mgr) && g_inventory.changedPos && mgr->modelPositionInScreenCoords && mgr->modelPosition==g_inventory.lastPos)
 						mgr->SetModelScreenPosition(g_inventory.basePos,true);
 				}
 			}
@@ -254,6 +261,8 @@ namespace Menus
 					}
 					if(!g_inventory.item) {
 						g_inventory.item=mgr->itemBase;g_inventory.extra=mgr->itemExtraIndex;
+						g_inventory.tempRef=mgr->tempRef;g_inventory.modelCount=mgr->loadedModels.size();
+						g_inventory.loadTask=mgr->loadTask.get();
 						g_inventory.baseScale=g_inventory.lastScale=mgr->modelScale;
 						g_inventory.basePos=g_inventory.lastPos=mgr->modelPosition;
 						REX::INFO("preview: captured item model scale {} pos ({},{},{})",mgr->modelScale,mgr->modelPosition.x,mgr->modelPosition.y,mgr->modelPosition.z);
@@ -294,7 +303,9 @@ namespace Menus
 				if(before>8 && after>8) {
 					const float scale=std::clamp(mgr->modelScale*std::clamp(after/before,0.85f,1.15f),
 						g_inventory.baseScale*0.5f,g_inventory.baseScale*1.8f);
-					mgr->SetModelScale(scale);g_inventory.lastScale=mgr->modelScale;g_inventory.changedScale=true;
+					mgr->SetModelScale(scale);
+					if(!SameInventory(mgr)) {ResetInventory(false);return true;}
+					g_inventory.lastScale=mgr->modelScale;g_inventory.changedScale=true;
 				}
 				auto pos=mgr->modelPosition;
 				pos.x=std::clamp(pos.x+(nx-old.x)*0.5f,0.1f,0.9f);
@@ -1062,8 +1073,10 @@ namespace Menus
 			{
 				const std::string name{ a_event.menuName.c_str() };
 				if(name=="LoadingMenu") {
-					g_loadingPreview=a_event.opening && Config::Get().enabled && Config::Get().loadingModelTouch && ControllerStyle();
+					g_loadingPreview=false;
+					++g_loadingEpoch;
 					Pad::ClearLoading();
+					g_loadingPreview=a_event.opening && Config::Get().enabled && Config::Get().loadingModelTouch && ControllerStyle();
 					if(g_loadingPreview.load()) {
 						Pad::ClearPulses();
 						if(!g_loadingAccept) {
@@ -1149,6 +1162,8 @@ namespace Menus
 	{
 		return g_inject.load() && !g_modalBlocked.load();
 	}
+
+	std::uint32_t LoadingEpoch() {return g_loadingEpoch.load();}
 
 	bool LoadingPreviewActive()
 	{

@@ -73,6 +73,7 @@ package
 		private var scale:Number = 1;
 		private var candidates:int = 0;
 		private var headerKind:int=0;
+		private var headerAtDown:Object;
 				private var navStart:Point;
 		private var navPage:Object;
 		private var navAxis:int=0;
@@ -172,7 +173,7 @@ package
 		{
 			clearPromptCapture();
 			perkGesture=null;menuGesture=null;promptAtDown=null;quantityDrag=null;quantityGesture=null;quantitySliderCaptured=false;
-			headerButton=null;headerKind=0;tradeAtDown=null;
+			headerButton=null;headerKind=0;headerAtDown=null;tradeAtDown=null;
 			navStart=null;navPage=null;navAxis=0;navDX=navDY=0;navCommitted=false;
 			bookStart=null;bookOutside=false;newAtDown=null;barterSwipe=null;inventoryFocusChanged=false;
 			mapDialogAtDown=null;mapDialogOutside=false;resetNavRepeat();
@@ -281,7 +282,7 @@ package
 			return -1;
 		}
 
-		private function headerHit(p:Point,activate:Boolean):int
+		private function headerHit(p:Point,activate:Boolean,capture:Boolean=false):int
 		{
 			var root:Object=menuRoot();
 			if(!root || !("Header_mc" in root) || !("TryToSetPage" in root) || !("TryToSetTab" in root)) return 0;
@@ -336,7 +337,12 @@ package
 				if(score<bestScore) {best=c;bestScore=score;}
 			}
 			if(best) {
+				if(capture) headerAtDown={field:best.field,kind:best.kind,index:best.index,root:root,
+					page:root.DataObj?root.DataObj.CurrentPage:-1,tab:root.DataObj?root.DataObj.CurrentTab:-1,label:best.field.text};
 				if(activate) {
+					if(controllerStyle && (!headerAtDown || headerAtDown.field!==best.field || headerAtDown.root!==root ||
+						headerAtDown.kind!=best.kind || headerAtDown.index!=best.index || headerAtDown.label!=best.field.text ||
+						!root.DataObj || headerAtDown.page!=root.DataObj.CurrentPage || headerAtDown.tab!=root.DataObj.CurrentTab)) return int(best.kind);
 					o=best.field as TextField;
 					if(best.kind==1) {
 						if(!pipboyTabsCompatibility) root.TryToSetPage(best.index);
@@ -1202,7 +1208,7 @@ package
 		private function requestInspect(owner:Object,hint:Object):Boolean
 		{
 			if(!owner || confirmationState()) return false;
-			if(hint && hint.ButtonVisible && !hint.ButtonDisabled && hint.onTextClick is Function) {
+			if(hint && shown(hint as DisplayObject) && hint.ButtonVisible && !hint.ButtonDisabled && hint.onTextClick is Function) {
 				hint.onTextClick(new MouseEvent(MouseEvent.CLICK));return true;
 			}
 			if(owner===currentPipboyPage() && inventoryPage()) {
@@ -1242,12 +1248,17 @@ package
 			var hint:Object=inspectHint(host as DisplayObjectContainer);
 			var owner:Object=page?page:root;
 			if(!hint && !(owner && (owner===page ? owner.ProcessUserEvent is Function : owner.onInspect is Function))) return null;
-			return {hint:hint,owner:owner};
+			var selection:Object=owner===page?childNamed(owner,"List_mc"):stage.focus;
+			if(!selection || !("selectedEntry" in selection) || !selection.selectedEntry || selection.disableInput) return null;
+			return {hint:hint,owner:owner,list:selection,entry:selection.selectedEntry};
 		}
 		private function inventoryPage():Boolean
 		{
 			var page:Object=currentPipboyPage();
-			if(!page || getQualifiedClassName(page).indexOf("Pipboy_InvPage")<0 || activeQuantity()) return false;
+			var root:Object=menuRoot();
+			if(!page || !root || !("DataObj" in root) || !root.DataObj || int(root.DataObj.CurrentPage)!=1 || activeQuantity()) return false;
+			var list:Object=childNamed(page,"List_mc");
+			if(!list || !("selectedEntry" in list) || !("entryList" in list) || !(page.ProcessUserEvent is Function)) return false;
 			if("ModalFadeRect_mc" in page && page.ModalFadeRect_mc && page.ModalFadeRect_mc.visible) return false;
 			return true;
 		}
@@ -1427,7 +1438,7 @@ package
 			if(!g.favorites && !g.modal && !g.prompt && targetObj && mainState(g.root)==g.state && mainPanel(g.root)===g.panel) {
 				scrollBy((g.last.y-p.y)/scale);
 			}
-			g.last=p.clone();
+			g.last.x=p.x;g.last.y=p.y;
 		}
 		private function menuTap(root:Object,p:Point):int
 		{
@@ -2062,7 +2073,7 @@ package
 						noteQuantity(quantityGesture);
 						quantityDrag=null;
 						quantitySliderCaptured=false;
-						headerKind=quantityGesture?0:headerHit(p,false);
+						headerKind=quantityGesture?0:headerHit(p,false,true);
 						navStart=null;navPage=null;navAxis=0;navDX=navDY=0;navStartMs=getTimer();navCommitted=false;
 						resetNavRepeat();barterSwipe=null;resetMapTap();
 						bookStart=null;bookOutside=false;newAtDown=null;
@@ -2253,7 +2264,8 @@ package
 				}
 				if(previewInspectAtDown) {
 					var previewNow:Object=previewInspect(p);
-					if(previewNow && previewNow.hint===previewInspectAtDown.hint && previewNow.owner===previewInspectAtDown.owner) {
+					if(previewNow && previewNow.hint===previewInspectAtDown.hint && previewNow.owner===previewInspectAtDown.owner && previewNow.list===previewInspectAtDown.list &&
+						previewNow.entry===previewInspectAtDown.entry) {
 						log(requestInspect(previewNow.owner,previewNow.hint)?"preview: inspect requested":"preview: native inspect rejected");
 					}
 					return 3;
@@ -2275,6 +2287,7 @@ package
 					return 3;
 				}
 				if(!quantity && headerHit(p,true)) return 3;
+				if(controllerStyle && headerKind) return 3;
 				if(headerButton) {
 					var currentHeader:Object=hitHeader(root,p);
 					if(currentHeader && currentHeader.obj==headerButton.obj) activateHeader(currentHeader,p);
