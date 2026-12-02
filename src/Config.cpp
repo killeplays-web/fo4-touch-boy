@@ -129,6 +129,12 @@ namespace Config
 		s.pipboyMeshPicking = Int(L"Pipboy", L"bMeshPicking", 1) != 0;
 		s.pipboyTabsCompatibility = Int(L"Pipboy", L"bPipboyTabsCompatibility", 1) != 0;
 		s.continuousTabSwipe = Int(L"Pipboy", L"bContinuousTabSwipe", 1) != 0;
+		s.slideEnabled=Int(L"PipboyAnimation",L"bEnabled",1)!=0;
+		s.slideMainPages=Int(L"PipboyAnimation",L"bAnimateMainPages",1)!=0;
+		s.slideSubtabs=Int(L"PipboyAnimation",L"bAnimateSubtabs",1)!=0;
+		s.slideFollow=Int(L"PipboyAnimation",L"bFollowFinger",1)!=0;
+		s.slideSnapshots=Int(L"PipboyAnimation",L"bUseSnapshots",0)!=0;
+		s.slideDurationMs=std::clamp(Int(L"PipboyAnimation",L"iDurationMs",220),100,400);
 		s.pipboyProjectionOnMiss = Int(L"Pipboy", L"bProjectionOnMiss", 1) != 0;
 		s.pipboyFlatMapping = Int(L"Pipboy", L"bFlatViewport", 0) != 0;
 

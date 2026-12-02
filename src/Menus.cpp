@@ -103,7 +103,7 @@ namespace Menus
 		float g_closeHeight=0;
 		bool g_closeInvalid=false;
 		std::uint32_t g_closeId=0;
-		bool g_singleNav=false,g_singleCommitted=false;
+		bool g_singleNav=false,g_singleCommitted=false,g_singleTracking=false;
 		MobileSwipe::Point g_singleOrigin{},g_singleStep{};
 		MobileSwipe::Axis g_singleAxis=MobileSwipe::Axis::undecided;
 		std::uint32_t g_singleId=0,g_singleStepMs=0;
@@ -781,7 +781,7 @@ namespace Menus
 
         void ResetNavigation()
         {
-            g_navPair.Reset();g_navOwned.clear();g_navBad=false;g_singleNav=false;g_singleCommitted=false;g_singleAxis=MobileSwipe::Axis::undecided;
+            g_navPair.Reset();g_navOwned.clear();g_navBad=false;g_singleNav=false;g_singleCommitted=false;g_singleTracking=false;g_singleAxis=MobileSwipe::Axis::undecided;
         }
 
         // The bottom 4% is a dedicated edge gesture zone. Consume its whole
@@ -879,8 +879,9 @@ namespace Menus
         {
             if(top.name!="PipboyMenu"||!ControllerStyle()||!Config::Get().enabled) return false;
             if(e.type==TouchInput::Type::kCancel) {
-                const bool captured=!g_navOwned.empty();
+                const bool captured=!g_navOwned.empty() || g_singleCommitted;
                 ResetNavigation();
+                Bridge::Send(top.menu,"slideCancel",0,0,0,0,0,0,0,0);
                 if(captured) {Bridge::Send(top.menu,"cancel",0,0,0,0,0,0,0,0);ScreenMap::EndGesture();}
                 return captured;
             }
@@ -894,11 +895,20 @@ namespace Menus
                 if(!g_navOwned.contains(e.id)) return true;
                 MobileSwipe::Point p{e.x,e.y};
                 int direction=0;
-                if(e.type==TouchInput::Type::kMove) g_navPair.Move(e.id,p);
+                if(e.type==TouchInput::Type::kMove) {
+                    g_navPair.Move(e.id,p);
+                    if(Config::Get().slideEnabled && Config::Get().slideFollow && !g_navBad && size.w>0) {
+                        const auto a=MobileSwipe::Delta(g_navPair.last[0],g_navPair.start[0]);
+                        const auto b=MobileSwipe::Delta(g_navPair.last[1],g_navPair.start[1]);
+                        if(MobileSwipe::Direction(a,b)) Bridge::Send(top.menu,"slideTrack",0,0,(a.x+b.x)*.5f/size.w,1,0,0,0,0);
+                        else Bridge::Send(top.menu,"slideCancel",0,0,0,0,0,0,0,0);
+                    }
+                }
                 if(e.type==TouchInput::Type::kUp) {
                     direction=g_navPair.End(e.id,p,e.ms);
                     g_navOwned.erase(e.id);
                     if(g_navOwned.empty()) {
+                        Bridge::Send(top.menu,"slideCancel",0,0,0,0,0,0,0,0);
                         if(direction&&!g_navBad) {
                             Bridge::Send(top.menu,"mainSwipe",0,0,float(direction),0,0,0,0,0);
                             if(Config::Get().logInput) REX::INFO("navigation: two-finger main page swipe {}",direction);
@@ -921,7 +931,13 @@ namespace Menus
                 return false;
             }
             if(e.type==TouchInput::Type::kDown&&!e.primary) {
-                if(g_singleCommitted) return true;
+                if(g_singleCommitted) {
+                    if(g_singleTracking) {
+                        Bridge::Send(top.menu,"slideCancel",0,0,0,0,0,0,0,0);
+                        g_singleTracking=false;g_singleNav=false;g_navPair.Reset();
+                    }
+                    return true;
+                }
                 const bool allowed=Bridge::Send(top.menu,"navGlobalAllowed",0,0,0,0,0,0,0,0);
                 if(allowed && g_navPair.Join(e.id,{e.x,e.y},e.ms)) {
                     g_singleNav=false;
@@ -953,8 +969,16 @@ namespace Menus
                     g_gestures.Reset();Pad::ClearPrompt();g_screenGestureValid=false;
                     g_singleCommitted=true;g_singleStep=now;g_singleStepMs=e.ms;
                     const int dir=MobileSwipe::SingleDirection(d);
-                    if(Bridge::Send(top.menu,"subSwipe",0,0,float(dir),0,0,0,0,0) && Config::Get().logInput)
+                    g_singleTracking=Config::Get().slideEnabled && Config::Get().slideFollow && e.type!=TouchInput::Type::kUp && size.w>0 &&
+                        Bridge::Send(top.menu,"slideTrack",0,0,d.x/size.w,0,0,0,0,0);
+                    if(!g_singleTracking && Bridge::Send(top.menu,"subSwipe",0,0,float(dir),0,0,0,0,0) && Config::Get().logInput)
                         REX::INFO("navigation: raw single subtab swipe {}",dir);
+                } else if(g_singleTracking) {
+                    if(e.type==TouchInput::Type::kUp) {
+                        Bridge::Send(top.menu,"slideFinish",0,0,float(MobileSwipe::SingleDirection(d)),0,0,0,0,0);
+                    } else if(size.w>0) {
+                        Bridge::Send(top.menu,"slideTrack",0,0,d.x/size.w,0,0,0,0,0);
+                    }
                 } else if(g_singleCommitted && Config::Get().continuousTabSwipe && e.ms-g_singleStepMs>=100) {
                     const int dir=MobileSwipe::SingleDirection(MobileSwipe::Delta(now,g_singleStep),100.f);
                     if(dir && Bridge::Send(top.menu,"subSwipe",0,0,float(dir),0,0,0,0,0)) {g_singleStep=now;g_singleStepMs=e.ms;}
@@ -1103,8 +1127,10 @@ namespace Menus
 					continue;  // real mouse / trackpad: the game handles it as always
 				}
 				if(top.name=="LoadingMenu") continue;
-				if(top.name=="PipboyMenu" && e.type==TouchInput::Type::kDown)
+				if(top.name=="PipboyMenu" && e.type==TouchInput::Type::kDown) {
 					Bridge::Send(top.menu,"mapCenterCancel",0,0,0,0,0,0,0,0);
+					if(e.primary && Config::Get().slideEnabled) Bridge::Send(top.menu,"slideCancel",0,0,0,0,0,0,0,0);
+				}
 				if(CloseSwipeContact(top,e) || InspectBackContact(top,e)) continue;
 				if(top.name=="PipboyMenu" && ControllerStyle() && e.primary && e.type==TouchInput::Type::kDown && !g_mapCapture && g_navOwned.empty()) {
 					const bool stableMap=top.menu && Bridge::Send(top.menu,"mapPageActive",0,0,0,0,0,0,0,0);

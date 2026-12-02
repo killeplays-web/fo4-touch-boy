@@ -1,0 +1,199 @@
+package {
+    import flash.display.Bitmap;
+    import flash.display.BitmapData;
+    import flash.display.DisplayObject;
+    import flash.display.DisplayObjectContainer;
+    import flash.display.Sprite;
+    import flash.geom.Matrix;
+    import flash.geom.Point;
+    import flash.geom.Rectangle;
+    import flash.utils.getTimer;
+
+    // Presentation only. Never changes the native tab index or re-parents a live page.
+    public final class PipboySlide {
+        public var enabled:Boolean=true;
+        public var mainPages:Boolean=true;
+        public var subtabs:Boolean=true;
+        public var follow:Boolean=true;
+        public var snapshots:Boolean=false;
+        public var duration:int=220;
+        private var layer:DisplayObjectContainer;
+        private var logger:Function;
+        private var job:Object=null;
+        private var tracking:Object=null;
+        private var captureFailed:Boolean=false;
+        public function PipboySlide(owner:DisplayObjectContainer,logFn:Function) {
+            layer=owner;logger=logFn;
+        }
+        private function log(s:String):void {if(logger!=null) logger("slide: "+s);}
+        private function state(root:Object,page:DisplayObject):Object {
+            if(!root || !root.DataObj || !page) return null;
+            var label:String="";
+            try {
+                var tf:Object=root.Header_mc.TabHeader_mc.AlphaHolder.Selected.textField_tf;
+                if(tf && tf.visible) label=String(tf.text).replace(/^\s+|\s+$/g,"");
+            } catch(ignore:Error) {}
+            return {page:page,main:int(root.DataObj.CurrentPage),sub:int(root.DataObj.CurrentTab),label:label};
+        }
+        private function same(a:Object,b:Object):Boolean {
+            return a!=null && b!=null && a.page===b.page && a.main==b.main && a.sub==b.sub && a.label==b.label;
+        }
+        private function changed(a:Object,b:Object,main:Boolean):Boolean {
+            if(!a || !b) return false;
+            if(main) return a.main!=b.main || a.page!==b.page;
+            return a.main==b.main && (a.sub!=b.sub || a.page!==b.page ||
+                (a.label.length>0 && b.label.length>0 && a.label!=b.label));
+        }
+        private function visiblePage(p:DisplayObject):Boolean {
+            if(!p || !p.stage || !p.parent) return false;
+            for(var o:DisplayObject=p;o;o=o.parent) if(!o.visible || o.alpha<=0) return false;
+            return true;
+        }
+        private function region(root:Object):Rectangle {
+            if(!layer.stage) return null;
+            var a:Point=layer.globalToLocal(new Point(0,0));
+            var b:Point=layer.globalToLocal(new Point(layer.stage.stageWidth,layer.stage.stageHeight));
+            var r:Rectangle=new Rectangle(Math.floor(Math.min(a.x,b.x)),Math.floor(Math.min(a.y,b.y)),
+                Math.ceil(Math.abs(b.x-a.x)),Math.ceil(Math.abs(b.y-a.y)));
+            // Leave the root-owned header and footer stationary.
+            var h:DisplayObject=root.Header_mc as DisplayObject;
+            var bottom:DisplayObject=("BottomBar_mc" in root)?root.BottomBar_mc as DisplayObject:null;
+            if(h && h.visible) {var y:Number=Math.max(r.y,Math.ceil(h.getBounds(layer).bottom));r.height=r.bottom-y;r.y=y;}
+            if(bottom && bottom.visible) r.height=Math.min(r.bottom,Math.floor(bottom.getBounds(layer).top))-r.y;
+            if(r.width<100 || r.height<100 || r.width>1200 || r.height>1000 || r.width*r.height>1000000) return null;
+            return r;
+        }
+        private function localWidth(p:DisplayObject,r:Rectangle):Number {
+            if(!visiblePage(p) || p.getBounds(layer).intersection(r).width<40) return 0;
+            var a:Point=p.parent.globalToLocal(layer.localToGlobal(new Point()));
+            var b:Point=p.parent.globalToLocal(layer.localToGlobal(new Point(r.width,0)));
+            return isFinite(b.x-a.x) && Math.abs(b.y-a.y)<1?b.x-a.x:0;
+        }
+        private function restore(j:Object):void {
+            if(!j) return;
+            try {
+                var p:DisplayObject=j.live as DisplayObject;
+                if(p && Math.abs(p.x-Number(j.lastX))<.02) p.x=j.baseX;
+            } catch(ignore:Error) {}
+        }
+        public function cancel():void {
+            var t:Object=tracking;tracking=null;restore(t);
+            var j:Object=job;job=null;
+            if(!j) return;
+            restore(j);
+            try {
+                if(j.holder && j.holder.parent) j.holder.parent.removeChild(j.holder);
+                if(j.bitmap) j.bitmap.bitmapData=null;
+                if(j.data) j.data.dispose();
+            } catch(ignore2:Error) {}
+        }
+        // Raw displacement is normalized against the whole physical screen.
+        // Resistance limits the live page to 24% width, even at a blocked edge.
+        public function track(root:Object,page:DisplayObject,main:Boolean,fraction:Number):Boolean {
+            if(!enabled || !follow || (main?!mainPages:!subtabs) || !isFinite(fraction)) return false;
+            try {
+                if(!tracking) {
+                    cancel();
+                    var r:Rectangle=region(root),s:Object=state(root,page);
+                    if(!r || !s) return false;
+                    var w:Number=localWidth(page,r);
+                    if(Math.abs(w)<10) return false;
+                    tracking={root:root,current:s,live:page,parent:page.parent,baseX:page.x,lastX:page.x,width:w,main:main};
+                }
+                var t:Object=tracking;
+                if(t.root!==root || t.main!=main || !same(t.current,state(root,page)) ||
+                    !visiblePage(page) || page.parent!==t.parent || Math.abs(page.x-Number(t.lastX))>.02) {
+                    cancel();return false;
+                }
+                var v:Number=Math.max(-1,Math.min(1,fraction));
+                var amount:Number=(v<0?-1:1)*.24*(1-Math.exp(-Math.abs(v)*4));
+                page.x=t.baseX+t.width*amount;t.lastX=page.x;
+                return true;
+            } catch(e:Error) {cancel();return false;}
+        }
+        private function capture(p:DisplayObject,r:Rectangle):BitmapData {
+            var data:BitmapData=null;
+            try {
+                var o:Point=layer.globalToLocal(p.localToGlobal(new Point()));
+                var x:Point=layer.globalToLocal(p.localToGlobal(new Point(1,0)));
+                var y:Point=layer.globalToLocal(p.localToGlobal(new Point(0,1)));
+                var m:Matrix=new Matrix(x.x-o.x,x.y-o.y,y.x-o.x,y.y-o.y,o.x-r.x,o.y-r.y);
+                data=new BitmapData(int(r.width),int(r.height),true,0);
+                data.draw(p,m,null,null,new Rectangle(0,0,r.width,r.height),true);
+                var nonempty:Rectangle=data.getColorBoundsRect(0xff000000,0,false);
+                if(!nonempty || nonempty.width<2 || nonempty.height<2) throw new Error("empty capture");
+                return data;
+            } catch(e:Error) {
+                if(data) data.dispose();
+                captureFailed=true;log("capture unavailable; live fallback: "+e.toString());return null;
+            }
+        }
+        // Restore the outgoing clip before native navigation. Capture at most
+        // once per accepted request, never on every input or render frame.
+        public function prepare(root:Object,page:DisplayObject,direction:int,main:Boolean):void {
+            cancel();
+            if(!enabled || (main?!mainPages:!subtabs) || Math.abs(direction)!=1 || !visiblePage(page)) return;
+            try {
+                var old:Object=state(root,page),r:Rectangle=region(root);
+                if(!old || !r || Math.abs(localWidth(page,r))<10) return;
+                job={root:root,old:old,region:r,dir:direction,main:main,armed:false,deadline:getTimer()+700,
+                    observed:null,data:null,live:null,holder:null,bitmap:null,baseX:0,lastX:0,start:0,shift:0};
+                if(snapshots && !captureFailed) job.data=capture(page,r);
+            } catch(e:Error) {cancel();log("prepare skipped: "+e.toString());}
+        }
+        public function accepted(ok:Boolean):void {
+            if(!job) return;
+            if(!ok) {cancel();return;}
+            job.armed=true;
+        }
+        private function begin(j:Object,current:Object):Boolean {
+            var p:DisplayObject=current.page as DisplayObject,r:Rectangle=j.region;
+            var w:Number=localWidth(p,r);
+            if(Math.abs(w)<10) return false;
+            j.shift=w*j.dir*(j.data?1:.24);
+            j.baseX=p.x;j.lastX=p.x;j.live=p;j.parent=p.parent;j.current=current;
+            if(j.data) {
+                var clip:Sprite=new Sprite();clip.mouseEnabled=false;clip.mouseChildren=false;
+                clip.x=r.x;clip.y=r.y;clip.scrollRect=new Rectangle(0,0,r.width,r.height);
+                var bitmap:Bitmap=new Bitmap(j.data);bitmap.smoothing=true;
+                clip.addChild(bitmap);layer.addChild(clip);
+                j.holder=clip;j.bitmap=bitmap;
+            }
+            j.start=getTimer();p.x=j.baseX+j.shift;j.lastX=p.x;
+            log((j.main?"main":"subtab")+" confirmed; "+(j.data?"two-sided":"live")+" slide");
+            return true;
+        }
+        public function advance(root:Object,page:DisplayObject,blocked:Boolean):void {
+            try {
+                if(tracking) {
+                    if(blocked || !same(tracking.current,state(root,page)) ||
+                        tracking.root!==root || !visiblePage(page) || page.parent!==tracking.parent ||
+                        Math.abs(page.x-Number(tracking.lastX))>.02) cancel();
+                    return;
+                }
+                var j:Object=job;
+                if(!j) return;
+                if(blocked || !layer.stage || root!==j.root) {cancel();return;}
+                var now:int=getTimer();
+                if(!j.armed) {if(now>=j.deadline) cancel();return;}
+                var current:Object=state(root,page);
+                if(!j.live) {
+                    if(now>=j.deadline) {cancel();return;}
+                    if(!changed(j.old,current,j.main) || !visiblePage(page)) {j.observed=null;return;}
+                    // Allow native invalidation/load to settle for one frame.
+                    if(!same(j.observed,current)) {j.observed=current;return;}
+                    if(!begin(j,current)) cancel();
+                    return;
+                }
+                var p:DisplayObject=j.live as DisplayObject;
+                if(!same(j.current,current) || !visiblePage(p) || p.parent!==j.parent ||
+                    Math.abs(p.x-Number(j.lastX))>.02) {cancel();return;}
+                var t:Number=Math.min(1,Math.max(0,(now-j.start)/duration));
+                var q:Number=1-Math.pow(1-t,3);
+                p.x=j.baseX+j.shift*(1-q);j.lastX=p.x;
+                if(j.bitmap) j.bitmap.x=-j.dir*j.region.width*q;
+                if(t>=1) cancel();
+            } catch(e:Error) {cancel();log("canceled safely: "+e.toString());}
+        }
+    }
+}

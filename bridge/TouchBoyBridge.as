@@ -52,6 +52,7 @@ package
 		private var verbose:Boolean = true;
 		private var pipboyTabsCompatibility:Boolean=true;
 		private var continuousTabSwipe:Boolean=true;
+		private var slide:PipboySlide;
 		private var controllerStyle:Boolean=true;
 		private var perkGesture:Object;
 		private var menuGesture:Object;
@@ -155,6 +156,15 @@ package
 				if("pipboyTabsCompatibility" in s) pipboyTabsCompatibility=Boolean(s.pipboyTabsCompatibility);
 				if("continuousTabSwipe" in s) continuousTabSwipe=Boolean(s.continuousTabSwipe);
 				if("controllerStyle" in s) controllerStyle=Boolean(s.controllerStyle);
+				if("slideEnabled" in s) {
+					slide=new PipboySlide(this,log);
+					slide.enabled=Boolean(s.slideEnabled);
+					slide.mainPages=Boolean(s.slideMainPages);
+					slide.subtabs=Boolean(s.slideSubtabs);
+					slide.follow=Boolean(s.slideFollow);
+					slide.snapshots=Boolean(s.slideSnapshots);
+					slide.duration=int(Math.max(100,Math.min(400,Number(s.slideDurationMs)||220)));
+				}
 			} catch (e:Error) {
 				helper = null;
 			}
@@ -188,6 +198,7 @@ package
 		}
 		private function resetSession():void
 		{
+			if(slide) slide.cancel();
 			cancelMapCenter();clearMap();resetMapTap();releaseGesture();
 			seenQuantity=new Dictionary(true);quantitySeen=false;
 			if(probe) probe.visible=false;
@@ -430,29 +441,33 @@ package
 		{
 			if(!navAllowed() || Math.abs(direction)!=1) return false;
 			var root:Object=menuRoot(),page:Object=currentPipboyPage();
+			if(slide) slide.prepare(root,page as DisplayObject,direction,main);
 			// The actual NEW bridge intercepts native Left/Right down and
 			// release at virtual-tab edges, including leaving NEW. Do not
 			// pre-clamp against the native tab array in compatibility mode.
 			if(pipboyTabsCompatibility) {
 				var glyph:String=main?(direction>0?"N":"I"):(direction>0?"U":"T");
 				if(helper && "PressPrompt" in helper && helper.PressPrompt(glyph,true)) {
+					if(slide) slide.accepted(true);
 					log("PipboyTabs compatibility: native "+(main?"trigger":"D-pad")+" "+direction);
 					return true;
 				}
 				// No direct bypass if the native input path is unavailable.
+				if(slide) slide.accepted(false);
 				log("PipboyTabs compatibility: controller input unavailable");
 				return false;
 			}
 			var next:int=int(main?root.DataObj.CurrentPage:root.DataObj.CurrentTab)+direction;
-			if(next<0) return false;
+			if(next<0) {if(slide) slide.cancel();return false;}
 			if(main) {
-				if(next>=5) return false;
+				if(next>=5) {if(slide) slide.cancel();return false;}
 				root.TryToSetPage(next);
 			} else {
-				if("TabNames" in page && page.TabNames && next>=page.TabNames.length) return false;
-				if("CanSwitchTabs" in page && page.CanSwitchTabs is Function && !page.CanSwitchTabs(next)) return false;
+				if("TabNames" in page && page.TabNames && next>=page.TabNames.length) {if(slide) slide.cancel();return false;}
+				if("CanSwitchTabs" in page && page.CanSwitchTabs is Function && !page.CanSwitchTabs(next)) {if(slide) slide.cancel();return false;}
 				root.TryToSetTab(next);
 			}
+			if(slide) slide.accepted(true);
 			log("navigation: "+(main?"main":"sub")+" tab request "+next);
 			return true;
 		}
@@ -2217,6 +2232,12 @@ package
 					if(a_kind=="contactDown") drawProbe(p);
 					return mapContact(a_kind,p,String(uint(a_dx)),new Point(a_vx,a_vy));
 				}
+				if(a_kind=="slideCancel") {if(slide) slide.cancel();return true;}
+				if(a_kind=="slideTrack") return slide!=null && navAllowed() && !confirmationState() && slide.track(menuRoot(),currentPipboyPage(),a_dy!=0,a_dx);
+				if(a_kind=="slideFinish") {
+					if(slide) slide.cancel();
+					return a_dx!=0 && !confirmationState() && changeTab(int(a_dx),a_dy!=0);
+				}
 				if(a_kind=="mapCenterCancel") {cancelMapCenter();return true;}
 				if(a_kind=="mapPageActive") return mapPageActive();
 				if(a_kind=="navCanStart") return navCanStart(p) && !confirmationState();
@@ -2858,6 +2879,7 @@ package
 			if(perkGesture && (!perkGesture.grid.stage || !perkGesture.grid.visible ||
 				(perkGesture.ended && getTimer()-perkGesture.endMs>350))) perkGesture=null;
 			if(mapTapPoint && (getTimer()-mapTapTime>420 || !mapPageActive())) resetMapTap();
+			if(slide) slide.advance(menuRoot(),currentPipboyPage(),!navAllowed() || confirmationState()!=null || mapCount>0);
 			advanceMapCenter();
 			flushMapPinch();
 			flushScroll();

@@ -2,7 +2,7 @@
 
 Steam Deck-first touchscreen support for Fallout 4 1.11.240 / F4SE 0.7.9.
 
-**Status: 0.9.0-alpha.1 — development pre-release, not stable.** See [0.9 notes](docs/v0.9.0.md), [0.8 notes](docs/v0.8.0.md) and [0.7 notes](docs/v0.7.0.md).
+**Status: 1.0.0-alpha.1 — experimental animation branch, not stable.** See [1.0 notes](docs/v1.0.0.md). See [0.9 notes](docs/v0.9.0.md), [0.8 notes](docs/v0.8.0.md) and [0.7 notes](docs/v0.7.0.md).
 
 ## Requirements and installation
 
@@ -48,4 +48,4 @@ Latest confirmed full baseline before the safety hardening batch: [46908166116](
 
 ## Build
 
-GitHub Actions compiles Flash with Apache Flex, runs C++ gesture tests, builds pinned CommonLibF4 and smoke-tests the isolated RD resolver. Canonical version is src/Version.h; native F4SE metadata uses the numeric core (0.9.0), while log and ZIP retain the alpha suffix. RD manifest and release tags are checked against the canonical version. Alpha tags publish pre-releases. Build jobs have read-only repository permissions; only the tag-gated release job can publish. The historical branch name dev/v0.8.0 is not a package version. RD CI smoke tests verify ABI and failure paths; full address resolution requires a game runtime and database.
+GitHub Actions compiles Flash with Apache Flex, runs C++ gesture tests, builds pinned CommonLibF4 and smoke-tests the isolated RD resolver. Canonical version is src/Version.h; native F4SE metadata uses the numeric core (1.0.0), while log and ZIP retain the alpha suffix. RD manifest and release tags are checked against the canonical version. Alpha tags publish pre-releases. Build jobs have read-only repository permissions; only the tag-gated release job can publish. The historical branch name dev/v0.8.0 is not a package version. RD CI smoke tests verify ABI and failure paths; full address resolution requires a game runtime and database.

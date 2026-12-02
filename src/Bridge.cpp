@@ -56,6 +56,12 @@ namespace Bridge
 				a_params.retVal->SetMember("showTouchProbe", Scaleform::GFx::Value(cfg.showTouchProbe));
 				a_params.retVal->SetMember("pipboyTabsCompatibility", Scaleform::GFx::Value(cfg.pipboyTabsCompatibility));
 				a_params.retVal->SetMember("continuousTabSwipe", Scaleform::GFx::Value(cfg.continuousTabSwipe));
+				a_params.retVal->SetMember("slideEnabled", Scaleform::GFx::Value(cfg.slideEnabled));
+				a_params.retVal->SetMember("slideMainPages", Scaleform::GFx::Value(cfg.slideMainPages));
+				a_params.retVal->SetMember("slideSubtabs", Scaleform::GFx::Value(cfg.slideSubtabs));
+				a_params.retVal->SetMember("slideFollow", Scaleform::GFx::Value(cfg.slideFollow));
+				a_params.retVal->SetMember("slideSnapshots", Scaleform::GFx::Value(cfg.slideSnapshots));
+				a_params.retVal->SetMember("slideDurationMs", Scaleform::GFx::Value(double(cfg.slideDurationMs)));
 				a_params.retVal->SetMember("controllerStyle", Scaleform::GFx::Value(cfg.inputStyle==Config::InputStyle::kController));
 			}
 		};
