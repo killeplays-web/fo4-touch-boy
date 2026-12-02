@@ -1969,6 +1969,15 @@ package
 				if(a_kind=="previewHit") return examineHit(p);
 				if(a_kind=="inventoryPreviewPage") return inventoryPage();
 				if(a_kind=="inventoryPreviewHit") return inventoryHit(p);
+				if(a_kind=="inventoryInspectTap") {
+					if(!inventoryHit(p) || confirmationState()) return false;
+					var inspectOwner:Object=currentPipboyPage();
+					var inspectButton:Object=inspectHint(host as DisplayObjectContainer);
+					if(inspectButton) inspectButton.onTextClick(new MouseEvent(MouseEvent.CLICK));
+					else if(inspectOwner && inspectOwner.ProcessUserEvent is Function) inspectOwner.ProcessUserEvent("Inspect",false);
+					else return false;
+					return true;
+				}
 				if(a_kind=="previewRotateStart" || a_kind=="previewRotateStop") {
 					var examine:Object=examineRoot(menuRoot() as DisplayObjectContainer);
 					var rotateFn:String=a_kind=="previewRotateStart"?"StartRotate3DItem":"EndRotate3DItem";
