@@ -28,9 +28,14 @@ jobs:
           $source = Get-Content src/Version.h -Raw
           if ($source -notmatch '#define FO4TB_VERSION "([^"]+)"') { throw "Canonical version missing" }
           $version = $Matches[1]
-          if ($version -notmatch '^(\d+\.\d+\.\d+)(?:[-+].*)?          $manifest = Get-Content rd/vcpkg.json -Raw | ConvertFrom-Json
+          if ($version -notmatch '^(\d+\.\d+\.\d+)(?:[-+].*)?$') { throw "Invalid canonical version" }
+          $numericVersion = $Matches[1]
+          $xmake = Get-Content xmake.lua -Raw
+          if ($xmake -notmatch 'set_version\("([^"]+)"\)') { throw "Native version missing" }
+          if ($Matches[1] -ne $numericVersion) { throw "Native DLL metadata version mismatch" }
+          $manifest = Get-Content rd/vcpkg.json -Raw | ConvertFrom-Json
           if ($manifest.'version-string' -ne $version) { throw "RD manifest version mismatch" }
-          if ("${{ github.ref_type }}" -eq "tag" -and "${{ github.ref_name }}" -ne "v$version") { throw "Tag/version mismatch" }
+          if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME -ne "v$version") { throw "Tag/version mismatch" }
           "FO4TB_VERSION=$version" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Download CommonLibF4 (Fallout 4 1.11.240)
