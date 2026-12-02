@@ -114,20 +114,6 @@ namespace Menus
 			StopExamineRotation(menu);
 			g_previewPoints.clear();g_previewRotating=false;g_previewZoom=0;g_previewPeak=0;
 		}
-		void PreviewCursor(RE::ExamineMenu* menu,float x,float y)
-		{
-			auto size=TouchInput::GetClientSize();
-			auto* cursor=RE::MenuCursor::GetSingleton();
-			if(!cursor||size.w<=0||size.h<=0) return;
-			RE::CursorMoveEvent ev{};
-			ev.device=RE::INPUT_DEVICE::kMouse;
-			ev.eventType=RE::INPUT_EVENT_TYPE::kCursorMove;
-			ev.cursorPosX=cursor->minCursorX+static_cast<std::int32_t>(x/size.w*(cursor->maxCursorX-cursor->minCursorX));
-			ev.cursorPosY=cursor->minCursorY+static_cast<std::int32_t>(y/size.h*(cursor->maxCursorY-cursor->minCursorY));
-			// Give native rotation the event before overwriting its previous cursor position.
-			menu->OnCursorMoveEvent(&ev);
-			cursor->cursorPosX=ev.cursorPosX;cursor->cursorPosY=ev.cursorPosY;
-		}
 		bool ExamineTouch(const Top& top,const TouchInput::Event& e)
 		{
 			auto* menu=static_cast<RE::ExamineMenu*>(top.menu);
@@ -195,6 +181,9 @@ namespace Menus
 			RE::NiPoint3 basePos{},lastPos{};
 			std::map<std::uint32_t,PreviewPoint> points;
 			bool changedScale=false,changedPos=false,stick=false;
+			bool moved=false;
+			std::size_t peak=0;
+			PreviewPoint origin{};
 		} g_inventory;
 		RE::Inventory3DManager* InventoryManager()
 		{
@@ -267,7 +256,9 @@ namespace Menus
 						REX::INFO("preview: captured item model scale {} pos ({},{},{})",mgr->modelScale,mgr->modelPosition.x,mgr->modelPosition.y,mgr->modelPosition.z);
 					}
 				}
-				g_inventory.points[e.id]={nx,ny};return true;
+				if(g_inventory.points.empty()) {g_inventory.origin={e.x,e.y};g_inventory.moved=false;g_inventory.peak=0;}
+				g_inventory.points[e.id]={nx,ny};
+				g_inventory.peak=std::max(g_inventory.peak,g_inventory.points.size());return true;
 			}
 			auto it=g_inventory.points.find(e.id);
 			if(it==g_inventory.points.end()) return false;
@@ -275,10 +266,21 @@ namespace Menus
 			if(e.type==TouchInput::Type::kUp) {
 				g_inventory.points.erase(it);
 				if(g_inventory.stick) InventoryStick(mgr,0,0);
-				g_inventory.stick=false;return true;
+				g_inventory.stick=false;
+				if(g_inventory.points.empty() && g_inventory.peak==1 && !g_inventory.moved &&
+					std::hypot(e.x-g_inventory.origin.x,e.y-g_inventory.origin.y)<=12.0f) {
+					float sx=x,sy=y;
+					if(Bridge::ToStage(top.menu,tune.menuW,tune.menuH,sx,sy) &&
+						Bridge::Send(top.menu,"inventoryInspectTap",sx,sy,0,0,0,0,0,0)) {
+						if(Config::Get().logInput) REX::INFO("preview: captured model tap requested inspect");
+					}
+				}
+				return true;
 			}
+			if(std::hypot(e.x-g_inventory.origin.x,e.y-g_inventory.origin.y)>12.0f) g_inventory.moved=true;
+			if(g_inventory.peak==1 && !g_inventory.moved) return true;
 			const auto old=it->second;
-			if(g_inventory.points.size()==1) {
+			if(g_inventory.points.size()==1 && g_inventory.peak==1) {
 				g_inventory.stick=InventoryStick(mgr,(nx-old.x)*16,(old.y-ny)*16) || g_inventory.stick;
 			} else if(g_inventory.points.size()==2) {
 				if(g_inventory.stick) {InventoryStick(mgr,0,0);g_inventory.stick=false;}
