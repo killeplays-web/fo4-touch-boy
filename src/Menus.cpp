@@ -225,7 +225,10 @@ namespace Menus
 			if(e.type==TouchInput::Type::kCancel) {
 				bool captured=!g_inventory.points.empty();ResetInventory(true);return captured;
 			}
-			if(g_inventory.item && !SameInventory(mgr)) ResetInventory(false);
+			if(g_inventory.item && !SameInventory(mgr)) {
+				const bool captured=!g_inventory.points.empty();ResetInventory(false);
+				if(captured && e.type!=TouchInput::Type::kDown) return true;
+			}
 			if(!mgr || !mgr->itemBase || !mgr->loadedModels.size() || mgr->queueShowItem ||
 				mgr->disableInputUserCount>0 || !mgr->modelPositionInScreenCoords ||
 				!std::isfinite(mgr->modelScale) || mgr->modelScale<=0 ||
@@ -278,10 +281,11 @@ namespace Menus
 				return true;
 			}
 			if(std::hypot(e.x-g_inventory.origin.x,e.y-g_inventory.origin.y)>12.0f) g_inventory.moved=true;
-			if(g_inventory.peak==1 && !g_inventory.moved) return true;
+			if(g_inventory.peak==1 && !g_inventory.moved) {it->second={nx,ny};return true;}
 			const auto old=it->second;
 			if(g_inventory.points.size()==1 && g_inventory.peak==1) {
-				g_inventory.stick=InventoryStick(mgr,(nx-old.x)*16,(old.y-ny)*16) || g_inventory.stick;
+				const float dx=nx-old.x,dy=old.y-ny;
+				g_inventory.stick=InventoryStick(mgr,dx*16,dy*16) || g_inventory.stick;
 			} else if(g_inventory.points.size()==2) {
 				if(g_inventory.stick) {InventoryStick(mgr,0,0);g_inventory.stick=false;}
 				auto other=g_inventory.points.begin();if(other==it) ++other;
@@ -832,7 +836,7 @@ namespace Menus
 			}
 
 			const auto identity=reinterpret_cast<std::uintptr_t>(top.menu);
-			if(identity!=g_gestureIdentity || top.name!=g_gestureMenu) {
+			if(changed || identity!=g_gestureIdentity || top.name!=g_gestureMenu) {
 				if(g_gestureIdentity && !g_gestureMenu.empty()) {
 					if(auto* ui=RE::UI::GetSingleton()) {
 						auto prev=ui->GetMenu(g_gestureMenu);
@@ -848,7 +852,7 @@ namespace Menus
 				g_gestureMenu=top.menu?top.name:std::string{};
 				g_gestures.Reset();g_turning=false;g_lockFingers.clear();
 				ResetNavigation();
-				g_mapCapture=false;g_mapContacts.clear();g_mapCanceled=false;g_screenGestureValid=false;
+				g_mapCapture=false;g_mapContacts.clear();g_mapCanceled=false;g_screenGestureValid=false;g_swipeCaptured=false;
 				ResetInventory(true);ClearExamine(nullptr);Pad::ClearPrompt();
 			}
 			GameplayTouch(gameplayAllowed,now);
