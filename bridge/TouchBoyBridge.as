@@ -107,6 +107,7 @@ package
 		private var mapMoved:Boolean=false;
 		private var mapStart:int=0;
 		private var mapTapPoint:Point;
+		private var mapCenterJob:Object;
 		private var mapTapHolder:Object;
 		private var mapTapTime:int=0;
 		private var barterSwipe:Object;
@@ -187,7 +188,7 @@ package
 		}
 		private function resetSession():void
 		{
-			clearMap();resetMapTap();releaseGesture();
+			cancelMapCenter();clearMap();resetMapTap();releaseGesture();
 			seenQuantity=new Dictionary(true);quantitySeen=false;
 			if(probe) probe.visible=false;
 		}
@@ -1873,10 +1874,68 @@ package
 		{
 			mapTapPoint=null;mapTapHolder=null;mapTapTime=0;
 		}
+		private function cancelMapCenter():void
+		{
+			mapCenterJob=null;
+		}
+		private function scheduleMapCenter(holder:Object,selected:Object,mask:DisplayObject,p:Point,now:int):void
+		{
+			if(!holder || !selected || !mask || !("clip" in selected) || !("arrayIndex" in selected)) return;
+			var d:DisplayObject=holder as DisplayObject,clip:DisplayObject=selected.clip as DisplayObject;
+			if(!d || !d.parent || !shown(clip) || !clip.parent || !shown(mask) || !(holder.MoveMap is Function)) return;
+			var origin:Point=clip.localToGlobal(new Point());
+			// Do not center an old highlight if native mouse selection has not refreshed.
+			if(Point.distance(origin,p)>48) return;
+			var bounds:Rectangle=mask.getBounds(stage);
+			var dest:Point=d.parent.globalToLocal(new Point(bounds.x+bounds.width*.5,bounds.y+bounds.height*.5));
+			var from:Point=d.parent.globalToLocal(origin);
+			var dx:Number=dest.x-from.x,dy:Number=dest.y-from.y;
+			if(!isFinite(dx) || !isFinite(dy) || Math.sqrt(dx*dx+dy*dy)<2) return;
+			mapCenterJob={holder:holder,mask:mask,clip:clip,index:selected.arrayIndex,
+				parent:d.parent,page:currentPipboyPage(),scale:Number(holder.mapScale),
+				x:d.x,y:d.y,dx:dx,dy:dy,from:from,due:now+420,start:-1,progress:0};
+		}
+		private function advanceMapCenter():void
+		{
+			var j:Object=mapCenterJob;
+			if(!j) return;
+			try {
+				var holder:Object=j.holder,d:DisplayObject=holder as DisplayObject;
+				var page:Object=currentPipboyPage(),root:Object=menuRoot();
+				if(!stage || mapCount || !page || page!==j.page || !root || !root.DataObj ||
+					(int(root.DataObj.CurrentTab)==1?page.LocalMapHolder_mc:page.WorldMapHolder_mc)!==holder ||
+					!shown(d) || d.parent!==j.parent || !shown(j.mask as DisplayObject) || holder.disableInput ||
+					!holder.mapLoaded || mapDialog() || activeQuantity() ||
+					Math.abs(Number(holder.mapScale)-j.scale)>.00001 ||
+					Math.abs(d.x-j.x)>.5 || Math.abs(d.y-j.y)>.5) {cancelMapCenter();return;}
+				var now:int=getTimer();
+				if(now<j.due) return;
+				if(j.start<0) {
+					var selection:Object=holder.selectedMarkerInfo;
+					if(!selection || selection.arrayIndex!=j.index) {cancelMapCenter();return;}
+					j.start=now;
+				}
+				var t:Number=Math.min(1,Math.max(0,(now-j.start)/260));
+				var eased:Number=t*t*(3-2*t);
+				var step:Number=eased-j.progress;
+				if(step<=0) return;
+				var oldX:Number=d.x,oldY:Number=d.y;
+				holder.MoveMap(j.dx*step,j.dy*step);
+				j.x=d.x;j.y=d.y;j.progress=eased;
+				// Follow the location rather than letting the stationary mouse
+				// accidentally highlight a different marker while the map moves.
+				var anchor:Point=j.parent.localToGlobal(new Point(j.from.x+d.x-oldX,j.from.y+d.y-oldY));
+				j.from.x+=d.x-oldX;j.from.y+=d.y-oldY;
+				if(helper) helper.MoveMouse(anchor.x,anchor.y);
+				if(t>=1 || mapCenterJob!==j) cancelMapCenter();
+			} catch(e:Error) {cancelMapCenter();log("map: centering canceled: "+e.toString());}
+		}
 		private function mapTap(p:Point):void
 		{
 			var now:int=getTimer();
 			var twice:Boolean=mapTapPoint && mapTapHolder==mapTarget && now-mapTapTime<=420 && Point.distance(mapTapPoint,p)<=32;
+			var oldSelection:Object=mapTarget?mapTarget.selectedMarkerInfo:null;
+			var oldIndex:Number=oldSelection?Number(oldSelection.arrayIndex):-1;
 			if(!helper || !helper.MoveMouse(p.x,p.y)) {resetMapTap();return;}
 			// The native map makes bCanPlaceMarker false over a fast-travel
 			// destination because A is shared. A touch double-tap is instead
@@ -1887,7 +1946,7 @@ package
 				(selected != null && mapTarget.bCanFastTravel &&
 				 mapTarget.GetMouseWorldCoords is Function && mapTarget.HasPlayerSetMarker is Function);
 			if(twice && canMark) {
-				resetMapTap();
+				cancelMapCenter();resetMapTap();
 				mapTarget.dispatchEvent(new Event("MapHolder:set_custom_marker",true,true));
 				log("map: double-tap custom marker (location highlighted="+(selected!=null)+")");
 				return;
@@ -1896,6 +1955,7 @@ package
 			// fast travel while a second tap could be intended to place a marker.
 			// The native Fast Travel prompt and physical controller remain intact.
 			mapTapPoint=p.clone();mapTapHolder=mapTarget;mapTapTime=now;
+			if(selected && !twice && Number(selected.arrayIndex)!=oldIndex) scheduleMapCenter(mapTarget,selected,mapMask,p,now);
 		}
 
 		private function currentMap(p:Point):Object
@@ -2060,6 +2120,7 @@ package
 		private function mapContact(kind:String,p:Point,id:String,raw:Point):Boolean
 		{
 			if(kind=="contactDown") {
+				cancelMapCenter();
 				if(!mapCount) {
 					mapTarget=currentMap(p);
 					if(!mapTarget) {mapMask=null;return false;}
@@ -2150,6 +2211,7 @@ package
 					if(a_kind=="contactDown") drawProbe(p);
 					return mapContact(a_kind,p,String(uint(a_dx)),new Point(a_vx,a_vy));
 				}
+				if(a_kind=="mapCenterCancel") {cancelMapCenter();return true;}
 				if(a_kind=="mapPageActive") return mapPageActive();
 				if(a_kind=="navCanStart") return navCanStart(p) && !confirmationState();
 				if(a_kind=="navGlobalAllowed") return navAllowed() && !confirmationState();
@@ -2185,6 +2247,7 @@ package
 					return false;
 				}
 				if(a_kind=="begin") {
+					cancelMapCenter();
 					// Finish previous gesture before starting another; retain
 					// the velocity flag until existing fling-stop logic sees it.
 					releaseGesture(true);
@@ -2766,6 +2829,7 @@ package
 			if(perkGesture && (!perkGesture.grid.stage || !perkGesture.grid.visible ||
 				(perkGesture.ended && getTimer()-perkGesture.endMs>350))) perkGesture=null;
 			if(mapTapPoint && (getTimer()-mapTapTime>420 || !mapPageActive())) resetMapTap();
+			advanceMapCenter();
 			flushMapPinch();
 			flushScroll();
 			if (velocity == 0) {

@@ -959,6 +959,11 @@ namespace Menus
 				}
 			}
 			if(g_hiddenCursor && (top.name!="PipboyMenu" || Pad::StickActivity()!=g_cursorStickActivity || !Bridge::Send(top.menu,"mapPageActive",0,0,0,0,0,0,0,0))) RestoreMapCursor();
+			static std::uint32_t lastMapStickActivity=0;
+			const auto currentStickActivity=Pad::StickActivity();
+			if(top.name=="PipboyMenu" && currentStickActivity!=lastMapStickActivity)
+				Bridge::Send(top.menu,"mapCenterCancel",0,0,0,0,0,0,0,0);
+			lastMapStickActivity=currentStickActivity;
 
 
 			// Put the game's cursor under the finger before this frame's input (the click) is processed. In Gaming
@@ -999,6 +1004,8 @@ namespace Menus
 					continue;  // real mouse / trackpad: the game handles it as always
 				}
 				if(top.name=="LoadingMenu") continue;
+				if(top.name=="PipboyMenu" && e.type==TouchInput::Type::kDown)
+					Bridge::Send(top.menu,"mapCenterCancel",0,0,0,0,0,0,0,0);
 				if(top.name=="PipboyMenu" && ControllerStyle() && e.primary && e.type==TouchInput::Type::kDown && !g_mapCapture && g_navOwned.empty()) {
 					const bool stableMap=top.menu && Bridge::Send(top.menu,"mapPageActive",0,0,0,0,0,0,0,0);
 					ScreenMap::BeginGesture(stableMap);
