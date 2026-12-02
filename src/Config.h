@@ -37,8 +37,8 @@ namespace Config
 		float                 lockOpenAngle{ 90.0f };    // lock angle when fully turned (open)
 		CursorMode            cursorMode{ CursorMode::kOverride };
 		GameplayMouse         gameplayMouse{ GameplayMouse::kBlockTouch };
-		int gameplayTap{0}; // 0 none, 1 Pip-Boy, 2 fire
-		int gameplayHold{1};
+		int gameplayTap{1}; // 0 none, 1 Pip-Boy tap, 2 Pip-Boy hold (light)
+		int gameplayHold{2};
 		bool gameplaySwap{false};
 		bool hideMapCursor{true};
 		float                 touchJumpPx{ 48.0f };   // cursor jump that marks a new finger
