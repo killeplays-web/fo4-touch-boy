@@ -43,6 +43,9 @@ namespace Menus
 		std::mutex            g_openLock;
 		std::set<std::string> g_open;  // touch menus currently open
 		std::atomic<int>      g_openCount{ 0 };
+		std::atomic<bool> g_modalBlocked{false};
+		std::atomic<std::uint32_t> g_transition{0};
+		std::uint32_t g_seenTransition=0;
 		std::atomic<bool>     g_loadingPreview{ false };
 		using LoadingAccept_t=bool (*)(RE::BSInputEventUser*,const RE::InputEvent*);
 		LoadingAccept_t g_loadingAccept=nullptr;
@@ -756,7 +759,7 @@ namespace Menus
 		bool GameplayAllowed(const Top& top)
 		{
 			const auto& cfg=Config::Get();
-			if(!cfg.enabled || !ControllerStyle() || (!cfg.gameplayTap && !cfg.gameplayHold) || top.menu || AnyTouchMenuOpen() || g_loadingPreview.load()) return false;
+			if(g_modalBlocked.load() || !cfg.enabled || !ControllerStyle() || (!cfg.gameplayTap && !cfg.gameplayHold) || top.menu || AnyTouchMenuOpen() || g_loadingPreview.load()) return false;
 			auto* ui=RE::UI::GetSingleton();auto* map=RE::ControlMap::GetSingleton();
 			return ui && map && !ui->menuMode && !map->byTextEntryCount && !ui->GetMenuOpen("Console") &&
 				!ui->GetMenuOpen("PauseMenu") && !ui->GetMenuOpen("MainMenu") && !ui->GetMenuOpen("LoadingMenu");
@@ -792,7 +795,11 @@ namespace Menus
 			const auto top = TopTouchMenu();
 			const auto now = TouchInput::NowMs();
 			UpdateMenuState(top);
-			const bool gameplayAllowed=GameplayAllowed(top);
+			const auto transition=g_transition.load();
+			const bool changed=transition!=g_seenTransition;
+			g_seenTransition=transition;
+			if(changed) {g_events.clear();g_gameplayGestures.Reset();g_gameplayContact=0;g_gestures.Reset();Pad::ClearPulses();}
+			const bool gameplayAllowed=!changed && GameplayAllowed(top);
 			if(g_hiddenCursor && (top.name!="PipboyMenu" || Pad::StickActivity()!=g_cursorStickActivity || !Bridge::Send(top.menu,"mapPageActive",0,0,0,0,0,0,0,0))) RestoreMapCursor();
 
 
@@ -989,7 +996,7 @@ namespace Menus
 			ProcessTouch();
 			// Controller style: Gaming Mode's click for a finger must not reach the menus (it would also flip the
 			// prompts to keyboard and mouse); the plugin does the tap itself.
-			if (a_queue && (g_loadingPreview.load() || (ControllerStyle() && TouchInput::FingerActive(Config::Get().touchHoldMs) && AnyTouchMenuOpen()))) {
+			if (a_queue && (g_loadingPreview.load() || (ControllerStyle() && TouchInput::FingerActive(Config::Get().touchHoldMs) && (AnyTouchMenuOpen() || g_modalBlocked.load())))) {
 				InputBlock::CallWithoutMouse(g_uiInput, a_this, a_queue);
 				return;
 			}
@@ -1043,7 +1050,9 @@ namespace Menus
 						REX::INFO("loading: drag only, native mouse filter={}",g_loadingAccept!=nullptr);
 					}
 				}
-				if (Config::IsTouchMenu(name) || name=="Console" || name=="PauseMenu" || name=="MainMenu") {Pad::SetGameplayAllowed(false);Pad::ClearPulses();}
+				if(name!="HUDMenu" && name!="CursorMenu" && name!="ButtonBarMenu" && name!="ActorWidgets" && name!="MWB_AmmoCheck") {
+					++g_transition;Pad::SetGameplayAllowed(false);Pad::ClearPulses();
+				}
 				if (!Config::IsTouchMenu(name)) {
 					return RE::BSEventNotifyControl::kContinue;
 				}
@@ -1083,9 +1092,7 @@ namespace Menus
 
 	Top TopTouchMenu()
 	{
-		if (g_openCount.load() == 0) {
-			return {};
-		}
+		g_modalBlocked=false;
 		auto* ui = RE::UI::GetSingleton();
 		if (!ui) {
 			return {};
@@ -1100,9 +1107,9 @@ namespace Menus
 			if (Config::IsTouchMenu(name)) {
 				return { menu, std::move(name), ui->menuStack[i] };
 			}
-			if (name == "Console" || name == "PauseMenu" || name == "MainMenu") {
-				return {};  // something not touch-enabled is above: leave it alone
-			}
+			if(name=="HUDMenu" || name=="CursorMenu" || name=="ButtonBarMenu" || name=="ActorWidgets" || name=="MWB_AmmoCheck") continue;
+			g_modalBlocked=true;
+			return {}; // Unknown interactive layer: never fall through.
 		}
 		return {};
 	}
@@ -1115,7 +1122,7 @@ namespace Menus
 
 	bool InjectClicks()
 	{
-		return g_inject.load();
+		return g_inject.load() && !g_modalBlocked.load();
 	}
 
 	bool LoadingPreviewActive()
