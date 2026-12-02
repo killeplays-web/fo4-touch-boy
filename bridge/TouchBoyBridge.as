@@ -56,6 +56,9 @@ package
 		private var perkGesture:Object;
 		private var menuGesture:Object;
 		private var promptAtDown:Object;
+		private var confirmationAtDown:Object;
+		private var confirmationCaptured:Boolean=false;
+		private var confirmationChoice:Object;
 
 		private var target:Object = null;     // what this gesture scrolls
 		private var targetKind:int = 0;       // 1 list, 2 text, 3 wheel
@@ -171,6 +174,7 @@ package
 			navStart=null;navPage=null;navAxis=0;navDX=navDY=0;navCommitted=false;
 			bookStart=null;bookOutside=false;newAtDown=null;barterSwipe=null;inventoryFocusChanged=false;
 			mapDialogAtDown=null;mapDialogOutside=false;resetNavRepeat();
+			confirmationAtDown=null;confirmationChoice=null;confirmationCaptured=false;
 			if(!keepFling || velocity==0) releaseScroll();
 			releasePending=false;
 			swallowClick=false;
@@ -1222,6 +1226,49 @@ package
 			for(var n:DisplayObject=o;n;n=n.parent) if(!n.visible || n.alpha<=0) return false;
 			return true;
 		}
+		// Only inspect known modal holders and active focus ancestors; no full
+		// movie-tree scan on idle frames. Unknown modal state consumes touch.
+		private function confirmationState():Object
+		{
+			var root:Object=menuRoot(),page:Object=currentPipboyPage();
+			var map:Object=mapDialog();
+			if(map) return {kind:"map",owner:map.page,panel:map.box};
+			var q:Object=activeQuantity();
+			if(q) return {kind:"quantity",owner:quantityOwner(q),panel:q};
+			var perk:Object=perkRoot(root as DisplayObjectContainer);
+			if(perk && perkConfirming(perk)) return {kind:"perk",owner:perk,panel:perk.PerkInfo_mc};
+			for each(var owner:Object in [root,page,host]) {
+				if(!owner) continue;
+				if(getQualifiedClassName(owner).indexOf("MessageBoxMenu")>=0 ||
+					getQualifiedClassName(owner).indexOf("ExamineConfirmMenu")>=0)
+					return {kind:"native",owner:owner,panel:owner};
+				for each(var name:String in ["ConfirmPanel_mc","ConfirmationPanel_mc","ConfirmMenu_mc",
+					"MessageBox_mc","MessageHolder_mc","ModalFadeRect_mc","RemapPrompt_mc","BlackLoading_mc"]) {
+					var d:DisplayObject=childNamed(owner,name);
+					if(!shown(d)) continue;
+					if(name=="MessageHolder_mc" && d is DisplayObjectContainer && !DisplayObjectContainer(d).numChildren) continue;
+					return {kind:name=="ConfirmPanel_mc" && mainRoot()?"main":"blocked",
+						owner:owner,panel:d,frame:d is MovieClip?MovieClip(d).currentFrame:0,
+						state:"confirmState" in d?String(Object(d).confirmState):""};
+				}
+				if("MessageBoxIsActive" in owner && owner.MessageBoxIsActive)
+					return {kind:"blocked",owner:owner,panel:null};
+			}
+			return null;
+		}
+		private function sameConfirmation(a:Object,b:Object):Boolean
+		{
+			if(!a || !b) return !a && !b;
+			return a.kind==b.kind && a.owner===b.owner && a.panel===b.panel &&
+				a.frame==b.frame && a.state==b.state;
+		}
+		private function confirmationEntry(c:Object,p:Point):Object
+		{
+			if(!c || c.kind!="native") return null;
+			var hit:Object=entryAt(c.panel as DisplayObjectContainer,p,0);
+			if(!hit || !hit.list.entryList || hit.index<0 || hit.index>=hit.list.entryList.length) return null;
+			return {list:hit.list,index:hit.index,data:hit.list.entryList[hit.index]};
+		}
 		private function mainState(root:Object):String
 		{
 			var sig:String="";
@@ -1897,8 +1944,18 @@ package
 					// the velocity flag until existing fling-stop logic sees it.
 					releaseGesture(true);
 					drawProbe(p);
+					if(controllerStyle) {
+						confirmationCaptured=true;confirmationAtDown=confirmationState();
+						confirmationChoice=confirmationEntry(confirmationAtDown,p);
+						if(confirmationAtDown && (confirmationAtDown.kind=="blocked" || confirmationAtDown.kind=="native")) {releaseScroll();return true;}
+					}
 				}
 				if(a_kind=="end") {releasePending=true;releasedAt=getTimer();}
+				if(controllerStyle && a_kind!="begin" && confirmationCaptured &&
+					(!sameConfirmation(confirmationAtDown,confirmationState()) ||
+					(confirmationAtDown && (confirmationAtDown.kind=="blocked" || confirmationAtDown.kind=="native")))) {
+					releaseScroll();if(a_kind=="dragStart" || a_kind=="drag" || a_kind=="longPress") swallowClick=true;return true;
+				}
 				if(controllerStyle) {
 					if(a_kind=="begin") {
 						var main:Object=mainRoot(),fav:Object=favoritesRoot();
@@ -2060,6 +2117,21 @@ package
 			try {
 				var p:Point = toStage(a_x, a_y, a_clientW, a_clientH);
 				// Modal, header and button prompts outrank item lists.
+				if(controllerStyle) {
+					var currentConfirmation:Object=confirmationState();
+					if(!confirmationCaptured || !sameConfirmation(confirmationAtDown,currentConfirmation)) return 3;
+					if(currentConfirmation && currentConfirmation.kind=="blocked") return 3;
+					if(currentConfirmation && currentConfirmation.kind=="native") {
+						var choiceNow:Object=confirmationEntry(currentConfirmation,p);
+						if(!swallowClick && choiceNow && confirmationChoice && choiceNow.list===confirmationChoice.list &&
+							choiceNow.index==confirmationChoice.index && choiceNow.data===confirmationChoice.data &&
+							!choiceNow.list.disableInput && !choiceNow.list.disableSelection && choiceNow.list.onEntryPress is Function) {
+							choiceNow.list.selectedIndex=choiceNow.index;
+							if(int(choiceNow.list.selectedIndex)==choiceNow.index) choiceNow.list.onEntryPress(new MouseEvent(MouseEvent.CLICK));
+						}
+						return 3;
+					}
+				}
 				if(swallowClick) { swallowClick=false;perkGesture=null;return 3; }
 				var mainMenu:Object=controllerStyle?mainRoot():null,favMenu:Object=controllerStyle?favoritesRoot():null;
 				if(mainMenu || favMenu) return menuTap(mainMenu?mainMenu:favMenu,p);
