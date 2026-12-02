@@ -11,6 +11,7 @@
 #include <Windows.h>
 
 #include <cctype>
+#include <atomic>
 #include <algorithm>
 #include <cmath>
 #include <deque>
@@ -40,7 +41,9 @@ namespace Pad
 
 		GetState_t g_getState = nullptr;    // XInputGetState
 		GetState_t g_getStateEx = nullptr;  // ordinal 100 (XInputGetStateEx), same layout
-		bool       g_installed = false;
+		std::atomic<bool> g_installed{false};
+		std::atomic<std::uint32_t> g_stickActivity{0};
+		std::atomic<bool> g_gameplayAllowed{false};
 
 		struct Pulse
 		{
@@ -50,6 +53,8 @@ namespace Pad
 			bool          started = false;
 			BYTE lt=0,rt=0;
 			std::uint32_t holdMs=70;
+			bool gameplay=false;
+			std::uint32_t queuedAt=0;
 		};
 		std::mutex        g_lock;
 		std::deque<Pulse> g_pulses;
@@ -77,9 +82,9 @@ namespace Pad
 		Pulse Current()
 		{
 			const auto now = TouchInput::NowMs();
-			if(!Menus::AnyTouchMenuOpen()) {g_pulses.clear();return {};}
 			while (!g_pulses.empty()) {
 				auto& p = g_pulses.front();
+				if(p.gameplay ? (!g_gameplayAllowed.load() || Menus::AnyTouchMenuOpen() || (!p.started && now-p.queuedAt>250)) : !Menus::AnyTouchMenuOpen()) {g_pulses.pop_front();continue;}
 				if (!p.started) {
 					p.started = true;
 					p.downUntil = now + p.holdMs;
@@ -101,6 +106,7 @@ namespace Pad
 			if (a_result != ERROR_SUCCESS || !a_state) {
 				return a_result;
 			}
+			if(std::abs(int(a_state->pad.sThumbLX))>9000 || std::abs(int(a_state->pad.sThumbLY))>9000 || std::abs(int(a_state->pad.sThumbRX))>9000 || std::abs(int(a_state->pad.sThumbRY))>9000) ++g_stickActivity;
 			std::scoped_lock l{g_lock};
 			const auto pulse = Current();
 			const auto add=pulse.buttons;
@@ -235,6 +241,18 @@ namespace Pad
 		g_promptAxes={};g_promptTime=0;
 	}
 
+	std::uint32_t StickActivity(){return g_stickActivity.load();}
+	void SetGameplayAllowed(bool allowed){g_gameplayAllowed.store(allowed);}
+	bool PressGameplay(int action)
+	{
+		if(!g_installed || !g_gameplayAllowed || Menus::AnyTouchMenuOpen() || (action!=1 && action!=2)) return false;
+		std::scoped_lock l{g_lock};
+		if(!g_gameplayAllowed || Menus::AnyTouchMenuOpen()) return false;
+		if(!g_pulses.empty()) return false; // never queue delayed gameplay actions
+		Pulse p{};p.gameplay=true;p.queuedAt=TouchInput::NowMs();p.holdMs=70;
+		if(action==1) p.buttons=kB;else p.rt=255;
+		g_pulses.push_back(p);return true;
+	}
 	bool Installed()
 	{
 		return g_installed;

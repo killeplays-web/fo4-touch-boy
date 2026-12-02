@@ -17,6 +17,7 @@
 #include <RE/P/PipboyManager.h>
 #include <RE/T/ThumbstickEvent.h>
 #include <RE/C/ControlMap.h>
+#include <RE/C/CursorMenu.h>
 
 #include <cmath>
 #include <numbers>
@@ -55,6 +56,12 @@ namespace Menus
 		}
 
 		Gestures::Recognizer       g_gestures;
+		Gestures::Recognizer       g_gameplayGestures;
+		std::uint32_t g_gameplayContact=0;
+		Scaleform::Ptr<Scaleform::GFx::Movie> g_hiddenCursor;
+		bool g_savedCursorVisible=false;
+		std::uint32_t g_cursorStickActivity=0;
+		float g_mapCursorStartX=0,g_mapCursorStartY=0;
 		std::uintptr_t             g_gestureIdentity=0; // comparison only, never dereferenced
 		std::string                g_gestureMenu;  // menu the current gesture started in
 		std::vector<TouchInput::Event> g_events;
@@ -88,9 +95,17 @@ namespace Menus
 		float g_previewZoom=0;
 		std::size_t g_previewPeak=0;
 		PreviewPoint g_previewOrigin{};
+		void StopExamineRotation(RE::ExamineMenu* menu)
+		{
+			if(g_previewRotating && menu) {
+				Bridge::Send(menu,"previewRotateStop",0,0,0,0,0,0,0,0);
+				menu->SetMouseRotation(false);
+			}
+			g_previewRotating=false;
+		}
 		void ClearExamine(RE::ExamineMenu* menu)
 		{
-			if(menu && g_previewRotating) menu->SetMouseRotation(false);
+			StopExamineRotation(menu);
 			g_previewPoints.clear();g_previewRotating=false;g_previewZoom=0;g_previewPeak=0;
 		}
 		void PreviewCursor(RE::ExamineMenu* menu,float x,float y)
@@ -103,8 +118,9 @@ namespace Menus
 			ev.eventType=RE::INPUT_EVENT_TYPE::kCursorMove;
 			ev.cursorPosX=cursor->minCursorX+static_cast<std::int32_t>(x/size.w*(cursor->maxCursorX-cursor->minCursorX));
 			ev.cursorPosY=cursor->minCursorY+static_cast<std::int32_t>(y/size.h*(cursor->maxCursorY-cursor->minCursorY));
-			cursor->cursorPosX=ev.cursorPosX;cursor->cursorPosY=ev.cursorPosY;
+			// Give native rotation the event before overwriting its previous cursor position.
 			menu->OnCursorMoveEvent(&ev);
+			cursor->cursorPosX=ev.cursorPosX;cursor->cursorPosY=ev.cursorPosY;
 		}
 		bool ExamineTouch(const Top& top,const TouchInput::Event& e)
 		{
@@ -125,7 +141,7 @@ namespace Menus
 				g_previewPoints[e.id]={e.x,e.y};
 				g_previewPeak=std::max(g_previewPeak,g_previewPoints.size());
 				if(Config::Get().logInput) REX::INFO("examine: captured contact {}",e.id);
-				if(g_previewRotating) {menu->SetMouseRotation(false);g_previewRotating=false;}
+				StopExamineRotation(menu);
 				g_previewZoom=0;
 				return true;
 			}
@@ -133,15 +149,17 @@ namespace Menus
 			if(it==g_previewPoints.end()) return false;
 			if(e.type==TouchInput::Type::kUp) {
 				g_previewPoints.erase(it);
-				if(g_previewRotating) {menu->SetMouseRotation(false);g_previewRotating=false;}
+				StopExamineRotation(menu);
 				g_previewZoom=0;if(g_previewPoints.empty()) g_previewPeak=0;return true;
 			}
 			const auto old=it->second;
 			if(g_previewPoints.size()==1 && g_previewPeak==1) {
 				if(!g_previewRotating) {
 					if(std::hypot(e.x-g_previewOrigin.x,e.y-g_previewOrigin.y)<6.0f) return true;
-					PreviewCursor(menu,e.x,e.y);
-					menu->SetMouseRotation(true);g_previewRotating=true;
+					PreviewCursor(menu,g_previewOrigin.x,g_previewOrigin.y);
+					g_previewRotating=Bridge::Send(top.menu,"previewRotateStart",0,0,0,0,0,0,0,0);
+					if(!g_previewRotating) {menu->SetMouseRotation(true);g_previewRotating=true;}
+					if(Config::Get().logInput) REX::INFO("examine: native rotate start");
 				}
 				PreviewCursor(menu,e.x,e.y);
 			} else if(g_previewPoints.size()==2 && g_previewPeak==2) {
@@ -719,6 +737,51 @@ namespace Menus
 			bool owned=!g_processing.test_and_set(std::memory_order_acquire);
 			~ProcessingScope(){if(owned) g_processing.clear(std::memory_order_release);}
 		};
+		void RestoreMapCursor()
+		{
+			if(g_hiddenCursor) {g_hiddenCursor->SetVisible(g_savedCursorVisible);g_hiddenCursor=Scaleform::Ptr<Scaleform::GFx::Movie>{};}
+		}
+		void HideMapCursor()
+		{
+			if(!Config::Get().hideMapCursor) return;
+			auto* ui=RE::UI::GetSingleton();
+			auto cursor=ui?ui->GetMenu<RE::CursorMenu>():Scaleform::Ptr<RE::CursorMenu>{};
+			if(!cursor || !cursor->OnStack() || !cursor->uiMovie) return;
+			if(g_hiddenCursor.get()!=cursor->uiMovie.get()) {
+				RestoreMapCursor();g_hiddenCursor=cursor->uiMovie;g_savedCursorVisible=g_hiddenCursor->GetVisible();
+			}
+			g_hiddenCursor->SetVisible(false);g_cursorStickActivity=Pad::StickActivity();
+		}
+		bool GameplayAllowed(const Top& top)
+		{
+			const auto& cfg=Config::Get();
+			if(!cfg.enabled || (!cfg.gameplayTap && !cfg.gameplayHold) || top.menu || AnyTouchMenuOpen() || g_loadingPreview.load()) return false;
+			auto* ui=RE::UI::GetSingleton();auto* map=RE::ControlMap::GetSingleton();
+			return ui && map && !ui->menuMode && !map->byTextEntryCount && !ui->GetMenuOpen("Console") &&
+				!ui->GetMenuOpen("PauseMenu") && !ui->GetMenuOpen("MainMenu") && !ui->GetMenuOpen("LoadingMenu");
+		}
+		void GameplayTouch(bool allowed,std::uint32_t now)
+		{
+			Pad::SetGameplayAllowed(allowed);
+			if(!allowed) {g_gameplayGestures.Reset();g_gameplayContact=0;return;}
+			auto dispatch=[](const std::vector<Gestures::Action>& actions){
+				for(const auto& a:actions) {
+					const int action=a.kind==Gestures::Kind::Tap?Config::Get().gameplayTap:a.kind==Gestures::Kind::LongPress?Config::Get().gameplayHold:0;
+					if(action && Pad::PressGameplay(action) && Config::Get().logInput) REX::INFO("gameplay: touch action {}",action);
+				}
+			};
+			for(const auto& e:g_events) {
+				if(!e.touch) continue;
+				if(e.type==TouchInput::Type::kCancel || (!e.primary && e.type==TouchInput::Type::kDown)) {g_gameplayGestures.Reset();continue;}
+				if(!e.primary) continue;
+				if(e.type==TouchInput::Type::kDown) {g_gameplayContact=e.id;g_gameplayGestures.OnDown(e.x,e.y,e.ms);}
+				else if(e.id==g_gameplayContact && g_gameplayGestures.Down()) {
+					if(e.type==TouchInput::Type::kMove) dispatch(g_gameplayGestures.OnMove(e.x,e.y,e.ms));
+					else if(e.type==TouchInput::Type::kUp) dispatch(g_gameplayGestures.OnUp(e.x,e.y,e.ms));
+				}
+			}
+			if(g_gameplayGestures.Down()) dispatch(g_gameplayGestures.OnTick(now));
+		}
 		void ProcessTouch()
 		{
 			ProcessingScope guard;if(!guard.owned) return;
@@ -728,6 +791,8 @@ namespace Menus
 			const auto top = TopTouchMenu();
 			const auto now = TouchInput::NowMs();
 			UpdateMenuState(top);
+			const bool gameplayAllowed=GameplayAllowed(top);
+			if(g_hiddenCursor && (top.name!="PipboyMenu" || Pad::StickActivity()!=g_cursorStickActivity || !Bridge::Send(top.menu,"mapPageActive",0,0,0,0,0,0,0,0))) RestoreMapCursor();
 
 
 			// Put the game's cursor under the finger before this frame's input (the click) is processed. In Gaming
@@ -758,7 +823,8 @@ namespace Menus
 				g_mapCapture=false;g_mapContacts.clear();g_mapCanceled=false;g_screenGestureValid=false;
 				ResetInventory(true);ClearExamine(nullptr);Pad::ClearPrompt();
 			}
-			if(!top.menu) return; // drained events; gameplay input remains native
+			GameplayTouch(gameplayAllowed,now);
+			if(!top.menu) return;
 
 			for (const auto& e : g_events) {
 				if(top.menu && (!top.menu->OnStack() || TopTouchMenu().menu!=top.menu)) {Pad::ClearPulses();break;}
@@ -796,6 +862,7 @@ namespace Menus
 					if(g_mapCapture) {
 						if(e.type==TouchInput::Type::kDown) g_mapContacts.insert(e.id);
 						if(!g_mapCanceled && mapped) {
+							if(e.type==TouchInput::Type::kMove && std::hypot(x-g_mapCursorStartX,y-g_mapCursorStartY)>4.0f) HideMapCursor();
 							const char* kind=e.type==TouchInput::Type::kDown?"contactDown":e.type==TouchInput::Type::kMove?"contactMove":"contactUp";
 							if(!Bridge::Send(top.menu,kind,x,y,static_cast<float>(e.id),e.primary?1.0f:0.0f,0,0,0,0)) g_mapCanceled=true;
 						} else g_mapCanceled=true;
@@ -807,7 +874,7 @@ namespace Menus
 					}
 					if(mapped && e.primary && e.type==TouchInput::Type::kDown &&
 						Bridge::Send(top.menu,"contactDown",x,y,static_cast<float>(e.id),1,0,0,0,0)) {
-						g_mapCapture=true;g_mapContacts.insert(e.id);g_mapCanceled=false;
+						g_mapCapture=true;g_mapContacts.insert(e.id);g_mapCanceled=false;g_mapCursorStartX=x;g_mapCursorStartY=y;
 						g_gestures.Reset();
 						if(Config::Get().logInput) REX::INFO("map: captured contact {}",e.id);
 						continue;
@@ -975,7 +1042,7 @@ namespace Menus
 						REX::INFO("loading: drag only, native mouse filter={}",g_loadingAccept!=nullptr);
 					}
 				}
-				if (Config::IsTouchMenu(name) || name=="Console" || name=="PauseMenu") Pad::ClearPulses();
+				if (Config::IsTouchMenu(name) || name=="Console" || name=="PauseMenu" || name=="MainMenu") {Pad::SetGameplayAllowed(false);Pad::ClearPulses();}
 				if (!Config::IsTouchMenu(name)) {
 					return RE::BSEventNotifyControl::kContinue;
 				}
@@ -1063,6 +1130,7 @@ namespace Menus
 	void Install()
 	{
 		g_gestures.SetSettings(Config::Get().gestures);
+		g_gameplayGestures.SetSettings(Config::Get().gestures);
 		auto* ui = RE::UI::GetSingleton();
 		if (ui) {
 			ui->RegisterSink<RE::MenuOpenCloseEvent>(&g_menuSink);

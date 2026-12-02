@@ -85,6 +85,12 @@ namespace Config
 		s.lockOpenAngle = Float(L"Lockpick", L"fLockOpenAngle", s.lockOpenAngle);
 		s.cursorMode = static_cast<CursorMode>(std::clamp(Int(L"General", L"iCursorMode", 2), 0, 2));
 		s.gameplayMouse = static_cast<GameplayMouse>(std::clamp(Int(L"General", L"iGameplayMouse", 1), 0, 2));
+		s.gameplayTap=std::clamp(Int(L"General",L"iGameplayTap",0),0,2);
+		s.gameplayHold=std::clamp(Int(L"General",L"iGameplayHold",1),0,2);
+		s.gameplaySwap=Int(L"General",L"bSwapGameplayTapHold",0)!=0;
+		s.hideMapCursor=Int(L"Pipboy",L"bHideMapCursorOnTouch",1)!=0;
+		if(s.gameplaySwap) std::swap(s.gameplayTap,s.gameplayHold);
+		if(s.gameplayTap || s.gameplayHold) s.gameplayMouse=std::max(s.gameplayMouse,GameplayMouse::kBlockTouch);
 		s.pipboyCursor = Int(L"General", L"bPipboyCursor", 1) != 0;
 		s.injectClicks = Int(L"General", L"bInjectClicks", 1) != 0;
 		s.menuClicksAreTouch = Int(L"Touch", L"bMenuClicksAreTouch", 1) != 0;

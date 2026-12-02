@@ -99,6 +99,7 @@ package
 		private var mapTapHolder:Object;
 		private var mapTapTime:int=0;
 		private var barterSwipe:Object;
+		private var inventoryFocusChanged:Boolean=false;
 		private var mapDialogAtDown:Object;
 		private var mapDialogOutside:Boolean=false;
 		private var mapMask:DisplayObject;
@@ -166,7 +167,7 @@ package
 			perkGesture=null;quantityDrag=null;quantityGesture=null;quantitySliderCaptured=false;
 			headerButton=null;headerKind=0;tradeAtDown=null;
 			navStart=null;navPage=null;navAxis=0;navDX=navDY=0;navCommitted=false;
-			bookStart=null;bookOutside=false;newAtDown=null;barterSwipe=null;
+			bookStart=null;bookOutside=false;newAtDown=null;barterSwipe=null;inventoryFocusChanged=false;
 			mapDialogAtDown=null;mapDialogOutside=false;resetNavRepeat();
 			if(!keepFling || velocity==0) releaseScroll();
 			releasePending=false;
@@ -810,10 +811,22 @@ package
 			var exact:Object=defInventoryOwner(root);
 			return exact?exact:tradeOwner(root);
 		}
+		private function findNamedStrip(c:DisplayObjectContainer,name:String,depth:int=0):DisplayObjectContainer
+		{
+			if(!c || depth>4) return null;
+			var direct:DisplayObjectContainer=c.getChildByName(name) as DisplayObjectContainer;
+			if(direct) return direct;
+			for(var i:int=0;i<Math.min(c.numChildren,48);++i) {
+				var child:DisplayObjectContainer=c.getChildAt(i) as DisplayObjectContainer;
+				if(child) {var result:DisplayObjectContainer=findNamedStrip(child,name,depth+1);if(result) return result;}
+			}
+			return null;
+		}
 		private function defStrip(owner:Object,side:Object):DisplayObjectContainer
 		{
 			var player:Boolean=side==owner.PlayerInventory_mc;
 			var strip:DisplayObjectContainer=childNamed(side,player?"my_head":"my_head_c") as DisplayObjectContainer;
+			if(!strip && side) strip=findNamedStrip(side as DisplayObjectContainer,player?"my_head":"my_head_c");
 			if(!strip || !strip.stage || !strip.numChildren || strip.numChildren>128) return null;
 			for(var n:DisplayObject=strip;n;n=n.parent) if(!n.visible || n.alpha<=0) return null;
 			return strip;
@@ -863,7 +876,10 @@ package
 		{
 			var tabs:Array=defTabs(owner,side),selectedIndex:int=-1;
 			// With synchronized tabs, the SWF creates only the player strip.
-			if(!tabs.length && side==owner.ContainerInventory_mc && !defStrip(owner,side)) tabs=defTabs(owner,owner.PlayerInventory_mc);
+			if(!tabs.length && side==owner.ContainerInventory_mc && !defStrip(owner,side)) {
+				// Shared strip is valid only if the installed layout actually synchronizes tabs.
+				log("inventory: no visible vendor strip; trying shared categories");tabs=defTabs(owner,owner.PlayerInventory_mc);
+			}
 			if(!tabs.length) tabs=barterTabs(owner,side);
 			if(tabs.length<2) return false;
 			for(var i:int=0;i<tabs.length;++i) if(tabs[i].selected) {
@@ -940,6 +956,18 @@ package
 			return best;
 		}
 
+		private function focusInventory(hit:Object):Boolean
+		{
+			if(!hit || !hit.list || !hit.list.stage || activeQuantity() ||
+				("MessageBoxIsActive" in hit.owner && hit.owner.MessageBoxIsActive)) return false;
+			if(stage.focus===hit.list && !hit.list.disableInput && !hit.list.disableSelection) return true;
+			var vendor:Boolean=hit.side===hit.owner.ContainerInventory_mc;
+			if(vendor && hit.owner.SwitchToContainerList is Function) hit.owner.SwitchToContainerList(false);
+			else if(hit.owner.ProcessUserEvent is Function) hit.owner.ProcessUserEvent(vendor?"RTrigger":"LTrigger",false);
+			var ok:Boolean=stage.focus===hit.list && !hit.list.disableInput && !hit.list.disableSelection;
+			log("inventory: "+(vendor?"vendor":"player")+" focus="+ok+" disabled="+hit.list.disableInput+" selection="+hit.list.disableSelection);
+			return ok;
+		}
 		private function barterInventory(p:Point):Object
 		{
 			var owner:Object=inventoryCategoryOwner();
@@ -947,6 +975,12 @@ package
 			for each(var side:Object in [owner.PlayerInventory_mc,owner.ContainerInventory_mc]) {
 				var list:DisplayObject=side==owner.PlayerInventory_mc?childNamed(side,"PlayerList_mc"):owner.ContainerList_mc as DisplayObject;
 				if(visibleHit(list,p)) return {owner:owner,side:side,list:list};
+				// DEF_UI can dim/disable the inactive list, but its panel still
+				// has a real viewport. Do not use a fixed screen half.
+				if(list && list.stage && list.visible) {
+					var r:Rectangle=list.getBounds(stage);
+					if(r.width>0 && r.height>0 && r.contains(p.x,p.y)) return {owner:owner,side:side,list:list};
+				}
 			}
 			return null;
 		}
@@ -954,6 +988,7 @@ package
 		private function barterStep(direction:int,p:Point):Boolean
 		{
 			if(!barterSwipe || inventoryCategoryOwner()!=barterSwipe.owner || activeQuantity() || ("MessageBoxIsActive" in barterSwipe.owner && barterSwipe.owner.MessageBoxIsActive)) return false;
+			focusInventory(barterSwipe); // empty category may not permit focus
 			if(barterDirectStep(barterSwipe.owner,barterSwipe.side,direction,p)) return true;
 			var action:Object=barterAction(barterSwipe.owner,barterSwipe.side,direction);
 			if(!action) return false;
@@ -1405,21 +1440,30 @@ package
 			return true;
 		}
 
+		private function findMapDialog(c:DisplayObjectContainer,depth:int=0):Object
+		{
+			if(!c || !c.visible || !c.stage || depth>4) return null;
+			var o:Object=c;
+			if("BGRect_mc" in o && "Body_tf" in o && "List_mc" in o && "buttonArray" in o) return o;
+			for(var i:int=0;i<Math.min(c.numChildren,32);++i) {
+				var child:DisplayObjectContainer=c.getChildAt(i) as DisplayObjectContainer;
+				if(child) {var box:Object=findMapDialog(child,depth+1);if(box) return box;}
+			}
+			return null;
+		}
 		private function mapDialog():Object
 		{
 			var page:Object=currentPipboyPage();
 			if(!page || !("WorldMapHolder_mc" in page) || !("MessageHolder_mc" in page)) return null;
 			var holder:DisplayObjectContainer=page.MessageHolder_mc as DisplayObjectContainer;
-			if(!holder || !holder.visible || !holder.stage) return null;
-			// The loaded PipboyMessageBox owns BGRect_mc, Body_tf and List_mc.
-			for(var i:int=0;i<holder.numChildren;++i) {
-				var box:Object=holder.getChildAt(i);
-				if(box.visible && "BGRect_mc" in box && "Body_tf" in box && "List_mc" in box) {
-					var bg:DisplayObject=childNamed(box,"BGRect_mc");
-					var list:DisplayObject=childNamed(box,"List_mc");
-					if(!bg || !list || !bg.stage || !list.stage) continue;
-					var r:Rectangle=bg.getBounds(stage).union(list.getBounds(stage));
-					r.inflate(8,8);
+			if(!holder || !holder.visible || !holder.stage || !holder.numChildren) return null;
+			// Bethesda adds the loaded SWF root to MessageHolder, not
+			// its inner Menu_mc. Resolve the actual nested message box.
+			var box:Object=findMapDialog(holder);
+			if(box) {
+				var bg:DisplayObject=childNamed(box,"BGRect_mc"),list:DisplayObject=childNamed(box,"List_mc");
+				if(bg && list && bg.stage && list.stage) {
+					var r:Rectangle=bg.getBounds(stage).union(list.getBounds(stage));r.inflate(8,8);
 					if(r.width>0 && r.height>0) return {page:page,box:box,bounds:r};
 				}
 			}
@@ -1677,6 +1721,14 @@ package
 				if(a_kind=="previewHit") return examineHit(p);
 				if(a_kind=="inventoryPreviewPage") return inventoryPage();
 				if(a_kind=="inventoryPreviewHit") return inventoryHit(p);
+				if(a_kind=="previewRotateStart" || a_kind=="previewRotateStop") {
+					var examine:Object=examineRoot(menuRoot() as DisplayObjectContainer);
+					var rotateFn:String=a_kind=="previewRotateStart"?"StartRotate3DItem":"EndRotate3DItem";
+					if(examine && examine.BGSCodeObj && examine.BGSCodeObj[rotateFn] is Function) {
+						examine.BGSCodeObj[rotateFn]();return true;
+					}
+					return false;
+				}
 				if(a_kind=="previewZoomIn" || a_kind=="previewZoomOut") {
 					var obj:Object=examineRoot(menuRoot() as DisplayObjectContainer);
 					var fn:String=a_kind=="previewZoomIn"?"ZoomIn":"ZoomOut";
@@ -1720,6 +1772,7 @@ package
 						bookStart=null;bookOutside=false;newAtDown=null;
 						mapDialogAtDown=mapDialog();mapDialogOutside=false;
 						if(mapDialogAtDown) {
+							log("map: modal captured, nested box="+(mapDialogAtDown.box!=null));
 							mapDialogOutside=mapDialogAtDown.bounds!=null && !mapDialogAtDown.bounds.contains(p.x,p.y);
 							swallowClick=false;return true;
 						}
@@ -1744,8 +1797,12 @@ package
 						if(headerButton) return true;
 						tradeAtDown=tradeHit(p);
 						if(tradeAtDown) {log("trade: captured "+tradeAtDown.kind+" "+tradeAtDown.bounds);return true;}
-						pick(p);
 						barterSwipe=barterInventory(p);
+						if(barterSwipe) {
+							inventoryFocusChanged=stage.focus!==barterSwipe.list;
+							focusInventory(barterSwipe);
+						}
+						pick(p);
 						if(barterSwipe) navStart=p.clone();
 						log("begin at stage (" + int(p.x) + ", " + int(p.y) + "), mouse (" + int(stage.mouseX) + ", "
 							+ int(stage.mouseY) + "), " + candidates + " scrollable(s), target " + describe());
@@ -1864,11 +1921,17 @@ package
 							}
 						} else if(!mapDialogOutside && dialog.bounds && dialog.bounds.contains(p.x,p.y)) {
 							var choice:Object=entryAt(dialog.box as DisplayObjectContainer,p,0);
-							if(choice) {
+							if(choice && choice.list===dialog.box.List_mc && choice.index>=0 &&
+								dialog.box.buttonArray && choice.index<dialog.box.buttonArray.length) {
 								choice.list.selectedIndex=choice.index;
-								if(choice.list.onEntryPress is Function) {choice.list.onEntryPress(new MouseEvent(MouseEvent.CLICK));return 3;}
+								if(int(choice.list.selectedIndex)==choice.index) {
+									// Native map page listens to the message box's bubbling ITEM_PRESS.
+									// Dispatch from the actual list (one event, no duplicate fallback).
+									choice.list.dispatchEvent(new Event("BSScrollingList::itemPress",true,true));
+									log("map: dialog choice "+choice.index);
+								}
 							}
-							mapDialogOutside=false;return 0;
+							mapDialogOutside=false;return 3;
 						}
 					}
 					mapDialogOutside=false;return 3;
@@ -1908,6 +1971,12 @@ package
 				if(prompt) {
 					return invokePrompt(prompt,p);
 				}
+				// Resolve inactive vendor rows only after native focus transfer.
+				var inv:Object=barterInventory(p);
+				if(inv) {
+					inventoryFocusChanged=inventoryFocusChanged || stage.focus!==inv.list;
+					if(!focusInventory(inv)) return 3;
+				}
 				// every list counts here, also one too short to scroll
 				var hit:Object = null;
 				var page:DisplayObjectContainer = currentPipboyPage();
@@ -1923,7 +1992,7 @@ package
 				}
 				var list:Object = hit.list;
 				var where:String = hit.list.name + " (" + getQualifiedClassName(hit.list) + ")";
-				var wasSelected:Boolean=int(list.selectedIndex)==hit.index && stage.focus==list;
+				var wasSelected:Boolean=!inventoryFocusChanged && int(list.selectedIndex)==hit.index && stage.focus==list;
 				if(list is flash.display.InteractiveObject) stage.focus=list as flash.display.InteractiveObject;
 				list.selectedIndex = hit.index;
 				// Native dialog choices are buttons, not inventory entries. A single deliberate tap
@@ -1979,8 +2048,11 @@ package
 					var count:int=("GetClipByIndex" in obj && "numListItems" in obj)?Math.min(512,int(obj.numListItems)):(holder?holder.numChildren:0);
 					for (var j:int = 0; j < count; ++j) {
 						var entry:DisplayObject=("GetClipByIndex" in obj)?obj.GetClipByIndex(j) as DisplayObject:holder.getChildAt(j);
-						if (entry && ("itemIndex" in entry) && int(entry["itemIndex"]) >= 0 && visibleHit(entry,a_p)) {
-							var idx:int=int(entry["itemIndex"]);
+						if (entry && visibleHit(entry,a_p)) {
+							var idx:int=-1;
+							if("itemIndex" in entry) idx=int(entry["itemIndex"]);
+							if(idx<0 && "GetEntryFromClipIndex" in obj && obj.GetEntryFromClipIndex is Function) idx=int(obj.GetEntryFromClipIndex(j));
+							if(idx<0) continue;
 							if("entryList" in obj && (!obj.entryList || idx>=obj.entryList.length)) continue;
 							return { list: child, index: idx };
 						}
