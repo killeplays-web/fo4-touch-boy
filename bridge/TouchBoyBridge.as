@@ -405,9 +405,12 @@ package
                             if(route.allowed && route.exact) dispatchHeaderTab(hdr,route.index);
                             else if(route.allowed && Math.abs(offset)==1) changeTab(offset,false);
                             // Do not synthesize guessed multi-step indexes on virtual tabs.
-						} else if(index>=0 && currentPipboyPage() && currentPipboyPage().TabNames &&
-                            index<currentPipboyPage().TabNames.length && labelKey(currentPipboyPage().TabNames[index]).length)
-                            root.TryToSetTab(index);
+						} else {
+                            var nativePage:Object=currentPipboyPage();
+                            if(index>=0 && nativePage && "TabNames" in nativePage && nativePage.TabNames &&
+                                index<nativePage.TabNames.length && labelKey(nativePage.TabNames[index]).length)
+                                root.TryToSetTab(index);
+                        }
 					}
 				}
 				return int(best.kind);
@@ -2346,7 +2349,8 @@ package
 				if(a_kind=="slideCancel") {if(slide) slide.cancel();return true;}
 				if(a_kind=="slideTrack") {
                     if(!slide || !navAllowed() || confirmationState()) return false;
-                    var trackRoot:Object=menuRoot(),trackPage:Object=currentPipboyPage();
+                    var trackRoot:Object=menuRoot();
+                    var trackPage:DisplayObjectContainer=currentPipboyPage();
                     if(a_dy==0 && pipboyTabsCompatibility) {
                         var trackRoute:Object=subRoute(trackRoot,trackPage,a_dx<0?1:-1);
                         // Do not translate/clip a mod-owned shared page.
