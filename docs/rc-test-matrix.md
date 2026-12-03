@@ -18,3 +18,5 @@ Report Touch Boy log, game runtime, exact artifact and reproduction. For perform
 RC.2 additional loading test: rotate, lift, tap distant positions without dragging, then drag again. Model must not jump/recenter on contact; compare against normal native idle rotation. Test mouse-promoted and native pointer paths, pinch and physical controller. Not tested.
 
 RC.3: cold launch, tap Continue/Load/Settings and a real confirmation, back to title; verify physical controller; lockpick immediately after opening, drag pin from upper sector, rotate lock from side, use two fingers, release and exit. Verify lockpick disabled uses native controls. Not tested.
+
+RC.4: controller-style lockpick, observe actual pin and lock response while dragging. Verify logs `lockpick: XInput delivered` and `lockpick: native pad` desired vs actual angles, release and physical controller. Confirm no virtual axes after close. Native exact angle mapping and torque semantics unverified until Deck test.

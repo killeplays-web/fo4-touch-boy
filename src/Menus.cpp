@@ -48,6 +48,7 @@ namespace Menus
 		std::set<std::string> g_open;  // touch menus currently open
 		std::atomic<int>      g_openCount{ 0 };
 		std::atomic<bool> g_modalBlocked{false};
+        std::atomic<bool> g_lockPadActive{false};
 		std::atomic<std::uint32_t> g_transition{0};
 		std::uint32_t g_seenTransition=0;
 		std::uint32_t g_exitTraceAt=0;
@@ -509,6 +510,7 @@ namespace Menus
 			float    startAngle{ 0 };  // finger angle around the lock when it landed (deg)
 			float    startPick{ 0 };   // pick angle when the pin was grabbed
             float pinDelta{0};
+            bool pinMoved{false};
 			float    lastAngle{ 0 };
 			float    turned{ 0 };      // accumulated clockwise rotation of a lock finger (deg)
 			bool     turning{ false };
@@ -595,7 +597,32 @@ namespace Menus
 			a_angle = std::atan2(dx, -dy) * 180.0f / std::numbers::pi_v<float>;
 		}
 
-		void UpdateTurning(RE::LockpickingMenu* a_lock, const char* a_why)
+		bool UseNativeLockPad() {return ControllerStyle() && Pad::Installed();}
+        void PublishLockPad(RE::LockpickingMenu* lock,std::uint32_t epoch) {
+            if(!UseNativeLockPad() || !Config::Get().lockpickTouch || g_lockFingers.empty() ||
+               !TouchInput::FingerActive(0) || !g_lockPadActive.load() || epoch!=g_transition.load()) {
+                Pad::ClearLock();return;
+            }
+            LockTouchPolicy::Stick pin{};
+            float desired=lock->pickAngle;
+            for(const auto& [id,f]:g_lockFingers) {
+                if(f.role==LockRole::kPin && f.pinMoved && !g_turning && !lock->animating) {
+                    desired=LockTouchPolicy::RelativePin(f.startPick,f.pinDelta);
+                    pin=LockTouchPolicy::PinStick(desired);
+                }
+            }
+            const auto torque=LockTouchPolicy::Torque(g_lockTarget,g_turning,Config::Get().lockFollowsFinger,Config::Get().lockOpenAngle);
+            Pad::DriveLock(epoch,pin.x,pin.y,torque);
+            static std::uint32_t last=0;static unsigned count=0;
+            const auto now=TouchInput::NowMs();
+            if((pin.x!=0 || pin.y!=0 || torque!=0) && now-last>=250 && count<80) {
+                last=now;++count;
+                REX::INFO("lockpick: native pad desiredPin={:.2f} actualPin={:.2f} actualLock={:.2f} torque={:.2f} init={} animating={} nativeTurning={}",
+                    desired,lock->pickAngle,lock->lockAngle,torque,lock->modelsInit,lock->animating,lock->turningLock);
+            }
+        }
+
+        void UpdateTurning(RE::LockpickingMenu* a_lock, const char* a_why)
 		{
 			bool  turning = false;
 			float target = 0;
@@ -610,7 +637,7 @@ namespace Menus
 				return;
 			}
 			g_turning = turning;
-			if (!turning) {
+			if (!turning && !UseNativeLockPad()) {
 				a_lock->turningLock = false;
 			}
 			REX::INFO("lockpick: {} -> {} (lockAngle {:.2f}, pickAngle {:.2f})", a_why,
@@ -667,8 +694,10 @@ namespace Menus
                             if(!g_turning && !lock->animating) {
                                 f.pinDelta+=Wrap(angle-f.lastAngle);
                                 const auto next=LockTouchPolicy::RelativePin(f.startPick,f.pinDelta);
-                                f.pinDelta=next-f.startPick;lock->pickAngle=next;
-                            } else {f.startPick=lock->pickAngle;f.pinDelta=0;}
+                                f.pinDelta=next-f.startPick;
+                                f.pinMoved=true;
+                                if(!UseNativeLockPad()) lock->pickAngle=next;
+                            } else {f.startPick=lock->pickAngle;f.pinDelta=0;f.pinMoved=false;}
                             f.lastAngle=angle;
                         }
 					} else if (f.role == LockRole::kLock && dist > 0.02f * size.h) {
@@ -699,7 +728,7 @@ namespace Menus
             if(a_menu->OnStack()) ProcessTouch(false,a_menu);
 			auto* lock = static_cast<RE::LockpickingMenu*>(a_menu);
 			const bool follow = Config::Get().lockFollowsFinger;
-            const bool ownTurn=g_turning && g_gestureIdentity==reinterpret_cast<std::uintptr_t>(a_menu) && TopTouchMenu().menu==a_menu;
+            const bool ownTurn=!UseNativeLockPad() && g_turning && g_gestureIdentity==reinterpret_cast<std::uintptr_t>(a_menu) && TopTouchMenu().menu==a_menu;
 			if (ownTurn) {
 				lock->turningLock = true;  // held every frame while a finger turns it
 			}
@@ -1185,6 +1214,7 @@ namespace Menus
 			const auto now = TouchInput::NowMs();
 			UpdateMenuState(top);
 			const auto transition=g_transition.load();
+            g_lockPadActive=top.name=="LockpickingMenu" && Config::Get().lockpickTouch && UseNativeLockPad();
 			const bool changed=transition!=g_seenTransition;
 			g_seenTransition=transition;
 			if(changed) {
@@ -1240,7 +1270,7 @@ namespace Menus
 						if(prev && reinterpret_cast<std::uintptr_t>(prev.get())==g_gestureIdentity) {
 							Bridge::Send(prev.get(),"suspend",0,0,0,0,0,0,0,0);
 							if(g_gestureMenu=="ExamineMenu" && prev->OnStack()) ClearExamine(static_cast<RE::ExamineMenu*>(prev.get()));
-							if(g_gestureMenu=="LockpickingMenu" && prev->OnStack() && g_turning) static_cast<RE::LockpickingMenu*>(prev.get())->turningLock=false;
+							if(g_gestureMenu=="LockpickingMenu" && prev->OnStack() && g_turning && !UseNativeLockPad()) static_cast<RE::LockpickingMenu*>(prev.get())->turningLock=false;
 						}
 					}
 				}
@@ -1387,6 +1417,7 @@ namespace Menus
 				}
 			}
 			if (top.menu && top.menu->OnStack() && TopTouchMenu().menu==top.menu) {
+                if(top.name=="LockpickingMenu" && g_lockPadActive.load()) PublishLockPad(static_cast<RE::LockpickingMenu*>(top.menu),transition);
 				if(g_directExamine && top.name=="ExamineMenu") FlushExamineMotion(static_cast<RE::ExamineMenu*>(top.menu));
 				if(top.name=="PipboyMenu" && !g_inventory.points.empty() && !FlushInventoryMotion(InventoryManager())) EndInventoryCapture(top,false);
 				Dispatch(top, g_gestures.OnTick(now));
@@ -1501,7 +1532,7 @@ namespace Menus
 					}
 				}
 				if(name!="HUDMenu" && name!="CursorMenu" && name!="ButtonBarMenu" && name!="ActorWidgets" && name!="MWB_AmmoCheck" && name!="VignetteMenu" && name!="CellOffsetGenerator" && name!="FaderMenu16x10") {
-					++g_transition;Pad::SetGameplayAllowed(false);Pad::ClearPulses();
+					g_lockPadActive=false;++g_transition;Pad::SetGameplayAllowed(false);Pad::ClearPulses();
 				}
 				if (!Config::IsTouchMenu(name)) {
 					return RE::BSEventNotifyControl::kContinue;
@@ -1602,6 +1633,7 @@ namespace Menus
 	}
 
 	std::uint32_t InputEpoch() {return g_transition.load();}
+    bool LockPadActive() {return g_lockPadActive.load();}
 	std::uint32_t LoadingEpoch() {return g_loadingEpoch.load();}
 
 	bool LoadingPreviewActive()

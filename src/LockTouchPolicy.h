@@ -19,5 +19,19 @@ namespace LockTouchPolicy {
         if(!std::isfinite(start)||!std::isfinite(delta)) return 0.f;
         return std::clamp(start+delta,-90.f,90.f);
     }
+    struct Stick {float x{},y{};};
+    inline Stick PinStick(float angle) noexcept {
+        if(!std::isfinite(angle)) return {};
+        const float rad=std::clamp(angle,-90.f,90.f)*.017453292519943295f;
+        return {std::sin(rad),std::cos(rad)};
+    }
+    // Native controller torque is a request, not a forced lock angle.
+    inline float Torque(float degrees,bool held,bool follow,float openAngle) noexcept {
+        if(!held || !std::isfinite(degrees) || !std::isfinite(openAngle) || openAngle<=0.f) return 0.f;
+        return follow?std::clamp(degrees/openAngle,.65f,1.f):1.f;
+    }
+    inline bool Lease(bool active,bool finger,std::uint32_t now,std::uint32_t issued,std::uint32_t epoch,std::uint32_t current) noexcept {
+        return active && finger && epoch==current && now-issued<=120u;
+    }
     inline bool CurrentEpoch(std::uint32_t event,std::uint32_t current) noexcept {return event==current;}
 }

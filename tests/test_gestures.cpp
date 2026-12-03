@@ -61,6 +61,16 @@ static void LoadingDragOnly()
     CHECK(LockTouchPolicy::RelativePin(-35,-75)==-90);
     CHECK(LockTouchPolicy::CurrentEpoch(3,3));
     CHECK(!LockTouchPolicy::CurrentEpoch(2,3));
+    CHECK(std::abs(LockTouchPolicy::PinStick(0).x)<1e-5f && std::abs(LockTouchPolicy::PinStick(0).y-1)<1e-5f);
+    CHECK(std::abs(LockTouchPolicy::PinStick(90).x-1)<1e-5f);
+    CHECK(std::abs(LockTouchPolicy::PinStick(-90).x+1)<1e-5f);
+    CHECK(LockTouchPolicy::Torque(0,false,true,90)==0);
+    CHECK(LockTouchPolicy::Torque(90,true,true,90)==1);
+    CHECK(LockTouchPolicy::Torque(3,true,false,90)==1);
+    CHECK(LockTouchPolicy::Lease(true,true,120,0,5,5));
+    CHECK(!LockTouchPolicy::Lease(true,true,121,0,5,5));
+    CHECK(!LockTouchPolicy::Lease(true,false,20,0,5,5));
+    CHECK(!LockTouchPolicy::Lease(true,true,20,0,5,6));
     CHECK(LoadingMotion::LostMouseRelease(true,true,false));
     CHECK(!LoadingMotion::LostMouseRelease(true,true,true));
     CHECK(!LoadingMotion::LostMouseRelease(false,true,false));

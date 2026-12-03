@@ -2,6 +2,7 @@
 
 #include "Config.h"
 #include "GameplayBinding.h"
+#include "LockTouchPolicy.h"
 #include <RE/Fallout.h>
 #include <F4SE/F4SE.h>
 #include <RE/C/ControlMap.h>
@@ -24,7 +25,8 @@
 #include <string>
 
 namespace Menus { bool LoadingPreviewActive();
-	std::uint32_t LoadingEpoch(); bool AnyTouchMenuOpen(); }
+	std::uint32_t LoadingEpoch(); bool AnyTouchMenuOpen();
+	std::uint32_t InputEpoch(); bool LockPadActive(); }
 
 namespace Pad
 {
@@ -75,7 +77,10 @@ namespace Pad
 			BYTE lt{},rt{};
 			bool operator==(const Axes&) const = default;
 		};
-		Axes g_loadingAxes{},g_lastAxes{},g_promptAxes{};
+		Axes g_loadingAxes{},g_lastAxes{},g_promptAxes{},g_lockAxes{};
+        std::uint32_t g_lockEpoch=0,g_lockTime=0;
+        bool g_lockSampleLogged=false;
+        unsigned g_lockSampleCount=0;
 		std::uint32_t g_axesEpoch=0;
 		std::uint32_t g_promptTime=0;
 		std::uint32_t g_promptDuration=110;
@@ -85,6 +90,9 @@ namespace Pad
 		{
 			const auto now=TouchInput::NowMs();
 			if(Menus::LoadingPreviewActive()) return g_axesEpoch==Menus::LoadingEpoch() && now-g_axesTime<=45?g_loadingAxes:Axes{};
+			if(Menus::LockPadActive()) {
+                return LockTouchPolicy::Lease(true,TouchInput::FingerActive(0),now,g_lockTime,g_lockEpoch,Menus::InputEpoch())?g_lockAxes:Axes{};
+            }
 			if(Menus::AnyTouchMenuOpen() && TouchInput::FingerActive(0) && now-g_promptTime<=g_promptDuration) return g_promptAxes;
 			return {};
 		}
@@ -137,6 +145,10 @@ namespace Pad
 				}
 			}
 			auto axes=CurrentAxes();
+            if(Menus::LockPadActive() && !(axes==Axes{}) && !g_lockSampleLogged && g_lockSampleCount<24) {
+                g_lockSampleLogged=true;++g_lockSampleCount;
+                REX::INFO("lockpick: XInput delivered LX={} LY={} RX={} epoch={}",axes.lx,axes.ly,axes.rx,g_lockEpoch);
+            }
 			axes.lt=std::max(axes.lt,pulse.lt);axes.rt=std::max(axes.rt,pulse.rt);
 			if (add != g_lastAdded || !(axes==g_lastAxes)) {
 				++g_packetBias;  // the state changed: the game only re-reads it when the packet number moves
@@ -252,6 +264,21 @@ namespace Pad
 		g_axesTime=0;
 	}
 
+    void DriveLock(std::uint32_t epoch,float lx,float ly,float rx)
+    {
+        if(!g_installed || !std::isfinite(lx) || !std::isfinite(ly) || !std::isfinite(rx)) return;
+        auto stick=[](float v){return static_cast<SHORT>(std::lround(std::clamp(v,-1.f,1.f)*32767));};
+        std::scoped_lock l{g_lock};
+        if(!Menus::LockPadActive() || epoch!=Menus::InputEpoch()) return;
+        g_lockAxes={stick(lx),stick(ly),stick(rx),0,0,0};
+        g_lockEpoch=epoch;g_lockTime=TouchInput::NowMs();
+    }
+    void ClearLock()
+    {
+        std::scoped_lock l{g_lock};
+        g_lockAxes={};g_lockTime=0;g_lockSampleLogged=false;
+    }
+
 	void DrivePrompt(bool right,float x,float y,std::uint32_t duration)
 	{
 		if(!g_installed || !std::isfinite(x) || !std::isfinite(y)) return;
@@ -306,6 +333,7 @@ namespace Pad
 		std::scoped_lock l{g_lock};
 		++g_context;g_pending.reset();
 		g_promptAxes={};g_promptTime=0;
+        g_lockAxes={};g_lockTime=0;g_lockSampleLogged=false;
 	}
 	void TraceMenuExit()
 	{

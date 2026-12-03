@@ -27,6 +27,8 @@ namespace Pad
 	bool Installed();
 	void DriveLoading(std::uint32_t epoch,float lx,float ly,float rx,float ry,float lt,float rt);
 	void ClearLoading();
+	void DriveLock(std::uint32_t epoch,float lx,float ly,float rx);
+	void ClearLock();
 	void DrivePrompt(bool right,float x,float y,std::uint32_t duration=110);
 	void ClearPrompt();
 	void ClearPulses();
