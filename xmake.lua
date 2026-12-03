@@ -28,10 +28,10 @@ target("gesture_tests")
     add_files("tests/test_gestures.cpp")
     add_includedirs("src")
 
--- Compile both SM5 entry points in CI; no game, GPU, or WARP requirement.
+-- Compile and validate two-color output in CI using the Windows WARP software device.
 target("preview_shader_tests")
     set_kind("binary")
     set_default(false)
     add_files("tests/test_preview_shader.cpp")
     add_includedirs("src")
-    add_syslinks("d3dcompiler")
+    add_syslinks("d3dcompiler", "d3d11")

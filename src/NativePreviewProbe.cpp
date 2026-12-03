@@ -44,6 +44,11 @@ namespace NativePreviewProbe {
             bool reported=false;
             bool valid=false;
             bool fusion=false,map=false;
+            bool surfaceAttempted=false;
+            const void* observedSurface=nullptr;
+            const void* observedTexture=nullptr;
+            int observedSlot=-1;
+            std::uint32_t observedCount=0;
         } g;
         void ReleaseTexture() {
             NativePreviewCompositor::Reset(g.compositor);
@@ -74,7 +79,27 @@ namespace NativePreviewProbe {
             }
             return bound;
         }
-        const char* CopyCandidate(RE::BSGraphics::RendererData& data,Renderer& item,Renderer& menu,std::uint32_t now) {
+        template<class View>
+        bool References(View* view,W::ID3D11Texture2D* texture) {
+            if(!view || !texture) return false;
+            W::ComPtr<W::ID3D11Resource> resource;
+            view->GetResource(resource.GetAddressOf());
+            return resource.Get()==static_cast<W::ID3D11Resource*>(texture);
+        }
+        bool ContextReady(RE::BSGraphics::RendererData& data) {
+            if(!data.initialized || !data.device || !data.context) return false;
+            if(data.device->GetDeviceRemovedReason()<0 ||
+                (data.device->GetCreationFlags()&W::D3D11_CREATE_DEVICE_SINGLETHREADED) ||
+                data.context->GetType()!=W::D3D11_DEVICE_CONTEXT_IMMEDIATE) return false;
+            W::ComPtr<W::ID3D11Multithread> mt;
+            if(data.context->QueryInterface(W::IID_ID3D11Multithread,
+                reinterpret_cast<void**>(mt.GetAddressOf()))<0 ||
+                !mt.Get() || !mt.Get()->GetMultithreadProtected()) return false;
+            W::ComPtr<W::ID3D11Device> ctxDevice;
+            data.context->GetDevice(ctxDevice.GetAddressOf());
+            return ctxDevice.Get()==data.device;
+        }
+        const char* CopyCandidate(RE::BSGraphics::RendererData& data,Renderer& item,Renderer& menu,std::uint32_t now,bool physical=false) {
             if(!data.initialized || !data.device || !data.context) return "device unavailable";
             auto* device=data.device;auto* context=data.context;
             if(device->GetCreationFlags()&W::D3D11_CREATE_DEVICE_SINGLETHREADED) return "single-threaded device";
@@ -88,11 +113,21 @@ namespace NativePreviewProbe {
             W::ComPtr<W::ID3D11Device> ctxDevice;
             context->GetDevice(ctxDevice.GetAddressOf());
             if(ctxDevice.Get()!=device) return "context/device mismatch";
-            auto* source=data.renderTargets[item.customRenderTarget].texture;
+            const int slot=item.customRenderTarget;
+            if(!PreviewCapturePolicy::ValidTarget(slot)) return "invalid target slot";
+            auto& target=data.renderTargets[slot];
+            auto* source=target.texture;
             if(!source) return "target absent";
-            for(int slot:{menu.customRenderTarget,menu.customSwapTarget}) {
-                if(PreviewCapturePolicy::ValidTarget(slot) &&
-                    (source==data.renderTargets[slot].texture || source==data.renderTargets[slot].copyTexture))
+            if(physical) {
+                if(!References(target.rtView,source) || !References(target.srView,source))
+                    return "physical target views disagree";
+                for(auto& window:data.renderWindow) {
+                    if(source==window.swapChainRenderTarget.texture ||
+                        source==window.swapChainRenderTarget.copyTexture) return "aliases swapchain";
+                }
+            } else for(int other:{menu.customRenderTarget,menu.customSwapTarget}) {
+                if(PreviewCapturePolicy::ValidTarget(other) &&
+                    (source==data.renderTargets[other].texture || source==data.renderTargets[other].copyTexture))
                     return "aliased menu texture";
             }
             W::ComPtr<W::ID3D11Device> sourceDevice;
@@ -104,7 +139,7 @@ namespace NativePreviewProbe {
                 desc.sampleDesc.count,desc.sampleDesc.quality,RGBA8(desc.format)) ||
                 desc.usage!=W::D3D11_USAGE_DEFAULT || desc.cpuAccessFlags || desc.miscFlags)
                 return "unsupported format/shape/usage";
-            if(BoundAsOutput(*context,source)) return "source currently bound as RTV";
+            if(BoundAsOutput(*context,source) || target.uaView) return "source currently bound as RTV or has UAV";
             if(g.texture && (g.device!=device || !SameShape(g.desc,desc))) ReleaseTexture();
             if(!g.texture) {
                 auto copyDesc=desc;
@@ -122,8 +157,8 @@ namespace NativePreviewProbe {
             // completion fence or evidence of visible/correct pixels.
             if(device->GetDeviceRemovedReason()<0) {ReleaseTexture();return "device removed after copy";}
             g.valid=true;
-            REX::INFO("preview probe: GPU copy queued {}x{} format={} bytes={} (not displayed, content unverified)",
-                desc.width,desc.height,int(desc.format),std::uint64_t(desc.width)*desc.height*4);
+            REX::INFO("preview probe: {} GPU copy queued {}x{} format={} bytes={} (not displayed, content unverified)",
+                physical?"physical surface":"inventory",desc.width,desc.height,int(desc.format),std::uint64_t(desc.width)*desc.height*4);
             if(Config::Get().slideGPUComposite) {
                 // Exercise both shader slots using the same private capture.
                 // Do not sample a second unverified live engine render target.
@@ -155,9 +190,9 @@ namespace NativePreviewProbe {
                 g.fusion,g.map,cfg.slideGPUProbe);
         }
         if(!active) g.valid=false;
-        const bool attempt=cfg.slideGPUProbe && active && outgoingUnmodified && g.attempted.Take(serial);
+        const bool attempt=cfg.slideGPUProbe && !cfg.slidePhysicalCapture && active && outgoingUnmodified && g.attempted.Take(serial);
         const bool report=!g.reported || now-g.lastReport>=1000;
-        if(!attempt && !report && !g.texture) return;
+        if(!attempt && !report && !g.texture && !g.compositor) return;
         auto* item=inventory && !inventory->str3DRendererName.empty() ?
             Renderer::GetByName(inventory->str3DRendererName):nullptr;
         auto* surface=!menu->customRendererName.empty()?Renderer::GetByName(menu->customRendererName):nullptr;
@@ -176,6 +211,51 @@ namespace NativePreviewProbe {
                 inventory && inventory->itemBase && inventory->loadedModels.size()>0,
                 inventory && inventory->queueShowItem,item && item->offscreen3DEnabled,
                 item?static_cast<const void*>(item->offscreenElement.get()):nullptr);
+        }
+        // Observe physical surface independently of inventory isolation.
+        if(cfg.slideRendererDiagnostics || cfg.slidePhysicalCapture) {
+            if(report || (cfg.slidePhysicalCapture && g.compositor)) {
+                auto* data=RE::BSGraphics::GetRendererData();
+                if(data && data->initialized) {
+                    TryRendererLock lock(*data);
+                    if(lock.held && ContextReady(*data)) {
+                        if(g.texture && g.device!=data->device) ReleaseTexture();
+                        if(cfg.slidePhysicalCapture && g.compositor)
+                            NativePreviewCompositor::Poll(g.compositor,*data->context,now);
+                        if(report && surface) {
+                            const int slot=surface->customRenderTarget;
+                            const bool valid=PreviewCapturePolicy::ValidTarget(slot);
+                            auto* texture=valid?data->renderTargets[slot].texture:nullptr;
+                            const bool views=texture && References(data->renderTargets[slot].rtView,texture) &&
+                                References(data->renderTargets[slot].srView,texture);
+                            W::D3D11_TEXTURE2D_DESC desc{};
+                            if(texture) texture->GetDesc(&desc);
+                            REX::INFO("physical surface: name='{}' mode={} effect={} target={}/{} geometryCount={} worldRoot={} screenRoot={} premult={}/{} texture={} viewsMatch={} {}x{} format={}",
+                                surface->name.c_str(),surface->screenmode.underlying(),surface->postfx.underlying(),
+                                slot,surface->customSwapTarget,surface->displayGeometry.size(),
+                                static_cast<const void*>(surface->worldAttachedElementRoot.get()),
+                                static_cast<const void*>(surface->screenAttachedElementRoot.get()),
+                                surface->usePremultAlpha,surface->useFullPremultAlpha,static_cast<void*>(texture),
+                                views,desc.width,desc.height,int(desc.format));
+                            const bool candidate=surface->enabled && views &&
+                                surface->screenmode==RE::Interface3D::ScreenMode::kWorldAttached &&
+                                surface->displayGeometry.size()>0 && surface->worldAttachedElementRoot.get();
+                            if(candidate && g.observedSurface==surface && g.observedTexture==texture && g.observedSlot==slot)
+                                g.observedCount=2;
+                            else {g.observedSurface=surface;g.observedTexture=texture;g.observedSlot=slot;g.observedCount=candidate?1u:0u;}
+                            if(cfg.slidePhysicalCapture && !g.surfaceAttempted && !active && !g.map && candidate && g.observedCount>=2) {
+                                g.surfaceAttempted=true;
+                                REX::INFO("physical surface: one-shot private retention result={}",
+                                    CopyCandidate(*data,*surface,*surface,now,true));
+                            }
+                        } else if(report) g.observedCount=0;
+                    } else if(report) {
+                        g.observedCount=0;
+                        REX::INFO("physical surface: protected context or renderer lock unavailable");
+                    }
+                } else if(report) g.observedCount=0;
+            }
+            if(cfg.slidePhysicalCapture) return;
         }
         if(!attempt && !g.texture) return;
         if(attempt) g.valid=false;
@@ -205,7 +285,7 @@ namespace NativePreviewProbe {
         }
         if(g.texture && (g.device!=data->device || !data->device ||
             data->device->GetDeviceRemovedReason()<0)) ReleaseTexture();
-        if(g.compositor && data->context && data->device && g.device==data->device)
+        if(g.compositor && data->context && data->device && g.device==data->device && ContextReady(*data))
             NativePreviewCompositor::Poll(g.compositor,*data->context,now);
         if(attempt) REX::INFO("preview probe: serial={} result={}",serial,CopyCandidate(*data,*item,*surface,now));
     }

@@ -139,6 +139,7 @@ namespace Config
 		s.slideRendererDiagnostics=Int(L"PipboyAnimation",L"bRendererDiagnostics",0)!=0;
 		s.slideGPUProbe=Int(L"PipboyAnimation",L"bExperimentalGPURetention",0)!=0;
 		s.slideGPUComposite=s.slideGPUProbe && Int(L"PipboyAnimation",L"bExperimentalGPUCompositor",0)!=0;
+		s.slidePhysicalCapture=s.slideGPUProbe && Int(L"PipboyAnimation",L"bExperimentalPhysicalSurfaceCapture",0)!=0;
 		s.pipboyProjectionOnMiss = Int(L"Pipboy", L"bProjectionOnMiss", 1) != 0;
 		s.pipboyFlatMapping = Int(L"Pipboy", L"bFlatViewport", 0) != 0;
 
@@ -159,7 +160,7 @@ namespace Config
 
 		REX::INFO("config: gameplay touch tap={} hold={} (automatic touch mouse suppression)",GameplayBinding::Name(g_settings.gameplayTap),GameplayBinding::Name(g_settings.gameplayHold));
 		REX::INFO("config: input style {}", g_settings.inputStyle == InputStyle::kController ? "controller" : "mouse");
-		REX::INFO("config: preview diagnostics={} retention={} compositor={}",g_settings.slideRendererDiagnostics,g_settings.slideGPUProbe,g_settings.slideGPUComposite);
+		REX::INFO("config: preview diagnostics={} retention={} compositor={} physicalCapture={}",g_settings.slideRendererDiagnostics,g_settings.slideGPUProbe,g_settings.slideGPUComposite,g_settings.slidePhysicalCapture);
 		REX::INFO("config: enabled={} cursorMode={} pipboyCursor={} jump={}px slop={}px menus={}",
 			g_settings.enabled, std::to_underlying(g_settings.cursorMode),
 			g_settings.pipboyCursor, g_settings.touchJumpPx, g_settings.gestures.slopPx, g_settings.menus.size());
