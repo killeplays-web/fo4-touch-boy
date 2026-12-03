@@ -255,11 +255,11 @@ namespace Menus
 			auto* pm=RE::PipboyManager::GetSingleton();
 			return pm?&pm->inv3DModelManager:nullptr;
 		}
-		// Flash only submits a scalar; native writes occur in the existing UI input hook.
+		// Flash submits bounded displacement and recession; native writes occur in the existing UI input hook.
 		// No retained scene pointers are dereferenced; every restore revalidates the model.
 		struct SlideRequest {
 			Scaleform::GFx::Movie* movie=nullptr;
-			float fraction=0;
+			float fraction=0,recede=0;
 			std::uint32_t time=0,serial=0,transition=0;
 		} g_slideRequest;
 		struct SlideModelState {
@@ -294,7 +294,7 @@ namespace Menus
 			const auto r=g_slideRequest;
 			if(!Config::Get().slideSyncPreview || !g_verifiedPreviewRuntime ||
 				top.name!="PipboyMenu" || !top.menu || top.menu->uiMovie.get()!=r.movie ||
-				r.transition!=g_transition.load() || now-r.time>150 || r.fraction==0 ||
+				r.transition!=g_transition.load() || now-r.time>150 || (r.fraction==0 && r.recede==0) ||
 				!g_inventory.points.empty()) {
 				if(g_slideModel.manager) RestoreSlideModel();
 				return;
@@ -318,8 +318,7 @@ namespace Menus
 			}
 			auto position=g_slideModel.base;
 			position.x=std::clamp(position.x+std::clamp(r.fraction,-.24f,.24f),.05f,.95f);
-			const float displacement=std::clamp(std::abs(r.fraction)/.24f,0.f,1.f);
-            const float scale=g_slideModel.baseScale*(1.f-.32f*displacement);
+			const float scale=g_slideModel.baseScale*PreviewMotion::SlideScale(r.recede);
             if(std::abs(scale-m->modelScale)>=.001f) {
                 m->SetModelScale(scale);
                 if(!SameSlideModel(m)) {g_slideModel.blocked=true;return;}
@@ -1561,12 +1560,13 @@ namespace Menus
 		return g_openCount.load() > 0;
 	}
 
-	void SubmitSlidePreview(Scaleform::GFx::Movie* movie,float fraction)
+	void SubmitSlidePreview(Scaleform::GFx::Movie* movie,float fraction,float recede)
 	{
-		if(!g_verifiedPreviewRuntime || !Config::Get().slideSyncPreview || !movie || !std::isfinite(fraction)) return;
+		if(!g_verifiedPreviewRuntime || !Config::Get().slideSyncPreview || !movie || !std::isfinite(fraction) || !std::isfinite(recede)) return;
 		// GFx movie advancement and UI input dispatch are on the game thread.
-		if(fraction==0 || g_slideRequest.movie!=movie) ++g_slideRequest.serial;
+		if((fraction==0 && recede==0) || g_slideRequest.movie!=movie) ++g_slideRequest.serial;
 		g_slideRequest.movie=movie;g_slideRequest.fraction=std::clamp(fraction,-1.f,1.f);
+		g_slideRequest.recede=std::clamp(recede,0.f,1.f);
 		g_slideRequest.time=TouchInput::NowMs();g_slideRequest.transition=g_transition.load();
 	}
 

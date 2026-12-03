@@ -3,6 +3,12 @@
 #include <cmath>
 
 namespace PreviewMotion {
+    // Scale is a visual recession, not opacity. Keep a nonzero native scale.
+    inline float SlideScale(float recede) noexcept {
+        if(!std::isfinite(recede)) return 1.f;
+        const float t=std::clamp(recede,0.f,1.f);
+        return 1.f-.62f*t;
+    }
     struct Delta {float x{},y{};};
     // Aggregate relative displacement, not a synthetic absolute mouse position.
     // Bound each dispatch so a delayed batch cannot spin the preview wildly.

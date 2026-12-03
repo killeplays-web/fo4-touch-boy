@@ -135,7 +135,7 @@ namespace Config
 		s.slideFollow=Int(L"PipboyAnimation",L"bFollowFinger",1)!=0;
 		s.slideSnapshots=Int(L"PipboyAnimation",L"bUseSnapshots",0)!=0;
 		s.slideSyncPreview=Int(L"PipboyAnimation",L"bSyncItemPreview",1)!=0;
-		s.slideDurationMs=std::clamp(Int(L"PipboyAnimation",L"iDurationMs",260),100,400);
+		s.slideDurationMs=std::clamp(Int(L"PipboyAnimation",L"iDurationMs",300),100,400);
 		s.pipboyProjectionOnMiss = Int(L"Pipboy", L"bProjectionOnMiss", 1) != 0;
 		s.pipboyFlatMapping = Int(L"Pipboy", L"bFlatViewport", 0) != 0;
 

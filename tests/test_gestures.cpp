@@ -438,6 +438,10 @@ static void PreviewBatches()
 
 int main()
 {
+    CHECK(std::abs(PreviewMotion::SlideScale(1.f)-.38f)<1e-5f);
+    CHECK(PreviewMotion::SlideScale(-1.f)==1.f);
+    CHECK(PreviewMotion::SlideScale(2.f)==PreviewMotion::SlideScale(1.f));
+    CHECK(PreviewMotion::SlideScale(.25f)>PreviewMotion::SlideScale(.75f));
     PreviewBatches();
     FixedContacts();
     BoundedGestureStorage();

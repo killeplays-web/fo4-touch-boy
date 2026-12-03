@@ -152,8 +152,8 @@ namespace Bridge
 		public:
 			void Call(const Params& p) override
 			{
-				if(!Config::Get().slideSyncPreview || p.argCount!=1 || !p.args[0].IsNumber()) return;
-				Menus::SubmitSlidePreview(p.movie,static_cast<float>(p.args[0].GetNumber()));
+				if(!Config::Get().slideSyncPreview || p.argCount!=2 || !p.args[0].IsNumber() || !p.args[1].IsNumber()) return;
+				Menus::SubmitSlidePreview(p.movie,static_cast<float>(p.args[0].GetNumber()),static_cast<float>(p.args[1].GetNumber()));
 			}
 		};
 		template <class T>

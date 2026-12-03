@@ -164,7 +164,7 @@ package
 					slide.subtabs=Boolean(s.slideSubtabs);
 					slide.follow=Boolean(s.slideFollow);
 					slide.snapshots=Boolean(s.slideSnapshots);
-					slide.duration=int(Math.max(100,Math.min(400,Number(s.slideDurationMs)||260)));
+					slide.duration=int(Math.max(100,Math.min(400,Number(s.slideDurationMs)||300)));
 				}
 			} catch (e:Error) {
 				helper = null;
@@ -224,9 +224,9 @@ package
 			}
 		}
 
-		private function slideModelOffset(fraction:Number):void
+		private function slideModelOffset(fraction:Number,recede:Number):void
 		{
-			if(helper && "SlideModelOffset" in helper) helper.SlideModelOffset(fraction);
+			if(helper && "SlideModelOffset" in helper) helper.SlideModelOffset(fraction,recede);
 		}
 		private function log(a_text:String):void
 		{

@@ -16,7 +16,7 @@ package {
         public var subtabs:Boolean=true;
         public var follow:Boolean=true;
         public var snapshots:Boolean=false;
-        public var duration:int=260;
+        public var duration:int=300;
         private var layer:DisplayObjectContainer;
         private var logger:Function;
         private var job:Object=null;
@@ -31,12 +31,14 @@ package {
         public function PipboySlide(owner:DisplayObjectContainer,logFn:Function,motionFn:Function=null) {
             layer=owner;logger=logFn;motion=motionFn;
         }
-        private function modelOffset(s:Object,fraction:Number):void {
+        private function modelOffset(s:Object,fraction:Number,recede:Number=-1):void {
             if(!syncPreview || motion==null) return;
             try {
-                if(s && s.main==1 && fraction!=0 && isFinite(fraction)) {
-                    motion(fraction);motionActive=true;
-                } else if(motionActive) {motion(0);motionActive=false;}
+                if(recede<0) recede=Math.min(1,Math.abs(fraction)/.24)*.55;
+                if(s && s.main==1 && isFinite(fraction) && isFinite(recede) &&
+                    (Math.abs(fraction)>.0001 || recede>.0001)) {
+                    motion(fraction,Math.max(0,Math.min(1,recede)));motionActive=true;
+                } else if(motionActive) {motion(0,0);motionActive=false;}
             } catch(ignore:Error) {}
         }
         private function forgetPrevious():void {
@@ -203,7 +205,7 @@ package {
                 }
                 t.target=amount;t.returning=false;
                 if(t.adjHolder) t.adjHolder.visible=useAdjacent;
-                if(t.amount==0) applyTracking(t,amount*.65);
+                if(t.amount==0 && amount!=0) applyTracking(t,amount*.85);
                 return true;
             } catch(e:Error) {cancel();return false;}
             return false;
@@ -278,7 +280,7 @@ package {
                         job.hold=hold;
                         if(clipPage(hold,page,r)) {
                             page.x=hold.baseX+width*amount;hold.lastX=page.x;
-                            modelOffset(old,amount);
+                            modelOffset(old,amount,Math.min(1,.55+Math.abs(amount)*2));
                         } else {restore(hold);job.hold=null;job.fromAmount=0;}
                     }
                 }
@@ -295,7 +297,7 @@ package {
             var p:DisplayObject=current.page as DisplayObject,r:Rectangle=j.region;
             var w:Number=localWidth(p,r);
             if(Math.abs(w)<10) return false;
-            j.shift=w*(j.data?(j.dir+j.fromAmount):j.dir*Math.max(.12,.24-Math.abs(j.fromAmount)*.45));
+            j.shift=w*(j.data?(j.dir+j.fromAmount):j.dir*Math.max(.16,.30-Math.abs(j.fromAmount)*.45));
             j.baseX=p.x;j.lastX=p.x;j.live=p;j.parent=p.parent;j.current=current;j.width=w;
             if(!clipPage(j,p,r)) return false;
             if(j.data) {
@@ -307,7 +309,7 @@ package {
                 j.holder=clip;j.bitmap=bitmap;
             }
             j.start=getTimer();p.x=j.baseX+j.shift;j.lastX=p.x;
-            modelOffset(current,j.shift/j.width);
+            modelOffset(current,j.shift/j.width,1);
             log((j.main?"main":"subtab")+" confirmed; "+(j.data?"two-sided":"live")+" slide");
             return true;
         }
@@ -327,7 +329,7 @@ package {
                         var elapsed:Number=Math.max(0,Math.min(80,tick-tr.updated));
                         tr.updated=tick;
                         var error:Number=tr.target-tr.amount;
-                        var tau:Number=Math.abs(error)>.035?12:24;
+                        var tau:Number=Math.abs(error)>.035?9:18;
                         var next:Number=tr.amount+error*(1-Math.exp(-elapsed/tau));
                         if(Math.abs(tr.target-next)<.0005) next=tr.target;
                         applyTracking(tr,next);
@@ -342,9 +344,16 @@ package {
                 var current:Object=state(root,page);
                 if(!j.live) {
                     if(now>=j.deadline) {cancel();return;}
-                    if(!changed(j.old,current,j.main) || !visiblePage(page)) {j.observed=null;return;}
-                    // Allow native invalidation/load to settle for one frame.
-                    if(!same(j.observed,current)) {j.observed=current;return;}
+                    if(!changed(j.old,current,j.main) || !visiblePage(page)) {
+                        j.observed=null;
+                        // Refresh only while the outgoing page remains authoritative.
+                        if(j.hold && same(j.old,current) && visiblePage(page))
+                            modelOffset(j.old,j.fromAmount,Math.min(1,.55+Math.abs(j.fromAmount)*2));
+                        else modelOffset(null,0);
+                        return;
+                    }
+                    // The first valid live page is animated immediately, avoiding
+                    // a frame displayed at rest before the transition begins.
                     if(!begin(j,current)) cancel();
                     return;
                 }
@@ -352,10 +361,10 @@ package {
                 if(!same(j.current,current) || !visiblePage(p) || p.parent!==j.parent ||
                     Math.abs(p.x-Number(j.lastX))>.02) {cancel();return;}
                 var t:Number=Math.min(1,Math.max(0,(now-j.start)/duration));
-                var q:Number=1-(.75*Math.pow(1-t,3)+.25*Math.pow(1-t,5));
+                var q:Number=t*t*(3-2*t);
                 p.x=j.baseX+j.shift*(1-q);j.lastX=p.x;
                 if(j.bitmap) j.bitmap.x=(j.fromAmount*(1-q)-j.dir*q)*j.region.width;
-                modelOffset(current,j.shift*(1-q)/j.width);
+                modelOffset(current,j.shift*(1-q)/j.width,1-q);
                 if(t>=1) {
                     // Transfer the one outgoing surface into a short-lived reverse-route
                     // cache. At most two pixel buffers exist (cached + current capture).
