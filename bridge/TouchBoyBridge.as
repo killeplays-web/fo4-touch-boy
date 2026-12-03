@@ -398,8 +398,16 @@ package
 							return 2;
 						}
 						if(pipboyTabsCompatibility) {
-							if(!(index>=-1 && dispatchHeaderTab(hdr,index)) && o.hasEventListener(MouseEvent.CLICK)) o.dispatchEvent(new MouseEvent(MouseEvent.CLICK,true,true));
-						} else if(index>=0) root.TryToSetTab(index);
+                            if(best.isNew && index>=0 && dispatchHeaderTab(hdr,index)) return 2;
+                            var offset:int=int(best.index)-2;
+                            if(offset==0) return 2;
+                            var route:Object=subRoute(root,currentPipboyPage(),offset);
+                            if(route.allowed && route.exact) dispatchHeaderTab(hdr,route.index);
+                            else if(route.allowed && Math.abs(offset)==1) changeTab(offset,false);
+                            // Do not synthesize guessed multi-step indexes on virtual tabs.
+						} else if(index>=0 && currentPipboyPage() && currentPipboyPage().TabNames &&
+                            index<currentPipboyPage().TabNames.length && labelKey(currentPipboyPage().TabNames[index]).length)
+                            root.TryToSetTab(index);
 					}
 				}
 				return int(best.kind);
@@ -461,40 +469,119 @@ package
 			}
 		}
 
-		private function changeTab(direction:int,main:Boolean):Boolean
-		{
-			if(!navAllowed() || Math.abs(direction)!=1) return false;
-			var root:Object=menuRoot(),page:Object=currentPipboyPage();
-			if(slide) slide.prepare(root,page as DisplayObject,direction,main);
-			// The actual NEW bridge intercepts native Left/Right down and
-			// release at virtual-tab edges, including leaving NEW. Do not
-			// pre-clamp against the native tab array in compatibility mode.
-			if(pipboyTabsCompatibility) {
-				var glyph:String=main?(direction>0?"N":"I"):(direction>0?"U":"T");
-				if(helper && "PressPrompt" in helper && helper.PressPrompt(glyph,true)) {
-					if(slide) slide.accepted(true);
-					log("PipboyTabs compatibility: native "+(main?"trigger":"D-pad")+" "+direction);
-					return true;
-				}
-				// No direct bypass if the native input path is unavailable.
-				if(slide) slide.accepted(false);
-				log("PipboyTabs compatibility: controller input unavailable");
-				return false;
-			}
-			var next:int=int(main?root.DataObj.CurrentPage:root.DataObj.CurrentTab)+direction;
-			if(next<0) {if(slide) slide.cancel();return false;}
-			if(main) {
-				if(next>=5) {if(slide) slide.cancel();return false;}
-				root.TryToSetPage(next);
-			} else {
-				if("TabNames" in page && page.TabNames && next>=page.TabNames.length) {if(slide) slide.cancel();return false;}
-				if("CanSwitchTabs" in page && page.CanSwitchTabs is Function && !page.CanSwitchTabs(next)) {if(slide) slide.cancel();return false;}
-				root.TryToSetTab(next);
-			}
-			if(slide) slide.accepted(true);
-			log("navigation: "+(main?"main":"sub")+" tab request "+next);
-			return true;
-		}
+        // The five visible header slots are a moving window, not a five-tab limit.
+        // A visible label can be virtual (NEW, PBT), and a native index can be
+        // stale while a mod's header redraw is pending. Do not invent an index.
+        private function slotField(root:Object,offset:int):TextField {
+            try {
+                var names:Array=["LeftTwo","LeftOne","Selected","RightOne","RightTwo"];
+                if(offset<-2 || offset>2) return null;
+                var strip:DisplayObjectContainer=root.Header_mc.TabHeader_mc.AlphaHolder as DisplayObjectContainer;
+                var holder:Object=strip?strip.getChildByName(names[offset+2]):null;
+                return holder && "textField_tf" in holder?holder.textField_tf as TextField:null;
+            } catch(ignore:Error) {return null;}
+            return null;
+        }
+        private function tabLabel(tf:TextField):String {
+            if(!headerLabelBounds(tf)) return "";
+            return labelKey(tf.text);
+        }
+        private function labelKey(value:*):String {
+            if(value===null || value===undefined) return "";
+            return String(value).replace(/^\s+|\s+$/g,"").replace(/^\$/,"").toUpperCase();
+        }
+        private function tabIndexForLabel(page:Object,label:String):int {
+            if(!page || !("TabNames" in page) || !page.TabNames || !label.length) return -1;
+            var names:Object=page.TabNames,found:int=-1;
+            if(names.length>256) return -1;
+            for(var i:int=0;i<names.length;++i) {
+                if(labelKey(names[i])!=label) continue;
+                if(found>=0) return -1; // ambiguous label
+                found=i;
+            }
+            return found;
+        }
+        private function subRoute(root:Object,page:Object,offset:int):Object {
+            var selected:TextField=slotField(root,0),neighbor:TextField=slotField(root,offset);
+            if(!selected || !neighbor) return {known:false,allowed:true};
+            var from:String=tabLabel(selected),to:String=tabLabel(neighbor);
+            if(!from.length) return {known:false,allowed:true};
+            if(!to.length || from==to) return {known:true,allowed:false};
+            var index:int=tabIndexForLabel(page,to),current:int=tabIndexForLabel(page,from);
+            // Only use an explicit index when both sides agree with live game state.
+            // Virtual tabs and translated labels use the mod's normal controller path.
+            var exact:Boolean=current>=0 && current==int(root.DataObj.CurrentTab) &&
+                index>=0 && index==current+offset &&
+                (!(page.CanSwitchTabs is Function) || page.CanSwitchTabs(index));
+            return {known:true,allowed:true,from:from,to:to,index:index,exact:exact,field:neighbor};
+        }
+        private var pendingNavRoot:Object=null;
+        private var pendingNavLabel:String="";
+        private var pendingNavPage:int=-1,pendingNavTab:int=-1,pendingNavUntil:int=0;
+        private function navBusy(root:Object):Boolean {
+            if(pendingNavRoot!==root || getTimer()>=pendingNavUntil) {pendingNavRoot=null;return false;}
+            var label:String=tabLabel(slotField(root,0));
+            // When labels are available, wait for header redraw too, not only the index.
+            if(pendingNavLabel.length ? label.length && label!=pendingNavLabel :
+                int(root.DataObj.CurrentPage)!=pendingNavPage || int(root.DataObj.CurrentTab)!=pendingNavTab) {
+                pendingNavRoot=null;return false;
+            }
+            return true;
+        }
+        private function markNavigation(root:Object,main:Boolean):void {
+            pendingNavRoot=root;pendingNavLabel=main?"":tabLabel(slotField(root,0));
+            pendingNavPage=int(root.DataObj.CurrentPage);pendingNavTab=int(root.DataObj.CurrentTab);
+            pendingNavUntil=getTimer()+700;
+        }
+
+        private function changeTab(direction:int,main:Boolean):Boolean
+        {
+            if(!navAllowed() || Math.abs(direction)!=1) return false;
+            var root:Object=menuRoot(),page:Object=currentPipboyPage();
+            if(navBusy(root)) {if(slide) slide.releaseBack();return false;}
+            var route:Object=main?null:subRoute(root,page,direction);
+            if(route && !route.allowed) {
+                if(slide) slide.releaseBack();
+                log("navigation: rejected blank adjacent header slot");
+                return false;
+            }
+            if(pipboyTabsCompatibility) {
+                // Animate only a positively mapped native subtab. Custom/virtual
+                // routes use the game's own visuals and never move a shared page.
+                if(slide) {
+                    if(main || (route && route.exact)) slide.prepare(root,page as DisplayObject,direction,main,route?route.to:"");
+                    else slide.cancel();
+                }
+                markNavigation(root,main);
+                // A verified live tab event is preferable to a queued pulse:
+                // no stale index arithmetic or extra press/release at a mod edge.
+                if(route && route.exact && dispatchHeaderTab(root.Header_mc,route.index)) {
+                    if(slide) slide.accepted(true);
+                    return true;
+                }
+                var glyph:String=main?(direction>0?"N":"I"):(direction>0?"U":"T");
+                if(helper && "PressPrompt" in helper && helper.PressPrompt(glyph,true)) {
+                    if(slide) slide.accepted(true);
+                    log("navigation: mod-owned "+(main?"page":"subtab")+" "+direction+(route&&route.to?" -> "+route.to:""));
+                    return true;
+                }
+                pendingNavRoot=null;
+                if(slide) slide.accepted(false);
+                return false;
+            }
+            var next:int=int(main?root.DataObj.CurrentPage:root.DataObj.CurrentTab)+direction;
+            if(next<0 || (main && next>=5) || (!main &&
+                (!("TabNames" in page) || !page.TabNames || next>=page.TabNames.length ||
+                !labelKey(page.TabNames[next]).length ||
+                (page.CanSwitchTabs is Function && !page.CanSwitchTabs(next))))) {
+                if(slide) slide.releaseBack();return false;
+            }
+            if(slide) slide.prepare(root,page as DisplayObject,direction,main,route&&route.known?route.to:"");
+            markNavigation(root,main);
+            if(main) root.TryToSetPage(next);else root.TryToSetTab(next);
+            if(slide) slide.accepted(true);
+            return true;
+        }
 
 		// A separately injected NEW tab may not be in the vanilla five text slots.
 		// Prefer its real click target; otherwise use an exact live TabNames match.
@@ -2257,11 +2344,20 @@ package
 					return mapContact(a_kind,p,String(uint(a_dx)),new Point(a_vx,a_vy));
 				}
 				if(a_kind=="slideCancel") {if(slide) slide.cancel();return true;}
-				if(a_kind=="slideTrack") return slide!=null && navAllowed() && !confirmationState() && slide.track(menuRoot(),currentPipboyPage(),a_dy!=0,a_dx);
+				if(a_kind=="slideTrack") {
+                    if(!slide || !navAllowed() || confirmationState()) return false;
+                    var trackRoot:Object=menuRoot(),trackPage:Object=currentPipboyPage();
+                    if(a_dy==0 && pipboyTabsCompatibility) {
+                        var trackRoute:Object=subRoute(trackRoot,trackPage,a_dx<0?1:-1);
+                        // Do not translate/clip a mod-owned shared page.
+                        if(!trackRoute.exact) {slide.cancel();return false;}
+                    }
+                    return slide.track(trackRoot,trackPage,a_dy!=0,a_dx);
+                }
 				if(a_kind=="slideFinish") {
 					var stillTracking:Boolean=slide!=null && slide.finishAllowed(menuRoot(),currentPipboyPage(),a_dy!=0);
-					if(stillTracking && a_dx!=0 && !confirmationState() && navAllowed())
-						return changeTab(int(a_dx),a_dy!=0);
+					if(a_dx!=0 && !confirmationState() && navAllowed())
+                        return changeTab(int(a_dx),a_dy!=0);
 					if(slide) {
                         if(stillTracking && !confirmationState() && navAllowed()) slide.releaseBack();
                         else slide.cancel();

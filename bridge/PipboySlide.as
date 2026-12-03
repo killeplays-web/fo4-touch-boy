@@ -251,7 +251,7 @@ package {
         }
         // Restore the outgoing clip before native navigation. Capture at most
         // once per accepted request, never on every input or render frame.
-        public function prepare(root:Object,page:DisplayObject,direction:int,main:Boolean):void {
+        public function prepare(root:Object,page:DisplayObject,direction:int,main:Boolean,expectedLabel:String=""):void {
             var amount:Number=0;
             if(tracking && tracking.root===root && tracking.live===page && tracking.main==main &&
                 Math.abs(page.x-Number(tracking.lastX))<.02) {
@@ -266,7 +266,7 @@ package {
                 if(!old || !r || Math.abs(localWidth(page,r))<10) return;
                 job={root:root,old:old,region:r,dir:direction,main:main,armed:false,deadline:getTimer()+700,
                     observed:null,data:null,live:null,holder:null,bitmap:null,baseX:0,lastX:0,start:0,shift:0,
-                    fromAmount:amount,hold:null};
+                    fromAmount:amount,hold:null,expectedLabel:expectedLabel};
                 if(snapshots && !captureFailed) {
                     job.data=capture(page,r);
                     if(job.data && old.main==1) job.stamp=inventoryStamp(root);
@@ -352,8 +352,13 @@ package {
                         else modelOffset(null,0);
                         return;
                     }
-                    // The first valid live page is animated immediately, avoiding
-                    // a frame displayed at rest before the transition begins.
+                    // A changed native index can precede a mod's header redraw.
+                    // Restore the outgoing hold while waiting, so custom content
+                    // is never left clipped or displaced by an unconfirmed route.
+                    if(j.expectedLabel.length && current.label.replace(/^\s+|\s+$/g,"").replace(/^\$/,"").toUpperCase()!=j.expectedLabel) {
+                        restore(j.hold);j.hold=null;modelOffset(null,0);
+                        return;
+                    }
                     if(!begin(j,current)) cancel();
                     return;
                 }
