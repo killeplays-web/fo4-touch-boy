@@ -92,6 +92,8 @@ package
 		private var bookStart:Object;
 		private var bookOutside:Boolean=false;
 		private var newAtDown:Object;
+        private var statAtDown:Object;
+        private var statRoute:Object;
 		private var quantityDrag:Object;
 		private var mapTarget:Object;
 		private var mapPoints:Object={};
@@ -191,7 +193,7 @@ package
 			perkGesture=null;menuGesture=null;promptAtDown=null;quantityDrag=null;quantityGesture=null;quantitySliderCaptured=false;
 			headerButton=null;headerKind=0;headerAtDown=null;tradeAtDown=null;customPipTabAtDown=null;nativePreviewSelection=null;
 			navStart=null;navPage=null;navAxis=0;navDX=navDY=0;navCommitted=false;
-			bookStart=null;bookOutside=false;newAtDown=null;barterSwipe=null;inventoryFocusChanged=false;
+			bookStart=null;bookOutside=false;newAtDown=null;statAtDown=null;barterSwipe=null;inventoryFocusChanged=false;
 			mapDialogAtDown=null;mapDialogOutside=false;resetNavRepeat();
 			confirmationAtDown=null;confirmationChoice=null;confirmationCaptured=false;confirmationInvalidated=false;previewInspectAtDown=null;
 			if(!keepFling || velocity==0) releaseScroll();
@@ -202,6 +204,7 @@ package
 		{
 			if(slide) {if(clearSlides) slide.reset();else slide.cancel();}
 			cancelMapCenter();clearMap();resetMapTap();releaseGesture();
+            statRoute=null;pendingNavRoot=null;pageTrace=null;
 			seenQuantity=new Dictionary(true);quantitySeen=false;
 			if(probe) probe.visible=false;
 		}
@@ -300,18 +303,6 @@ package
 		{
 			return o && o.text.replace(/^\s+|\s+$/g,"").toUpperCase().replace(/^\$/,"")=="NEW";
 		}
-		private function collectNewHeader(c:DisplayObjectContainer,out:Array,depth:int=0):void
-		{
-			if(!c || !c.visible || c.alpha<=0 || depth>8) return;
-			for(var j:int=0;j<c.numChildren;++j) {
-				var d:DisplayObject=c.getChildAt(j),tf:TextField=d as TextField;
-				if(tf && isNewLabel(tf)) {
-					var r:Rectangle=headerLabelBounds(tf),found:Boolean=false;
-					for each(var e:Object in out) if(e.field==tf) {found=true;break;}
-					if(r && !found) out.push({kind:2,index:-1,field:tf,bounds:r,isNew:true});
-				} else if(d is DisplayObjectContainer) collectNewHeader(d as DisplayObjectContainer,out,depth+1);
-			}
-		}
 		private function nativeNewIndex(root:Object):int
 		{
 			var page:Object=currentPipboyPage();
@@ -346,8 +337,8 @@ package
 					if(r) sub.push({kind:2,index:i,field:o,bounds:r,isNew:pipboyTabsCompatibility && isNewLabel(o) && "DataObj" in root && root.DataObj && int(root.DataObj.CurrentPage)==1});
 				}
 			}
-			if(pipboyTabsCompatibility && "DataObj" in root && root.DataObj && int(root.DataObj.CurrentPage)==1)
-				collectNewHeader(hdr as DisplayObjectContainer,sub);
+            // Only the five known moving header slots get padded hitboxes.
+            // Separately injected NEW controls must win by their actual bounds.
 			var best:Object=null,bestScore:Number=Number.POSITIVE_INFINITY;
 			for each(var c:Object in main.concat(sub)) {
 				r=c.bounds;
@@ -356,7 +347,7 @@ package
 				var padX:Number=selected?0:(c.isNew?12:0);
 				if(p.x<r.left-padX || p.x>r.right+padX) continue;
 				var exact:Boolean=r.contains(p.x,p.y);
-				var top:Number=r.top-(selected?3:(c.isNew?18:12)),bottom:Number=r.bottom+(selected?3:(c.kind==1?32:(c.isNew?24:16)));
+				var top:Number=r.top-(selected?3:(c.isNew?18:12))-(c.kind==1?r.height*.20:0),bottom:Number=r.bottom+(selected?3:(c.kind==1?32:(c.isNew?24:16)));
 				var other:Array=c.kind==1?sub:main;
 				for each(var adjacent:Object in other) {
 					var q:Rectangle=adjacent.bounds;
@@ -392,17 +383,23 @@ package
 							// This installed bridge exposes virtual NEW only in LeftOne
 							// on native WEAPONS (0); Selected NEW must not advance.
 							var selectedNew:Boolean=best.index==2 || (o.parent && o.parent.name=="Selected");
-							if(!selectedNew && int(root.DataObj.CurrentTab)==0 && helper && helper.PressPrompt("T",true))
-								log("NEW: padded tap -> native D-pad left");
+							if(!selectedNew && best.index==1 && int(root.DataObj.CurrentTab)==0 &&
+                                !navBusy(root) && helper && helper.PressPrompt("T",true)) {
+                                markNavigation(root,false);
+                                log("NEW: verified left slot -> native D-pad left");
+                            }
 							else log("NEW: virtual tap consumed (selected or input busy)");
 							return 2;
 						}
 						if(pipboyTabsCompatibility) {
-                            if(best.isNew && index>=0 && dispatchHeaderTab(hdr,index)) return 2;
+                            if(best.isNew && index>=0 && !navBusy(root) && dispatchHeaderTab(hdr,index)) return 2;
                             var offset:int=int(best.index)-2;
                             if(offset==0) return 2;
                             var route:Object=subRoute(root,currentPipboyPage(),offset);
-                            if(route.allowed && route.exact) dispatchHeaderTab(hdr,route.index);
+                            if(route.allowed && route.exact && !navBusy(root)) {
+                                markNavigation(root,false);
+                                dispatchHeaderTab(hdr,route.index);
+                            }
                             else if(route.allowed && Math.abs(offset)==1) changeTab(offset,false);
                             // Do not synthesize guessed multi-step indexes on virtual tabs.
 						} else {
@@ -498,7 +495,8 @@ package
             var names:Object=page.TabNames,found:int=-1;
             if(names.length>256) return -1;
             for(var i:int=0;i<names.length;++i) {
-                if(labelKey(names[i])!=label) continue;
+                if(labelKey(names[i])!=label &&
+                    !(inventoryCategory(label).length && inventoryCategory(names[i])==inventoryCategory(label))) continue;
                 if(found>=0) return -1; // ambiguous label
                 found=i;
             }
@@ -573,7 +571,7 @@ package
         {
             if(!navAllowed() || Math.abs(direction)!=1) return false;
             var root:Object=menuRoot(),page:Object=currentPipboyPage();
-            if(navBusy(root)) {if(slide) slide.releaseBack();return false;}
+            if(statRoute || navBusy(root)) {if(slide) slide.releaseBack();return false;}
             var route:Object=main?null:subRoute(root,page,direction);
             var nativeBoundary:Boolean=main && nativeMainBoundary(root,direction);
             if(main && (int(root.DataObj.CurrentPage)+direction<0 ||
@@ -647,13 +645,13 @@ package
 						// Only consider actual click listeners on the label or a nearby
 						// containing control; don't treat arbitrary NEW item text as a tab.
 						var n:DisplayObject=d;
-						for(var k:int=0;n && n!=c.parent && k<4;++k,n=n.parent) {
+						for(var k:int=0;n && n!==c.parent && k<3;++k,n=n.parent) {
 							var candidate:Object=n;
 							if("enabled" in candidate && !candidate.enabled) continue;
 							if(n.hasEventListener(MouseEvent.CLICK)) return {label:d,obj:n,event:MouseEvent.CLICK,index:index};
 							if(n.hasEventListener(MouseEvent.MOUSE_UP)) return {label:d,obj:n,event:MouseEvent.MOUSE_UP,index:index};
 						}
-						if(index>=0 && root && root.TryToSetTab is Function) return {label:d,obj:null,index:index};
+						// A text label without a real control is not a custom hit target.
 					}
 				}
 				if(d is DisplayObjectContainer) {
@@ -674,15 +672,16 @@ package
 		{
 			var root:Object=menuRoot();
 			if(!root || !("DataObj" in root) || !root.DataObj || int(root.DataObj.CurrentPage)!=1 || !navAllowed()) return null;
-			// Restrict scan to the header and inventory page, skipping entry lists.
-			var hdr:DisplayObjectContainer=childNamed(root,"Header_mc") as DisplayObjectContainer;
-			var hit:Object=newTabHit(hdr,p);
-			return hit?hit:newTabHit(currentPipboyPage(),p);
+            // Never search inventory content, item names, notifications or STAT.
+            // An injected control must actually live in the tab header.
+            var strip:DisplayObjectContainer=childNamed(root.Header_mc,"TabHeader_mc") as DisplayObjectContainer;
+            return newTabHit(strip,p);
 		}
 		private function activateNew(hit:Object,p:Point):void
 		{
 			var root:Object=menuRoot(),page:Object=currentPipboyPage();
-			if(!navAllowed() || !hit) return;
+			if(!navAllowed() || !hit || int(root.DataObj.CurrentPage)!=1 || navBusy(root)) return;
+            markNavigation(root,false);
 			if(hit.index>=0 && page && page.CanSwitchTabs is Function && page.CanSwitchTabs(hit.index)) {
 				if(!pipboyTabsCompatibility) {root.TryToSetTab(hit.index);log("NEW: live tab index "+hit.index);return;}
 				if(dispatchHeaderTab(root.Header_mc,hit.index)) return;
@@ -694,6 +693,101 @@ package
 				log("NEW: native control "+obj.name+" "+hit.event);
 			}
 		}
+
+        // STAT shortcuts are limited to the actual visible status panel.
+        // Use the native game's named controls (not screen coordinates).
+        private function statShortcut(p:Point):Object {
+            if(!navAllowed() || confirmationState() || statRoute) return null;
+            var root:Object=menuRoot(),page:Object=currentPipboyPage();
+            if(int(root.DataObj.CurrentPage)!=0 || !page) return null;
+            var status:DisplayObject=childNamed(page,"StatusTab_mc");
+            if(!shown(status)) return null;
+            var panel:Object=status;
+            var targets:Array=[
+                {kind:"perks",obj:childNamed(panel,"ConditionBoy_mc")},
+                {kind:"weapons",obj:childNamed(childNamed(panel,"DMGWidget_mc"),"Icon_mc")},
+                {kind:"apparel",obj:childNamed(childNamed(panel,"DRWidget_mc"),"Icon_mc")}
+            ];
+            // Small icon targets take precedence over a larger avatar bound.
+            for(var i:int=targets.length-1;i>=0;--i) {
+                var hit:Object=targets[i];
+                if(visibleHit(hit.obj as DisplayObject,p)) {
+                    hit.root=root;hit.page=page;hit.tab=int(root.DataObj.CurrentTab);
+                    return hit;
+                }
+            }
+            return null;
+        }
+        private function inventoryCategory(value:*):String {
+            var key:String=labelKey(value);
+            if(key=="INVENTORYCATEGORYWEAPONS" || key=="WEAPONS") return "weapons";
+            if(key=="INVENTORYCATEGORYAPPAREL" || key=="APPAREL" ||
+                key=="INVENTORYCATEGORYARMOR" || key=="ARMOR") return "apparel";
+            return "";
+        }
+        private function inventoryCategoryIndex(page:Object,kind:String):int {
+            if(!page || !("TabNames" in page) || !page.TabNames || page.TabNames.length>256) return -1;
+            var found:int=-1;
+            for(var i:int=0;i<page.TabNames.length;++i) {
+                if(inventoryCategory(page.TabNames[i])!=kind) continue;
+                if(found>=0) return -1;
+                found=i;
+            }
+            return found;
+        }
+        private function activateStat(hit:Object):void {
+            var root:Object=hit.root;
+            if(!navAllowed() || navBusy(root)) return;
+            if(slide) slide.reset();
+            if(hit.kind=="perks") {
+                // Root ProcessUserEvent handles YButton release via ShowPerksMenu.
+                if(root.ProcessUserEvent is Function) {
+                    root.ProcessUserEvent("YButton",false);
+                    log("STAT: avatar -> native perk chart");
+                }
+                return;
+            }
+            // First switch the page through its native header event. Do not
+            // set a tab while the old STAT movie is still current.
+            statRoute={root:root,from:hit.page,kind:hit.kind,deadline:getTimer()+1500,
+                observed:null,index:-1,at:0,sent:false};
+            markNavigation(root,true);
+            if(!dispatchHeaderTab(root.Header_mc,1,true)) root.TryToSetPage(1);
+            log("STAT: request INV -> "+hit.kind);
+        }
+        private function advanceStatRoute():void {
+            if(!statRoute) return;
+            try {
+                var q:Object=statRoute,root:Object=menuRoot(),page:Object=currentPipboyPage();
+                var now:int=getTimer();
+                if(root!==q.root || !root || !root.DataObj || confirmationState() || activeQuantity() ||
+                    now>=q.deadline) {
+                    log("STAT: shortcut ended without confirmed destination");
+                    statRoute=null;pendingNavRoot=null;return;
+                }
+                var main:int=int(root.DataObj.CurrentPage);
+                if(main!=0 && main!=1) {statRoute=null;pendingNavRoot=null;return;}
+                if(main!=1 || !page || page===q.from || !shown(page as DisplayObject)) return;
+                var index:int=inventoryCategoryIndex(page,q.kind);
+                if(index<0 || !(page.CanSwitchTabs is Function) || !page.CanSwitchTabs(index)) return;
+                var selected:String=tabLabel(slotField(root,0));
+                // Native index alone is insufficient: virtual NEW can share it.
+                if(int(root.DataObj.CurrentTab)==index && inventoryCategory(selected)==q.kind) {
+                    log("STAT: confirmed "+q.kind+" index="+index);
+                    statRoute=null;pendingNavRoot=null;return;
+                }
+                if(q.sent) return; // one request, never chase a mod with repeated input
+                if(q.observed!==page || q.index!=index || q.label!=selected) {
+                    q.observed=page;q.index=index;q.label=selected;q.at=now;return;
+                }
+                if(!selected.length || now-int(q.at)<30 || !navAllowed()) return;
+                q.sent=true;
+                // Give NEW/PBT the same native tab event as a real header click.
+                // Do not send an edge sentinel or a D-pad pulse for a shortcut.
+                if(!dispatchHeaderTab(root.Header_mc,index)) root.TryToSetTab(index);
+                log("STAT: requested exact "+q.kind+" index="+index+" from "+selected);
+            } catch(ignore:Error) {statRoute=null;pendingNavRoot=null;}
+        }
 
 		private function bookRoot():Object
 		{
@@ -2457,6 +2551,7 @@ package
 					return false;
 				}
 				if(a_kind=="begin") {
+                    statRoute=null;
 					cancelMapCenter();
 					// Finish previous gesture before starting another; retain
 					// the velocity flag until existing fling-stop logic sees it.
@@ -2528,8 +2623,14 @@ package
 						if(tradeAtDown) {log("trade: captured "+tradeAtDown.kind+" "+tradeAtDown.bounds);return true;}
 						previewInspectAtDown=previewInspect(p);
 						if(previewInspectAtDown) {log("preview: tap candidate captured");return true;}
+                        // Main header and named STAT controls own the contact
+                        // before optional NEW/custom header scans.
+                        if(!headerKind) {
+                            statAtDown=statShortcut(p);
+                            if(statAtDown) {log("STAT: captured "+statAtDown.kind);return true;}
+                        }
 						// Explicit controls win before a general navigation gesture.
-						newAtDown=(pipboyTabsCompatibility && headerKind!=0)?null:newTabAt(p);
+						newAtDown=headerAtDown?null:newTabAt(p);
 						if(newAtDown) return true;
 						if(!headerAtDown) {customPipTabAtDown=customPipTab(p);if(customPipTabAtDown) return true;}
 						if(capturePrompt(p)) return true;
@@ -2559,7 +2660,7 @@ package
 					case "drag":
 						if(mapDialogAtDown) break;
 						if(quantityDrag) { quantityAt(quantityDrag,p,true); break; }
-						if(quantityGesture || headerButton || tradeAtDown || newAtDown || customPipTabAtDown || previewInspectAtDown) break;
+						if(quantityGesture || headerButton || tradeAtDown || newAtDown || customPipTabAtDown || previewInspectAtDown || statAtDown) break;
 						if(promptCapture) {
 							if(promptStick.length && promptCapture.ButtonVisible && helper && "DrivePrompt" in helper) {
 								helper.DrivePrompt(promptStick,(p.x-promptOrigin.x)/promptRadius,(promptOrigin.y-p.y)/promptRadius);
@@ -2598,7 +2699,7 @@ package
 						if(promptCapture) {clearPromptCapture();break;}
 						if(quantityDrag) { quantityAt(quantityDrag,p,true);quantityDrag=null;break; }
 						if(quantityGesture || activeQuantity()) {pendingScroll=0;break;}
-						if(headerButton || tradeAtDown || newAtDown) break;
+						if(headerButton || tradeAtDown || newAtDown || statAtDown) break;
 						if(navStart) {
 							var elapsed:int=getTimer()-navStartMs;
 							// Mobile-style swipe: either deliberate distance or a short fast flick.
@@ -2718,9 +2819,18 @@ package
 					}
 					return 3;
 				}
+                if(statAtDown) {
+                    var oldStat:Object=statAtDown,nowStat:Object=statShortcut(p);
+                    statAtDown=null;
+                    if(nowStat && nowStat.obj===oldStat.obj && nowStat.root===oldStat.root &&
+                        nowStat.page===oldStat.page && nowStat.tab==oldStat.tab && nowStat.kind==oldStat.kind)
+                        activateStat(nowStat);
+                    return 3;
+                }
 				if(newAtDown) {
 					var newHit:Object=newTabAt(p),oldNew:Object=newAtDown;newAtDown=null;
-					if(newHit && newHit.label==oldNew.label) activateNew(newHit,p);
+					if(newHit && newHit.label===oldNew.label && newHit.obj===oldNew.obj &&
+                        newHit.event==oldNew.event && newHit.index==oldNew.index) activateNew(newHit,p);
 					return 3;
 				}
 				if(customPipTabAtDown) {
@@ -3054,6 +3164,7 @@ package
 			if(perkGesture && (!perkGesture.grid.stage || !perkGesture.grid.visible ||
 				(perkGesture.ended && getTimer()-perkGesture.endMs>350))) perkGesture=null;
 			if(mapTapPoint && (getTimer()-mapTapTime>420 || !mapPageActive())) resetMapTap();
+            advanceStatRoute();
             observePageTrace();
 			recordSlideTiming(slide!=null && slide.active);
 			if(slide && !slide.active) slide.expire();
