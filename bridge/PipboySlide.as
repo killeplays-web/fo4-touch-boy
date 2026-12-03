@@ -16,7 +16,7 @@ package {
         public var subtabs:Boolean=true;
         public var follow:Boolean=true;
         public var snapshots:Boolean=false;
-        public var duration:int=220;
+        public var duration:int=260;
         private var layer:DisplayObjectContainer;
         private var logger:Function;
         private var job:Object=null;
@@ -177,7 +177,7 @@ package {
                     if(!r || !s) return false;
                     var w:Number=localWidth(page,r);
                     if(Math.abs(w)<10) return false;
-                    tracking={root:root,current:s,live:page,parent:page.parent,baseX:page.x,lastX:page.x,width:w,main:main,region:r,adjacent:false};
+                    tracking={root:root,current:s,live:page,parent:page.parent,baseX:page.x,lastX:page.x,width:w,main:main,region:r,adjacent:false,target:0,amount:0,updated:getTimer(),returning:false};
                     if(!clipPage(tracking,page,r)) {cancel();return false;}
                     // Only a route observed in this very menu session is eligible.
                     if(previous && (getTimer()-previous.saved>8000 || previous.root!==root)) forgetPrevious();
@@ -201,19 +201,29 @@ package {
                     var bitmap:Bitmap=new Bitmap(previous.data);bitmap.smoothing=true;
                     clip.addChild(bitmap);layer.addChild(clip);t.adjHolder=clip;t.adjBitmap=bitmap;
                 }
-                if(t.adjHolder) {
-                    t.adjHolder.visible=useAdjacent;
-                    if(useAdjacent) t.adjBitmap.x=(previous.dir+amount)*t.region.width;
-                }
-                page.x=t.baseX+t.width*amount;t.lastX=page.x;
-                modelOffset(t.current,amount);
+                t.target=amount;t.returning=false;
+                if(t.adjHolder) t.adjHolder.visible=useAdjacent;
+                if(t.amount==0) applyTracking(t,amount*.65);
                 return true;
             } catch(e:Error) {cancel();return false;}
             return false;
         }
+        private function applyTracking(t:Object,amount:Number):void {
+            var p:DisplayObject=t.live as DisplayObject;
+            t.amount=amount;
+            p.x=t.baseX+t.width*amount;t.lastX=p.x;
+            if(t.adjHolder && t.adjHolder.visible && previous)
+                t.adjBitmap.x=(previous.dir+amount)*t.region.width;
+            modelOffset(t.current,amount);
+        }
+        public function releaseBack():void {
+            if(!tracking) {cancel();return;}
+            tracking.returning=true;tracking.returnStart=getTimer();
+            tracking.returnAmount=tracking.amount;
+        }
         public function finishAllowed(root:Object,page:DisplayObject,main:Boolean):Boolean {
             try {
-                return tracking!=null && tracking.root===root && tracking.main==main &&
+                return tracking!=null && !tracking.returning && tracking.root===root && tracking.main==main &&
                     same(tracking.current,state(root,page)) && visiblePage(page) &&
                     page.parent===tracking.parent && Math.abs(page.x-Number(tracking.lastX))<.02;
             } catch(e:Error) {return false;}
@@ -280,11 +290,12 @@ package {
             job.armed=true;
         }
         private function begin(j:Object,current:Object):Boolean {
+            modelOffset(null,0);
             restore(j.hold);j.hold=null;
             var p:DisplayObject=current.page as DisplayObject,r:Rectangle=j.region;
             var w:Number=localWidth(p,r);
             if(Math.abs(w)<10) return false;
-            j.shift=w*(j.data?(j.dir+j.fromAmount):j.dir*.24);
+            j.shift=w*(j.data?(j.dir+j.fromAmount):j.dir*Math.max(.12,.24-Math.abs(j.fromAmount)*.45));
             j.baseX=p.x;j.lastX=p.x;j.live=p;j.parent=p.parent;j.current=current;j.width=w;
             if(!clipPage(j,p,r)) return false;
             if(j.data) {
@@ -305,7 +316,22 @@ package {
                 if(tracking) {
                     if(blocked || !same(tracking.current,state(root,page)) ||
                         tracking.root!==root || !visiblePage(page) || page.parent!==tracking.parent ||
-                        Math.abs(page.x-Number(tracking.lastX))>.02) cancel();
+                        Math.abs(page.x-Number(tracking.lastX))>.02) {cancel();return;}
+                    var tr:Object=tracking;
+                    var tick:int=getTimer();
+                    if(tr.returning) {
+                        var back:Number=Math.max(0,Math.min(1,(tick-tr.returnStart)/160));
+                        applyTracking(tr,tr.returnAmount*Math.pow(1-back,3));
+                        if(back>=1) cancel();
+                    } else {
+                        var elapsed:Number=Math.max(0,Math.min(80,tick-tr.updated));
+                        tr.updated=tick;
+                        var error:Number=tr.target-tr.amount;
+                        var tau:Number=Math.abs(error)>.035?12:24;
+                        var next:Number=tr.amount+error*(1-Math.exp(-elapsed/tau));
+                        if(Math.abs(tr.target-next)<.0005) next=tr.target;
+                        applyTracking(tr,next);
+                    }
                     return;
                 }
                 var j:Object=job;
@@ -326,7 +352,7 @@ package {
                 if(!same(j.current,current) || !visiblePage(p) || p.parent!==j.parent ||
                     Math.abs(p.x-Number(j.lastX))>.02) {cancel();return;}
                 var t:Number=Math.min(1,Math.max(0,(now-j.start)/duration));
-                var q:Number=1-Math.pow(1-t,3);
+                var q:Number=1-(.75*Math.pow(1-t,3)+.25*Math.pow(1-t,5));
                 p.x=j.baseX+j.shift*(1-q);j.lastX=p.x;
                 if(j.bitmap) j.bitmap.x=(j.fromAmount*(1-q)-j.dir*q)*j.region.width;
                 modelOffset(current,j.shift*(1-q)/j.width);

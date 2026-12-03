@@ -270,7 +270,8 @@ namespace Menus
 			std::size_t count=0;
 			std::uint32_t extra=0,serial=0;
 			RE::NiPoint3 base{},last{};
-			bool blocked=false,changed=false;
+			float baseScale=1.f,lastScale=1.f;
+			bool blocked=false,changed=false,changedScale=false;
 		} g_slideModel;
 		bool SameSlideModel(RE::Inventory3DManager* m)
 		{
@@ -282,6 +283,8 @@ namespace Menus
 		void RestoreSlideModel()
 		{
 			auto* m=InventoryManager();
+			if(g_slideModel.changedScale && SameSlideModel(m) && std::abs(m->modelScale-g_slideModel.lastScale)<.001f)
+				m->SetModelScale(g_slideModel.baseScale);
 			if(g_slideModel.changed && SameSlideModel(m) && m->modelPosition==g_slideModel.last)
 				m->SetModelScreenPosition(g_slideModel.base,true);
 			g_slideModel={};
@@ -306,14 +309,23 @@ namespace Menus
 					m->modelPosition.x<0 || m->modelPosition.x>1 || m->modelPosition.y<0 || m->modelPosition.y>1) return;
 				g_slideModel.manager=m;g_slideModel.item=m->itemBase;g_slideModel.tempRef=m->tempRef;
 				g_slideModel.task=m->loadTask.get();g_slideModel.count=m->loadedModels.size();
+				if(!std::isfinite(m->modelScale) || m->modelScale<=0) {g_slideModel={};return;}
 				g_slideModel.extra=m->itemExtraIndex;g_slideModel.base=g_slideModel.last=m->modelPosition;
+				g_slideModel.baseScale=g_slideModel.lastScale=m->modelScale;
 			}
-			if(!SameSlideModel(m) || m->disableInputUserCount>0 || m->modelPosition!=g_slideModel.last) {
+			if(!SameSlideModel(m) || m->disableInputUserCount>0 || m->modelPosition!=g_slideModel.last || !std::isfinite(m->modelScale) || std::abs(m->modelScale-g_slideModel.lastScale)>=.001f) {
 				RestoreSlideModel();g_slideModel.serial=r.serial;g_slideModel.blocked=true;return;
 			}
 			auto position=g_slideModel.base;
 			position.x=std::clamp(position.x+std::clamp(r.fraction,-.24f,.24f),.05f,.95f);
-			if(std::abs(position.x-m->modelPosition.x)<.0005f) return;
+			const float displacement=std::clamp(std::abs(r.fraction)/.24f,0.f,1.f);
+            const float scale=g_slideModel.baseScale*(1.f-.32f*displacement);
+            if(std::abs(scale-m->modelScale)>=.001f) {
+                m->SetModelScale(scale);
+                if(!SameSlideModel(m)) {g_slideModel.blocked=true;return;}
+                g_slideModel.lastScale=m->modelScale;g_slideModel.changedScale=true;
+            }
+            if(std::abs(position.x-m->modelPosition.x)<.0005f) return;
 			m->SetModelScreenPosition(position,true);
 			if(SameSlideModel(m)) {g_slideModel.last=m->modelPosition;g_slideModel.changed=true;}
 			else {g_slideModel.blocked=true;g_slideModel.changed=false;}
@@ -971,11 +983,11 @@ namespace Menus
                     direction=g_navPair.End(e.id,p,e.ms);
                     g_navOwned.erase(e.id);
                     if(g_navOwned.empty()) {
-                        Bridge::Send(top.menu,"slideCancel",0,0,0,0,0,0,0,0);
                         if(direction&&!g_navBad) {
-                            Bridge::Send(top.menu,"mainSwipe",0,0,float(direction),0,0,0,0,0);
+                            if(!Bridge::Send(top.menu,"mainSwipe",0,0,float(direction),0,0,0,0,0))
+                                Bridge::Send(top.menu,"slideReturn",0,0,0,0,0,0,0,0);
                             if(Config::Get().logInput) REX::INFO("navigation: two-finger main page swipe {}",direction);
-                        }
+                        } else Bridge::Send(top.menu,"slideReturn",0,0,0,0,0,0,0,0);
                         ResetNavigation();ScreenMap::EndGesture();
                     }
                 }

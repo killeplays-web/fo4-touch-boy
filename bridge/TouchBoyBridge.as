@@ -164,7 +164,7 @@ package
 					slide.subtabs=Boolean(s.slideSubtabs);
 					slide.follow=Boolean(s.slideFollow);
 					slide.snapshots=Boolean(s.slideSnapshots);
-					slide.duration=int(Math.max(100,Math.min(400,Number(s.slideDurationMs)||220)));
+					slide.duration=int(Math.max(100,Math.min(400,Number(s.slideDurationMs)||260)));
 				}
 			} catch (e:Error) {
 				helper = null;
@@ -2243,10 +2243,14 @@ package
 					var stillTracking:Boolean=slide!=null && slide.finishAllowed(menuRoot(),currentPipboyPage(),a_dy!=0);
 					if(stillTracking && a_dx!=0 && !confirmationState() && navAllowed())
 						return changeTab(int(a_dx),a_dy!=0);
-					if(slide) slide.cancel();
-					return false;
-				}
-				if(a_kind=="mapCenterCancel") {cancelMapCenter();return true;}
+					if(slide) {
+                        if(stillTracking && !confirmationState() && navAllowed()) slide.releaseBack();
+                        else slide.cancel();
+                    }
+                    return false;
+                }
+                if(a_kind=="slideReturn") {if(slide) slide.releaseBack();return true;}
+                if(a_kind=="mapCenterCancel") {cancelMapCenter();return true;}
 				if(a_kind=="mapPageActive") return mapPageActive();
 				if(a_kind=="navCanStart") return navCanStart(p) && !confirmationState();
 				if(a_kind=="navGlobalAllowed") return navAllowed() && !confirmationState();
