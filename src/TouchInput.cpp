@@ -95,7 +95,7 @@ namespace TouchInput
 		// the finger (the move itself is discarded there).
 		void Nudge()
 		{
-			if (Config::Get().nudgeCursor && Config::Get().inputStyle == Config::InputStyle::kMouse) {
+			if (!Menus::LoadingPreviewActive() && Config::Get().nudgeCursor && Config::Get().inputStyle == Config::InputStyle::kMouse) {
 				Inject(MOUSEEVENTF_MOVE, g_nudge);
 				g_nudge = -g_nudge;
 			}
@@ -114,7 +114,7 @@ namespace TouchInput
 
 		void InjectMove()
 		{
-			if (g_injectedDown) {
+			if (g_injectedDown && !Menus::LoadingPreviewActive()) {
 				Inject(MOUSEEVENTF_MOVE, g_nudge);
 				g_nudge = -g_nudge;
 			}
@@ -181,7 +181,7 @@ namespace TouchInput
 			if(!armed && p.gate.dragging && Config::Get().logInput)
 				REX::INFO("loading: drag armed, contacts={}",g_loadingPoints.size());
 			if(d.x==0 && d.y==0) {
-				if(g_loadingPoints.size()==1) Pad::ClearLoading();
+				Pad::ClearLoading();
 				return true;
 			}
 			auto bounded=[](float v){return std::clamp(v,-0.65f,0.65f);};
@@ -227,7 +227,7 @@ namespace TouchInput
 			}
 		}
 
-		void OnMouse(UINT a_msg, LPARAM a_lParam)
+		void OnMouse(UINT a_msg, WPARAM a_wParam, LPARAM a_lParam)
 		{
 			const auto x = static_cast<float>(static_cast<short>(LOWORD(a_lParam)));
 			const auto y = static_cast<float>(static_cast<short>(HIWORD(a_lParam)));
@@ -250,6 +250,15 @@ namespace TouchInput
 				g_lastY = y;
 				return;
 			}
+			// A hover warp before a new press cannot extend a lost-release drag.
+            if(Menus::LoadingPreviewActive() && a_msg==WM_MOUSEMOVE &&
+                LoadingMotion::LostMouseRelease(g_mouseDown,g_downIsTouch,(a_wParam & MK_LBUTTON)!=0)) {
+                Push(Type::kCancel,g_lastX,g_lastY,true);
+                g_mouseDown=false;g_downIsTouch=false;
+                InjectUp();SetFinger(false);
+                g_lastX=x;g_lastY=y;
+                return;
+            }
 			switch (a_msg) {
 			case WM_MOUSEMOVE:
 				if (g_lastX >= 0 && Gestures::IsTouchJump(g_lastX, g_lastY, x, y, cfg.touchJumpPx)) {
@@ -291,6 +300,10 @@ namespace TouchInput
 			case WM_LBUTTONDOWN:
 				{
 					const bool jumped = now - g_lastJumpMs < kJumpWindowMs;
+                    if(Menus::LoadingPreviewActive() && g_mouseDown && g_downIsTouch) {
+                        Push(Type::kCancel,g_lastX,g_lastY,true);
+                        InjectUp();
+                    }
 					// Gaming Mode (gamescope) sends a finger as a plain mouse click with no marker, and a tap near
 					// the last one has no cursor jump either. In touch menus every left click is therefore taken
 					// as a finger: for a trackpad click that only means "put the cursor where the OS cursor is".
@@ -438,7 +451,7 @@ namespace TouchInput
 			case WM_MOUSEMOVE:
 			case WM_LBUTTONDOWN:
 			case WM_LBUTTONUP:
-				OnMouse(a_msg, a_lParam);
+				OnMouse(a_msg, a_wParam, a_lParam);
 				// Consume promoted absolute mouse messages for the whole loading session,
 				// including the pre-contact cursor warp. DirectInput is filtered separately.
 				if(Menus::LoadingPreviewActive()) return 0;

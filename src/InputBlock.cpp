@@ -67,7 +67,8 @@ namespace InputBlock
 		for (std::size_t i=0;i<count;++i) {
 			const auto& link=saved[i];
 			if (*link.event->device == RE::INPUT_DEVICE::kMouse || (Menus::LoadingPreviewActive() &&
-				*link.event->eventType==RE::INPUT_EVENT_TYPE::kCursorMove)) {
+				(*link.event->eventType==RE::INPUT_EVENT_TYPE::kCursorMove ||
+                *link.event->eventType==RE::INPUT_EVENT_TYPE::kMouseMove))) {
 				++removed;
 				continue;
 			}

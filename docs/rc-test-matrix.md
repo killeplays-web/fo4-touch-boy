@@ -14,3 +14,5 @@ Runtime 1.11.240 / F4SE 0.7.9. Install matching DLL, RD helper, SWF and INI from
 | 10-minute repeated navigation and ordinary gameplay | Compare real FPS/frame times and memory before/after, no sustained growth | Not tested |
 
 Report Touch Boy log, game runtime, exact artifact and reproduction. For performance, use actual real-frame measurements rather than MAKO output rate. If any critical test fails, hold stable release. No claim of true alpha fading, frame-generation artifact elimination or fully seamless neighbor rendering. 
+
+RC.2 additional loading test: rotate, lift, tap distant positions without dragging, then drag again. Model must not jump/recenter on contact; compare against normal native idle rotation. Test mouse-promoted and native pointer paths, pinch and physical controller. Not tested.

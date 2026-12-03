@@ -4,6 +4,7 @@
 namespace LoadingMotion
 {
     struct Delta { float x{}, y{}; };
+    inline bool LostMouseRelease(bool down,bool touch,bool heldFlag) noexcept {return down && touch && !heldFlag;}
     // Each contact starts at its own absolute location. No rotation on down,
     // tap jitter, or crossing the drag threshold; only subsequent relative motion.
     struct DragGate

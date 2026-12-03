@@ -49,6 +49,10 @@ static const Action* Find(const Gestures::ActionBatch& a_list, Kind a_kind)
 
 static void LoadingDragOnly()
 {
+    CHECK(LoadingMotion::LostMouseRelease(true,true,false));
+    CHECK(!LoadingMotion::LostMouseRelease(true,true,true));
+    CHECK(!LoadingMotion::LostMouseRelease(false,true,false));
+    CHECK(!LoadingMotion::LostMouseRelease(true,false,false));
 	LoadingMotion::DragGate g;
 	for(float x : {30.0f,640.0f,1180.0f}) {
 		g.Reset(x,342);
@@ -66,6 +70,14 @@ static void LoadingDragOnly()
 	g.Reset(30,90);
 	d=g.Update(30,90,12);
 	CHECK(!g.dragging && d.x==0 && d.y==0);
+    // Repeated taps after a completed drag at distant coordinates.
+    for(float x : {1200.f,20.f,640.f,100.f}) {
+        g.Reset(x,400);
+        d=g.Update(x+1,399,12);
+        CHECK(!g.dragging && d.x==0 && d.y==0);
+        d=g.Update(x+2,401,12);
+        CHECK(!g.dragging && d.x==0 && d.y==0);
+    }
 }
 
 static void Tap()

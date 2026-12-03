@@ -55,11 +55,31 @@ namespace Menus
 		std::atomic<std::uint32_t> g_loadingEpoch{0};
 		using LoadingAccept_t=bool (*)(RE::BSInputEventUser*,const RE::InputEvent*);
 		LoadingAccept_t g_loadingAccept=nullptr;
+        using LoadingCursor_t=void (*)(RE::BSInputEventUser*,const RE::CursorMoveEvent*);
+        using LoadingMouse_t=void (*)(RE::BSInputEventUser*,const RE::MouseMoveEvent*);
+        using LoadingButton_t=void (*)(RE::BSInputEventUser*,const RE::ButtonEvent*);
+        LoadingCursor_t g_loadingCursor=nullptr;
+        LoadingMouse_t g_loadingMouse=nullptr;
+        LoadingButton_t g_loadingButton=nullptr;
+        std::atomic<RE::BSInputEventUser*> g_loadingInputOwner{nullptr};
+        bool LoadingOwnsInput(RE::BSInputEventUser* self) {
+            return g_loadingPreview.load() && self==g_loadingInputOwner.load();
+        }
+        void LoadingCursor(RE::BSInputEventUser* self,const RE::CursorMoveEvent* event) {
+            if(!LoadingOwnsInput(self) && g_loadingCursor) g_loadingCursor(self,event);
+        }
+        void LoadingMouse(RE::BSInputEventUser* self,const RE::MouseMoveEvent* event) {
+            if(!LoadingOwnsInput(self) && g_loadingMouse) g_loadingMouse(self,event);
+        }
+        void LoadingButton(RE::BSInputEventUser* self,const RE::ButtonEvent* event) {
+            if(LoadingOwnsInput(self) && event && *event->device==RE::INPUT_DEVICE::kMouse) return;
+            if(g_loadingButton) g_loadingButton(self,event);
+        }
 		bool LoadingAccept(RE::BSInputEventUser* self,const RE::InputEvent* event)
 		{
 			// The loading menu also receives native input, independently of the Flash bridge.
 			// Suppress absolute cursor and raw mouse motion before any native model rotation.
-			if(g_loadingPreview.load() && event && (*event->device==RE::INPUT_DEVICE::kMouse ||
+			if(LoadingOwnsInput(self) && event && (*event->device==RE::INPUT_DEVICE::kMouse ||
 				*event->eventType==RE::INPUT_EVENT_TYPE::kMouseMove || *event->eventType==RE::INPUT_EVENT_TYPE::kCursorMove)) return false;
 			return g_loadingAccept ? g_loadingAccept(self,event) : false;
 		}
@@ -1449,18 +1469,27 @@ namespace Menus
 					REX::INFO("exit: native menu event {} {}",name,a_event.opening?"open":"close");
 				if(name=="LoadingMenu") {
 					g_loadingPreview=false;
+                    g_loadingInputOwner=nullptr;
 					++g_loadingEpoch;
 					Pad::ClearLoading();
 					g_loadingPreview=a_event.opening && Config::Get().enabled && Config::Get().loadingModelTouch && ControllerStyle();
 					if(g_loadingPreview.load()) {
 						Pad::ClearPulses();
-						if(!g_loadingAccept) {
-							if(auto* ui=RE::UI::GetSingleton()) {
-								auto menu=ui->GetMenu(name);
-								if(menu) g_loadingAccept = Hooks::PatchVfunc<LoadingAccept_t>(static_cast<RE::BSInputEventUser*>(menu.get()),1,&LoadingAccept, g_loadingAccept);
-							}
-						}
-						REX::INFO("loading: drag only, native mouse filter={}",g_loadingAccept!=nullptr);
+						if(auto* ui=RE::UI::GetSingleton()) {
+                            auto menu=ui->GetMenu(name);
+                            if(menu) {
+                                auto* input=static_cast<RE::BSInputEventUser*>(menu.get());
+                                g_loadingInputOwner=input;
+                                // Verified BSInputEventUser slots. Filter direct dispatch as
+                                // well as ShouldHandleEvent, only for this loading-menu instance.
+                                if(!g_loadingAccept) g_loadingAccept=Hooks::PatchVfunc<LoadingAccept_t>(input,1,&LoadingAccept,g_loadingAccept);
+                                if(!g_loadingCursor) g_loadingCursor=Hooks::PatchVfunc<LoadingCursor_t>(input,5,&LoadingCursor,g_loadingCursor);
+                                if(!g_loadingMouse) g_loadingMouse=Hooks::PatchVfunc<LoadingMouse_t>(input,6,&LoadingMouse,g_loadingMouse);
+                                if(!g_loadingButton) g_loadingButton=Hooks::PatchVfunc<LoadingButton_t>(input,8,&LoadingButton,g_loadingButton);
+                            }
+                        }
+                        REX::INFO("loading: relative drag only, accept={} cursor={} mouse={} button={} owner={}",
+                            g_loadingAccept!=nullptr,g_loadingCursor!=nullptr,g_loadingMouse!=nullptr,g_loadingButton!=nullptr,g_loadingInputOwner.load()!=nullptr);
 					}
 				}
 				if(name!="HUDMenu" && name!="CursorMenu" && name!="ButtonBarMenu" && name!="ActorWidgets" && name!="MWB_AmmoCheck" && name!="VignetteMenu" && name!="CellOffsetGenerator" && name!="FaderMenu16x10") {
