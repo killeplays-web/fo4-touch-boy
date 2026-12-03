@@ -1,0 +1,16 @@
+# FO4 Touch Boy 1.0 RC.1 qualification
+
+Runtime 1.11.240 / F4SE 0.7.9. Install matching DLL, RD helper, SWF and INI from one successful CI artifact; backup previous version. Keep MAKO and the 45 FPS cap unchanged. Use default bUseSnapshots=0 and existing bLogInput=1 for initial tests; repeat performance checks with logging disabled.
+
+| Case | Expected | Result |
+|---|---|---|
+| 20 open/close cycles with taps, held contacts and controller movement | No stuck input, synthetic button release, no persistent preview scale | Not tested |
+| NEW ↔ Weapons; extra modded subtabs; empty header edge; rapid reversals | One intended transition; no blank page | Not tested |
+| INV ↔ DATA, including Workshops/Quests | Correct native transition, no animation at compatibility boundary | Not tested |
+| STAT avatar, weapon, armor icons; NEW selected before leaving INV | Perk chart / Weapons / Apparel respectively; no accidental NEW selection | Not tested |
+| Main header upper padding; drag from shortcut and release outside | Correct tap, no drag activation | Not tested |
+| Scroll, pinch map, parallel swipe, fast travel modal, inspect, barter, quantity, perk chart, terminals | Existing controls function; no cross-ownership | Not tested |
+| Interrupt slide with modal, controller, new touch, exit; equip items mid-slide | Original page transform/preview scale restored when still owned | Not tested |
+| 10-minute repeated navigation and ordinary gameplay | Compare real FPS/frame times and memory before/after, no sustained growth | Not tested |
+
+Report Touch Boy log, game runtime, exact artifact and reproduction. For performance, use actual real-frame measurements rather than MAKO output rate. If any critical test fails, hold stable release. No claim of true alpha fading, frame-generation artifact elimination or fully seamless neighbor rendering. 

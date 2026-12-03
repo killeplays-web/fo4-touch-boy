@@ -294,7 +294,7 @@ namespace Menus
 			const auto r=g_slideRequest;
 			if(!Config::Get().enabled || !Config::Get().slideEnabled || !Config::Get().slideSyncPreview || !g_verifiedPreviewRuntime ||
 				top.name!="PipboyMenu" || !top.menu || top.menu->uiMovie.get()!=r.movie ||
-				r.transition!=g_transition.load() || now-r.time>150 || (r.fraction==0 && r.recede==0) ||
+				r.transition!=g_transition.load() || !PreviewMotion::Fresh(now,r.time) || (r.fraction==0 && r.recede==0) ||
 				!g_inventory.points.empty()) {
 				if(g_slideModel.manager) RestoreSlideModel();
 				return;
@@ -317,7 +317,7 @@ namespace Menus
 				RestoreSlideModel();g_slideModel.serial=r.serial;g_slideModel.blocked=true;return;
 			}
 			auto position=g_slideModel.base;
-			position.x=std::clamp(position.x+std::clamp(r.fraction,-.24f,.24f),.05f,.95f);
+			position.x=PreviewMotion::SlideX(position.x,r.fraction);
 			const float scale=g_slideModel.baseScale*PreviewMotion::SlideScale(r.recede);
             if(std::abs(scale-m->modelScale)>=.001f) {
                 m->SetModelScale(scale);
@@ -1056,7 +1056,7 @@ namespace Menus
                         g_singleTrackCanceled=true;
                         Bridge::Send(top.menu,"slideCancel",0,0,0,0,0,0,0,0);
                     }
-                } else if(g_singleCommitted && Config::Get().continuousTabSwipe && e.ms-g_singleStepMs>=100) {
+                } else if(g_singleCommitted && PreviewMotion::RepeatNativeSwipe(Config::Get().continuousTabSwipe,Config::Get().slideEnabled,Config::Get().slideFollow) && e.ms-g_singleStepMs>=100) {
                     const int dir=MobileSwipe::SingleDirection(MobileSwipe::Delta(now,g_singleStep),100.f);
                     if(dir && Bridge::Send(top.menu,"subSwipe",0,0,float(dir),0,0,0,0,0)) {g_singleStep=now;g_singleStepMs=e.ms;}
                 }
@@ -1158,7 +1158,11 @@ namespace Menus
 			const auto transition=g_transition.load();
 			const bool changed=transition!=g_seenTransition;
 			g_seenTransition=transition;
-			if(changed && g_slideModel.manager) RestoreSlideModel();
+			if(changed) {
+                if(g_slideModel.manager) RestoreSlideModel();
+                // A queued lease must not survive a modal/menu epoch transition.
+                g_slideRequest={};
+            }
 			FlushSlideModel(top,now);
 			if(changed) {g_events.clear();g_gameplayGestures.Reset();g_gameplayContact=0;g_gestures.Reset();Pad::ClearPulses();}
 			const char* reason=changed?"menu transition":GameplayBlockReason(top);
@@ -1340,6 +1344,8 @@ namespace Menus
 				if(e.type==TouchInput::Type::kUp) ScreenMap::EndGesture();
 				const auto current=TopTouchMenu();
 				if(current.menu!=top.menu) {
+                    if(g_slideModel.manager) RestoreSlideModel();
+                    g_slideRequest={};
 					g_gestures.Reset();
 					ScreenMap::EndGesture();ResetNavigation();ResetCloseSwipe();ResetInspectBack();
 					g_mapCapture=false;g_mapContacts.clear();g_mapCanceled=false;g_screenGestureValid=false;Pad::ClearPrompt();

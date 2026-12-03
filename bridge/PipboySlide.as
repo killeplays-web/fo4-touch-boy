@@ -130,7 +130,9 @@ package {
                 mask.graphics.lineTo(a.x,a.y);mask.graphics.endFill();
                 parent.addChild(mask);j.clipMask=mask;
                 p.mask=mask;
-                return p.mask===mask;
+                if(p.mask===mask) return true;
+                if(mask.parent) mask.parent.removeChild(mask);
+                j.clipMask=null;return false;
             } catch(ignore:Error) {
                 try {if(mask && p.mask===mask) p.mask=null;
                     if(mask && mask.parent) mask.parent.removeChild(mask);} catch(ignore2:Error) {}
@@ -142,7 +144,7 @@ package {
             if(!j) return;
             try {
                 var p:DisplayObject=j.live as DisplayObject;
-                if(p && Math.abs(p.x-Number(j.lastX))<.02) p.x=j.baseX;
+                if(p && p.parent===j.parent && Math.abs(p.x-Number(j.lastX))<.02) p.x=j.baseX;
             } catch(ignore:Error) {}
             try {
                 if(p && j.clipMask && p.mask===j.clipMask) p.mask=null;
@@ -251,7 +253,7 @@ package {
         }
         // Restore the outgoing clip before native navigation. Capture at most
         // once per accepted request, never on every input or render frame.
-        public function prepare(root:Object,page:DisplayObject,direction:int,main:Boolean,expectedLabel:String=""):void {
+        public function prepare(root:Object,page:DisplayObject,direction:int,main:Boolean,expectedLabel:String="",expectedIndex:int=-1):void {
             var amount:Number=0;
             if(tracking && tracking.root===root && tracking.live===page && tracking.main==main &&
                 Math.abs(page.x-Number(tracking.lastX))<.02) {
@@ -266,7 +268,7 @@ package {
                 if(!old || !r || Math.abs(localWidth(page,r))<10) return;
                 job={root:root,old:old,region:r,dir:direction,main:main,armed:false,deadline:getTimer()+700,
                     observed:null,data:null,live:null,holder:null,bitmap:null,baseX:0,lastX:0,start:0,shift:0,
-                    fromAmount:main?0:amount,hold:null,expectedLabel:expectedLabel};
+                    fromAmount:main?0:amount,hold:null,expectedLabel:expectedLabel,expectedIndex:expectedIndex};
                 if(snapshots && !captureFailed) {
                     job.data=capture(page,r);
                     if(job.data && old.main==1) job.stamp=inventoryStamp(root);
@@ -316,7 +318,7 @@ package {
         public function advance(root:Object,page:DisplayObject,blocked:Boolean):void {
             try {
                 if(tracking) {
-                    if(blocked || !same(tracking.current,state(root,page)) ||
+                    if(blocked || (tracking.clipMask && page && page.mask!==tracking.clipMask) || !same(tracking.current,state(root,page)) ||
                         tracking.root!==root || !visiblePage(page) || page.parent!==tracking.parent ||
                         Math.abs(page.x-Number(tracking.lastX))>.02) {cancel();return;}
                     var tr:Object=tracking;
@@ -350,13 +352,14 @@ package {
                         // Refresh only while the outgoing page remains authoritative.
                         if(j.hold && same(j.old,current) && visiblePage(page))
                             modelOffset(j.old,j.fromAmount,Math.min(1,.55+Math.abs(j.fromAmount)*2));
-                        else modelOffset(null,0);
+                        else {restore(j.hold);j.hold=null;modelOffset(null,0);}
                         return;
                     }
                     // A changed native index can precede a mod's header redraw.
                     // Restore the outgoing hold while waiting, so custom content
                     // is never left clipped or displaced by an unconfirmed route.
-                    if(j.expectedLabel.length && current.label.replace(/^\s+|\s+$/g,"").replace(/^\$/,"").toUpperCase()!=j.expectedLabel) {
+                    if((!j.main && j.expectedIndex>=0 && current.sub!=j.expectedIndex) ||
+                        (j.expectedLabel.length && current.label.replace(/^\s+|\s+$/g,"").replace(/^\$/,"").toUpperCase()!=j.expectedLabel)) {
                         restore(j.hold);j.hold=null;modelOffset(null,0);
                         return;
                     }
@@ -385,6 +388,7 @@ package {
                 }
                 var p:DisplayObject=j.live as DisplayObject;
                 if(!same(j.current,current) || !visiblePage(p) || p.parent!==j.parent ||
+                    (j.clipMask && p.mask!==j.clipMask) ||
                     Math.abs(p.x-Number(j.lastX))>.02) {cancel();return;}
                 var t:Number=Math.min(1,Math.max(0,(now-j.start)/duration));
                 var q:Number=t*t*(3-2*t);

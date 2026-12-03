@@ -204,7 +204,7 @@ package
 		{
 			if(slide) {if(clearSlides) slide.reset();else slide.cancel();}
 			cancelMapCenter();clearMap();resetMapTap();releaseGesture();
-            statRoute=null;pendingNavRoot=null;pageTrace=null;
+            statRoute=null;clearNavigationLease();pageTrace=null;
 			seenQuantity=new Dictionary(true);quantitySeen=false;
 			if(probe) probe.visible=false;
 		}
@@ -306,10 +306,7 @@ package
 		private function nativeNewIndex(root:Object):int
 		{
 			var page:Object=currentPipboyPage();
-			if(page && "TabNames" in page && page.TabNames)
-				for(var j:int=0;j<page.TabNames.length;++j)
-					if(String(page.TabNames[j]).replace(/^\s+|\s+$/g,"").toUpperCase().replace(/^\$/,"")=="NEW") return j;
-			return -1;
+			return tabIndexForLabel(page,"NEW");
 		}
 
 		private function headerHit(p:Point,activate:Boolean,capture:Boolean=false):int
@@ -373,10 +370,17 @@ package
 					if(controllerStyle && (!headerAtDown || headerAtDown.field!==best.field || headerAtDown.root!==root ||
 						headerAtDown.kind!=best.kind || headerAtDown.index!=best.index || headerAtDown.label!=best.field.text ||
 						!root.DataObj || headerAtDown.page!=root.DataObj.CurrentPage || headerAtDown.tab!=root.DataObj.CurrentTab)) return int(best.kind);
+                    if(!navAllowed() || confirmationState() || statRoute || navBusy(root)) return int(best.kind);
 					o=best.field as TextField;
 					if(best.kind==1) {
+                        if(int(root.DataObj.CurrentPage)==best.index) return 1;
+                        if(slide) slide.reset();
+                        markNavigation(root,true);
 						if(!pipboyTabsCompatibility) root.TryToSetPage(best.index);
-						else if(!dispatchHeaderTab(hdr,best.index,true) && o.hasEventListener(MouseEvent.CLICK)) o.dispatchEvent(new MouseEvent(MouseEvent.CLICK,true,true));
+						else if(!dispatchHeaderTab(hdr,best.index,true)) {
+                            if(o.hasEventListener(MouseEvent.CLICK)) o.dispatchEvent(new MouseEvent(MouseEvent.CLICK,true,true));
+                            else clearNavigationLease();
+                        }
 					} else if("DataObj" in root && root.DataObj) {
 						var index:int=best.isNew?nativeNewIndex(root):int(root.DataObj.CurrentTab)+int(best.index)-2;
 						if(best.isNew && index<0 && pipboyTabsCompatibility) {
@@ -384,7 +388,7 @@ package
 							// on native WEAPONS (0); Selected NEW must not advance.
 							var selectedNew:Boolean=best.index==2 || (o.parent && o.parent.name=="Selected");
 							if(!selectedNew && best.index==1 && int(root.DataObj.CurrentTab)==0 &&
-                                !navBusy(root) && helper && helper.PressPrompt("T",true)) {
+                                helper && helper.PressPrompt("T",true)) {
                                 markNavigation(root,false);
                                 log("NEW: verified left slot -> native D-pad left");
                             }
@@ -392,7 +396,14 @@ package
 							return 2;
 						}
 						if(pipboyTabsCompatibility) {
-                            if(best.isNew && index>=0 && !navBusy(root) && dispatchHeaderTab(hdr,index)) return 2;
+                            if(best.isNew && index>=0 && best.index!=2) {
+                                var newPage:Object=currentPipboyPage();
+                                if(newPage && newPage.CanSwitchTabs is Function && newPage.CanSwitchTabs(index)) {
+                                    markNavigation(root,false);
+                                    if(!dispatchHeaderTab(hdr,index)) clearNavigationLease();
+                                }
+                                return 2;
+                            }
                             var offset:int=int(best.index)-2;
                             if(offset==0) return 2;
                             var route:Object=subRoute(root,currentPipboyPage(),offset);
@@ -433,7 +444,10 @@ package
 		}
 		private function navCanStart(p:Point):Boolean
 		{
-			return navAllowed() && !promptAt(host as DisplayObjectContainer,p) && !currentMap(p);
+			// Explicit controls own the complete contact, not just its final tap.
+            if(!navAllowed() || confirmationState() || promptAt(host as DisplayObjectContainer,p) || currentMap(p)) return false;
+            if(statShortcut(p) || newTabAt(p) || customPipTab(p)) return false;
+            return true;
 		}
 		private function resetNavRepeat():void
 		{
@@ -519,18 +533,30 @@ package
         private var pendingNavRoot:Object=null;
         private var pendingNavLabel:String="";
         private var pendingNavPage:int=-1,pendingNavTab:int=-1,pendingNavUntil:int=0;
+        private var pendingNavMain:Boolean=false;
+        private var pendingNavMoviePage:DisplayObjectContainer=null;
+        private function clearNavigationLease():void {
+            pendingNavRoot=null;pendingNavMoviePage=null;pendingNavLabel="";
+        }
         private function navBusy(root:Object):Boolean {
-            if(pendingNavRoot!==root || getTimer()>=pendingNavUntil) {pendingNavRoot=null;return false;}
+            if(!root || pendingNavRoot!==root || getTimer()>=pendingNavUntil) {clearNavigationLease();return false;}
             var label:String=tabLabel(slotField(root,0));
-            // When labels are available, wait for header redraw too, not only the index.
-            if(pendingNavLabel.length ? label.length && label!=pendingNavLabel :
-                int(root.DataObj.CurrentPage)!=pendingNavPage || int(root.DataObj.CurrentTab)!=pendingNavTab) {
-                pendingNavRoot=null;return false;
+            var page:DisplayObjectContainer=currentPipboyPage();
+            if(pendingNavMain) {
+                if(page && page!==pendingNavMoviePage && shown(page) && int(root.DataObj.CurrentPage)!=pendingNavPage) {
+                    clearNavigationLease();return false;
+                }
+                return true;
+            }
+            if(int(root.DataObj.CurrentPage)!=pendingNavPage ||
+                (pendingNavLabel.length ? label.length && label!=pendingNavLabel : int(root.DataObj.CurrentTab)!=pendingNavTab)) {
+                clearNavigationLease();return false;
             }
             return true;
         }
         private function markNavigation(root:Object,main:Boolean):void {
             pendingNavRoot=root;pendingNavLabel=main?"":tabLabel(slotField(root,0));
+            pendingNavMain=main;pendingNavMoviePage=currentPipboyPage();
             pendingNavPage=int(root.DataObj.CurrentPage);pendingNavTab=int(root.DataObj.CurrentTab);
             pendingNavUntil=getTimer()+700;
         }
@@ -588,7 +614,7 @@ package
                 // routes use the game's own visuals and never move a shared page.
                 if(slide) {
                     if(!nativeBoundary && (main || (route && route.exact)))
-                        slide.prepare(root,page as DisplayObject,direction,main,route?route.to:"");
+                        slide.prepare(root,page as DisplayObject,direction,main,route?route.to:"",route && route.exact?int(route.index):-1);
                     else if(nativeBoundary) slide.reset();
                     else slide.cancel();
                 }
@@ -607,7 +633,7 @@ package
                     log("navigation: mod-owned "+(main?"page":"subtab")+" "+direction+(route&&route.to?" -> "+route.to:""));
                     return true;
                 }
-                pendingNavRoot=null;pageTrace=null;
+                clearNavigationLease();pageTrace=null;
                 if(slide) slide.accepted(false);
                 return false;
             }
@@ -618,7 +644,7 @@ package
                 (page.CanSwitchTabs is Function && !page.CanSwitchTabs(next))))) {
                 if(slide) slide.releaseBack();return false;
             }
-            if(slide) slide.prepare(root,page as DisplayObject,direction,main,route&&route.known?route.to:"");
+            if(slide) slide.prepare(root,page as DisplayObject,direction,main,route&&route.known?route.to:"",main?-1:next);
             markNavigation(root,main);
             if(main) root.TryToSetPage(next);else root.TryToSetTab(next);
             if(slide) slide.accepted(true);
@@ -639,9 +665,7 @@ package
 					var label:String=TextField(d).text.replace(/^\s+|\s+$/g,"").toUpperCase();
 					if(label=="NEW" || label=="$NEW") {
 						var root:Object=menuRoot(),page:Object=currentPipboyPage();
-						var index:int=-1;
-						if(page && "TabNames" in page && page.TabNames)
-							for(var j:int=0;j<page.TabNames.length;++j) if(String(page.TabNames[j]).toUpperCase().replace(/^\$/,"")=="NEW") {index=j;break;}
+						var index:int=tabIndexForLabel(page,"NEW");
 						// Only consider actual click listeners on the label or a nearby
 						// containing control; don't treat arbitrary NEW item text as a tab.
 						var n:DisplayObject=d;
@@ -680,7 +704,7 @@ package
 		private function activateNew(hit:Object,p:Point):void
 		{
 			var root:Object=menuRoot(),page:Object=currentPipboyPage();
-			if(!navAllowed() || !hit || int(root.DataObj.CurrentPage)!=1 || navBusy(root)) return;
+			if(!navAllowed() || !hit || statRoute || int(root.DataObj.CurrentPage)!=1 || navBusy(root)) return;
             markNavigation(root,false);
 			if(hit.index>=0 && page && page.CanSwitchTabs is Function && page.CanSwitchTabs(hit.index)) {
 				if(!pipboyTabsCompatibility) {root.TryToSetTab(hit.index);log("NEW: live tab index "+hit.index);return;}
@@ -697,7 +721,7 @@ package
         // STAT shortcuts are limited to the actual visible status panel.
         // Use the native game's named controls (not screen coordinates).
         private function statShortcut(p:Point):Object {
-            if(!navAllowed() || confirmationState() || statRoute) return null;
+            if(!navAllowed() || confirmationState()) return null;
             var root:Object=menuRoot(),page:Object=currentPipboyPage();
             if(int(root.DataObj.CurrentPage)!=0 || !page) return null;
             var status:DisplayObject=childNamed(page,"StatusTab_mc");
@@ -737,7 +761,7 @@ package
         }
         private function activateStat(hit:Object):void {
             var root:Object=hit.root;
-            if(!navAllowed() || navBusy(root)) return;
+            if(!navAllowed() || statRoute || navBusy(root)) return;
             if(slide) slide.reset();
             if(hit.kind=="perks") {
                 // Root ProcessUserEvent handles YButton release via ShowPerksMenu.
@@ -763,10 +787,10 @@ package
                 if(root!==q.root || !root || !root.DataObj || confirmationState() || activeQuantity() ||
                     now>=q.deadline) {
                     log("STAT: shortcut ended without confirmed destination");
-                    statRoute=null;pendingNavRoot=null;return;
+                    statRoute=null;clearNavigationLease();return;
                 }
                 var main:int=int(root.DataObj.CurrentPage);
-                if(main!=0 && main!=1) {statRoute=null;pendingNavRoot=null;return;}
+                if(main!=0 && main!=1) {statRoute=null;clearNavigationLease();return;}
                 if(main!=1 || !page || page===q.from || !shown(page as DisplayObject)) return;
                 var index:int=inventoryCategoryIndex(page,q.kind);
                 if(index<0 || !(page.CanSwitchTabs is Function) || !page.CanSwitchTabs(index)) return;
@@ -774,7 +798,7 @@ package
                 // Native index alone is insufficient: virtual NEW can share it.
                 if(int(root.DataObj.CurrentTab)==index && inventoryCategory(selected)==q.kind) {
                     log("STAT: confirmed "+q.kind+" index="+index);
-                    statRoute=null;pendingNavRoot=null;return;
+                    statRoute=null;clearNavigationLease();return;
                 }
                 if(q.sent) return; // one request, never chase a mod with repeated input
                 if(q.observed!==page || q.index!=index || q.label!=selected) {
@@ -784,9 +808,14 @@ package
                 q.sent=true;
                 // Give NEW/PBT the same native tab event as a real header click.
                 // Do not send an edge sentinel or a D-pad pulse for a shortcut.
-                if(!dispatchHeaderTab(root.Header_mc,index)) root.TryToSetTab(index);
+                // Virtual NEW may share the native WEAPONS index. Use its verified
+                // right-neighbor controller route rather than a same-index event.
+                if(selected=="NEW" && int(root.DataObj.CurrentTab)==index) {
+                    if(inventoryCategory(tabLabel(slotField(root,1)))==q.kind && helper)
+                        helper.PressPrompt("U",true);
+                } else if(!dispatchHeaderTab(root.Header_mc,index)) root.TryToSetTab(index);
                 log("STAT: requested exact "+q.kind+" index="+index+" from "+selected);
-            } catch(ignore:Error) {statRoute=null;pendingNavRoot=null;}
+            } catch(ignore:Error) {statRoute=null;clearNavigationLease();}
         }
 
 		private function bookRoot():Object
@@ -2551,7 +2580,8 @@ package
 					return false;
 				}
 				if(a_kind=="begin") {
-                    statRoute=null;
+                    if(statRoute) {statRoute=null;clearNavigationLease();}
+                    if(slide && slide.active) slide.cancel();
 					cancelMapCenter();
 					// Finish previous gesture before starting another; retain
 					// the velocity flag until existing fling-stop logic sees it.
@@ -2699,7 +2729,7 @@ package
 						if(promptCapture) {clearPromptCapture();break;}
 						if(quantityDrag) { quantityAt(quantityDrag,p,true);quantityDrag=null;break; }
 						if(quantityGesture || activeQuantity()) {pendingScroll=0;break;}
-						if(headerButton || tradeAtDown || newAtDown || statAtDown) break;
+						if(headerButton || tradeAtDown || newAtDown || statAtDown || customPipTabAtDown || previewInspectAtDown) break;
 						if(navStart) {
 							var elapsed:int=getTimer()-navStartMs;
 							// Mobile-style swipe: either deliberate distance or a short fast flick.
@@ -3164,8 +3194,9 @@ package
 			if(perkGesture && (!perkGesture.grid.stage || !perkGesture.grid.visible ||
 				(perkGesture.ended && getTimer()-perkGesture.endMs>350))) perkGesture=null;
 			if(mapTapPoint && (getTimer()-mapTapTime>420 || !mapPageActive())) resetMapTap();
-            advanceStatRoute();
-            observePageTrace();
+            if(pendingNavRoot && getTimer()>=pendingNavUntil) clearNavigationLease();
+            if(statRoute) advanceStatRoute();
+            if(pageTrace) observePageTrace();
 			recordSlideTiming(slide!=null && slide.active);
 			if(slide && !slide.active) slide.expire();
 			if(slide && slide.active) {

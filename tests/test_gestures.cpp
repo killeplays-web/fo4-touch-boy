@@ -438,6 +438,16 @@ static void PreviewBatches()
 
 int main()
 {
+    CHECK(PreviewMotion::Fresh(150,0) && !PreviewMotion::Fresh(151,0));
+    CHECK(PreviewMotion::Fresh(3,0xfffffff0u));
+    CHECK(!PreviewMotion::RepeatNativeSwipe(true,true,true));
+    CHECK(PreviewMotion::RepeatNativeSwipe(true,true,false));
+    CHECK(PreviewMotion::RepeatNativeSwipe(true,false,true));
+    CHECK(!PreviewMotion::RepeatNativeSwipe(false,false,false));
+    CHECK(PreviewMotion::SlideX(.01f,0.f)==.01f);
+    CHECK(PreviewMotion::SlideX(.01f,-1.f)==.01f);
+    CHECK(PreviewMotion::SlideX(.99f,1.f)==.99f);
+    CHECK(std::abs(PreviewMotion::SlideX(.5f,1.f)-.74f)<1e-5f);
     CHECK(std::abs(PreviewMotion::SlideScale(1.f)-.38f)<1e-5f);
     CHECK(PreviewMotion::SlideScale(-1.f)==1.f);
     CHECK(PreviewMotion::SlideScale(2.f)==PreviewMotion::SlideScale(1.f));

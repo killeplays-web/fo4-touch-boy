@@ -1,8 +1,19 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 
 namespace PreviewMotion {
+    inline bool Fresh(std::uint32_t now,std::uint32_t submitted) noexcept {return now-submitted<=150u;}
+    inline bool RepeatNativeSwipe(bool continuous,bool slideEnabled,bool follow) noexcept {
+        return continuous && !(slideEnabled && follow);
+    }
+    inline float SlideX(float base,float fraction) noexcept {
+        if(!std::isfinite(base)||!std::isfinite(fraction)||fraction==0) return base;
+        const float target=base+std::clamp(fraction,-.24f,.24f);
+        // Never snap an engine baseline inward merely because it is near an edge.
+        return std::clamp(target,std::min(base,.05f),std::max(base,.95f));
+    }
     // Scale is a visual recession, not opacity. Keep a nonzero native scale.
     inline float SlideScale(float recede) noexcept {
         if(!std::isfinite(recede)) return 1.f;
