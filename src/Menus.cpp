@@ -513,8 +513,7 @@ namespace Menus
             float pinDelta{0};
             bool pinMoved{false};
             LockTouchPolicy::PinServo servo{};
-            bool nearCenter{false};
-            float lastX{0};
+            LockTouchPolicy::PolarGrab grab{};
 			float    lastAngle{ 0 };
 			float    turned{ 0 };      // accumulated clockwise rotation of a lock finger (deg)
 			bool     turning{ false };
@@ -611,7 +610,7 @@ namespace Menus
             float desired=lock->pickAngle;
             for(auto& [id,f]:g_lockFingers) {
                 if(f.role!=LockRole::kPin) continue;
-                if(g_turning || lock->animating || !lock->modelsInit) {f.servo.Reset();continue;}
+                if(g_turning || lock->animating || !lock->modelsInit) {f.servo.Reset();f.pinMoved=false;continue;}
                 if(f.pinMoved) {
                     desired=LockTouchPolicy::RelativePin(f.startPick,f.pinDelta);
                     pin=f.servo.Update(desired,lock->pickAngle);
@@ -643,8 +642,9 @@ namespace Menus
 				return;
 			}
 			g_turning = turning;
-			if (!turning && !UseNativeLockPad()) {
-				a_lock->turningLock = false;
+			if (!turning) {
+                if(!UseNativeLockPad()) a_lock->turningLock = false;
+                else Pad::ClearLock();
 			}
 			REX::INFO("lockpick: {} -> {} (lockAngle {:.2f}, pickAngle {:.2f})", a_why,
 				turning ? "turning the lock" : "lock released", a_lock->lockAngle, a_lock->pickAngle);
@@ -673,9 +673,10 @@ namespace Menus
                     const auto role=LockTouchPolicy::Classify(dist,size.h,angle,fromPin,cfg.lockRadius,cfg.pinHitDeg,pinOwned,lockOwned);
                     if(role==LockTouchPolicy::Role::pin) {
                         f.role=LockRole::kPin;f.startAngle=angle;f.lastAngle=angle;f.startPick=lock->pickAngle;
+                        f.grab.Begin(angle,lock->pickAngle);
                     } else if(role==LockTouchPolicy::Role::lock) {
                         f.role=LockRole::kLock;f.lastAngle=angle;
-                        f.nearCenter=dist<.10f*size.h;f.lastX=a_event.x;
+                        f.grab.Begin(angle,std::clamp(lock->lockAngle,0.f,cfg.lockOpenAngle));
                     }
 					if(!g_lockFingers.put(a_event.id,f)) {g_lockFingers.clear();UpdateTurning(lock,"contact overflow");return;}
 					if (g_lockLogs < (cfg.logInput?200:32)) {
@@ -697,21 +698,20 @@ namespace Menus
 					}
 					auto& f = it->second;
 					if (f.role == LockRole::kPin) {
-                        if(dist>.02f*size.h) {
-                            if(!g_turning && !lock->animating) {
-                                f.pinDelta+=Wrap(angle-f.lastAngle);
-                                const auto next=LockTouchPolicy::RelativePin(f.startPick,f.pinDelta);
-                                f.pinDelta=next-f.startPick;
-                                if(std::abs(f.pinDelta)>=.5f) f.pinMoved=true;
-                                if(!UseNativeLockPad()) lock->pickAngle=next;
-                            } else {f.startPick=lock->pickAngle;f.pinDelta=0;f.pinMoved=false;f.servo.Reset();}
-                            f.lastAngle=angle;
+                        if(!g_turning && !lock->animating && lock->modelsInit) {
+                            const auto next=f.grab.Move(angle,dist,size.h,-90.f,90.f);
+                            f.pinDelta=next-f.startPick;
+                            if(std::abs(f.pinDelta)>=.5f) f.pinMoved=true;
+                            if(!UseNativeLockPad() && f.pinMoved) lock->pickAngle=next;
+                        } else {
+                            f.startPick=lock->pickAngle;f.pinDelta=0;f.pinMoved=false;f.servo.Reset();
+                            f.grab.Begin(angle,lock->pickAngle);
                         }
-					} else if (f.role == LockRole::kLock && (f.nearCenter || dist > 0.04f * size.h)) {
-                        // Center grabs use horizontal drag, outer grabs clockwise rotation.
-                        const float delta=f.nearCenter && size.h>0 ? (a_event.x-f.lastX)*180.f/size.h : Wrap(angle-f.lastAngle);
-                        f.turned=std::clamp(f.turned+delta,0.f,cfg.lockOpenAngle);
-						f.lastAngle = angle;f.lastX=a_event.x;
+					} else if (f.role == LockRole::kLock) {
+                        // Only genuine rotation about the projected pivot.
+                        // A radial swipe or a pass over center cannot create torque.
+                        f.turned=f.grab.Move(angle,dist,size.h,0.f,cfg.lockOpenAngle);
+						f.lastAngle = angle;
 						const bool was = f.turning;
 						f.turning = UseNativeLockPad()?LockTouchPolicy::TurnHeld(f.turned,was,cfg.lockFollowsFinger?6.f:cfg.lockTurnDeg):
                             (cfg.lockFollowsFinger ? f.turned >= 2.0f : f.turned >= cfg.lockTurnDeg);
@@ -724,6 +724,7 @@ namespace Menus
 			case TouchInput::Type::kCancel:
 			case TouchInput::Type::kUp:
 				g_lockFingers.erase(a_event.id);
+                if(UseNativeLockPad()) Pad::ClearLock();
 				UpdateTurning(lock, "finger lifted");
 				break;
 			}

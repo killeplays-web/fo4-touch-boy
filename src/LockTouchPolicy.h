@@ -6,19 +6,50 @@ namespace LockTouchPolicy {
     enum class Role {none,pin,lock};
     inline Role Classify(float distance,float height,float angle,float fromPin,float radius,float hitDegrees,bool pinOwned,bool lockOwned) noexcept {
         if(!std::isfinite(distance)||!std::isfinite(height)||!std::isfinite(angle)||!std::isfinite(fromPin)||height<=0||distance<0) return Role::none;
-        const float core=radius*height;
-        const float outer=std::min(.80f,std::max(radius+.20f,.60f))*height;
-        if(distance>outer) return Role::none;
-        if(!pinOwned && distance>.04f*height &&
-            ((std::abs(angle)<=90.f && fromPin<=hitDegrees) ||
-             (distance>core && std::abs(angle)<=100.f))) return Role::pin;
-        if(!lockOwned && distance<=outer) return Role::lock;
+        // Projected shaft corridor: approximate the visible straight pin
+        // using its native angle, not the entire upper screen. The model
+        // pointers in CommonLib are opaque, so this is not mesh picking.
+        const float core=std::clamp(radius,.05f,.45f)*height;
+        const float radians=fromPin*.017453292519943295f;
+        const float along=distance*std::cos(radians);
+        const float across=std::abs(distance*std::sin(radians));
+        const float reach=std::min(.60f,std::max(radius+.20f,.48f))*height;
+        const float tolerance=std::min(.035f*height, std::max(.016f*height,core*.12f));
+        const bool onPin=fromPin<=hitDegrees && along>=.085f*height &&
+            along<=reach && across<=tolerance;
+        if(onPin) return pinOwned?Role::none:Role::pin;
+        // Require the initial contact to be on the body, outside the
+        // polar singularity at its exact center.
+        if(!lockOwned && distance>=.035f*height && distance<=core) return Role::lock;
         return Role::none;
     }
     inline float RelativePin(float start,float delta) noexcept {
         if(!std::isfinite(start)||!std::isfinite(delta)) return 0.f;
         return std::clamp(start+delta,-90.f,90.f);
     }
+    inline float Wrap(float angle) noexcept {
+        if(!std::isfinite(angle)) return 0.f;
+        angle=std::fmod(angle,360.f);
+        if(angle>180.f) angle-=360.f;
+        if(angle< -180.f) angle+=360.f;
+        return angle;
+    }
+    // Fixed angular grab offset; any point along the shaft can be held.
+    // Moving radially along the same bearing must never rotate the model.
+    struct PolarGrab {
+        float offset{},target{};
+        bool valid{},rebase{};
+        void Begin(float finger,float model) noexcept {
+            target=model;offset=Wrap(model-finger);valid=true;rebase=false;
+        }
+        float Move(float finger,float distance,float height,float lo,float hi) noexcept {
+            if(!valid || !std::isfinite(finger)||!std::isfinite(distance)||height<=0) return target;
+            if(distance<.035f*height) {rebase=true;return target;}
+            if(rebase) {offset=Wrap(target-finger);rebase=false;return target;}
+            target=std::clamp(Wrap(finger+offset),lo,hi);
+            return target;
+        }
+    };
     struct Stick {float x{},y{};};
     // RC.4 runtime log shows a velocity input, with inverted X sign.
     struct PinServo {

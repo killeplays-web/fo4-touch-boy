@@ -22,3 +22,5 @@ RC.3: cold launch, tap Continue/Load/Settings and a real confirmation, back to t
 RC.4: controller-style lockpick, observe actual pin and lock response while dragging. Verify logs `lockpick: XInput delivered` and `lockpick: native pad` desired vs actual angles, release and physical controller. Confirm no virtual axes after close. Native exact angle mapping and torque semantics unverified until Deck test.
 
 RC.5: cold boot, check input bootstrap MainMenu movie and main native movie tap sent=true. Tap title choices and confirmation; slow pin drag both ways, hold still, release/regrab, center right drag or clockwise turn; verify actual angles and no input after close. Not tested in game.
+
+RC.6: touch empty space (no motion); grab visible pin at tip and lower shaft, drag radially (no rotation), angularly (same grip), across center (no jump), lift and regrab; touch lock body, rotate clockwise then back and lift; test two fingers. Actual shaft corridor calibration and native lock-angle following remain unverified.
