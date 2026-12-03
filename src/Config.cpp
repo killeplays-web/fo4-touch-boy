@@ -140,6 +140,7 @@ namespace Config
 		s.slideGPUProbe=Int(L"PipboyAnimation",L"bExperimentalGPURetention",0)!=0;
 		s.slideGPUComposite=s.slideGPUProbe && Int(L"PipboyAnimation",L"bExperimentalGPUCompositor",0)!=0;
 		s.slidePhysicalCapture=s.slideGPUProbe && Int(L"PipboyAnimation",L"bExperimentalPhysicalSurfaceCapture",0)!=0;
+		s.temporalGeometryDiagnostics=Int(L"TemporalProtection",L"bGeometryDiagnostics",0)!=0;
 		s.pipboyProjectionOnMiss = Int(L"Pipboy", L"bProjectionOnMiss", 1) != 0;
 		s.pipboyFlatMapping = Int(L"Pipboy", L"bFlatViewport", 0) != 0;
 

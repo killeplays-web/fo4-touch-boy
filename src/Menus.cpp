@@ -6,6 +6,11 @@
 #include "PreviewMotion.h"
 #include "NativePreviewProbe.h"
 #include "PreviewCapturePolicy.h"
+#include "TemporalGeometry.h"
+#include <RE/M/Main.h>
+#include <REX/W32/KERNEL32.h>
+
+namespace ScreenMap {bool SampleTemporalGeometry(TemporalGeometry::Quad& out);}
 #include <RE/N/NiAVObject.h>
 #include <RE/N/NiUpdateData.h>
 #include "Pad.h"
@@ -1148,6 +1153,38 @@ namespace Menus
 				ui?int(ui->menuMode):-1,map?int(map->contextPriorityStack.size()):-1,
 				map?int(map->byTextEntryCount):-1,map?map->ignoreKeyboardMouse:false);
 		}
+		// Input-tick samples are NOT synchronized to a Vulkan present. They are
+        // research evidence only, with a strict per-session logging budget.
+        void TraceTemporalGeometry(const Top& top,std::uint32_t now,std::uint32_t transition) {
+            if(!Config::Get().temporalGeometryDiagnostics || !g_verifiedPreviewRuntime) return;
+            static const void* movie=nullptr;
+            static std::uint32_t count=0,last=0,session=0;
+            auto* main=RE::Main::GetSingleton();
+            if(!main || main->threadID!=REX::W32::GetCurrentThreadId()) return;
+            const bool pip=top.name=="PipboyMenu" && top.menu && top.menu->uiMovie;
+            if(!pip) {
+                if(movie) REX::INFO("temporal geometry: end session={} tick={}",session,now);
+                movie=nullptr;return;
+            }
+            if(movie!=top.menu->uiMovie.get()) {
+                movie=top.menu->uiMovie.get();++session;count=0;last=now-33;
+                REX::INFO("temporal geometry: begin session={} tick={} input-sampled only",session,now);
+            }
+            if(count>=300 || now-last<33) return;
+            last=now;++count;
+            TemporalGeometry::Quad q{};
+            if(!ScreenMap::SampleTemporalGeometry(q)) {
+                if(count==1 || count%30==0) REX::INFO("temporal geometry: unavailable session={} sample={} tick={}",session,count,now);
+                return;
+            }
+            const auto& req=g_slideRequest;
+            const bool active=req.movie==top.menu->uiMovie.get() && req.transition==transition &&
+                PreviewCapturePolicy::Fresh(now,req.time) && (req.fraction!=0 || req.recede!=0);
+            REX::INFO("temporal geometry: v1 session={} sample={} tick={} epoch={} slide={} fraction={:.6f} recede={:.6f} q={:.6f},{:.6f},{:.6f};{:.6f},{:.6f},{:.6f};{:.6f},{:.6f},{:.6f};{:.6f},{:.6f},{:.6f}",
+                session,count,now,transition,active?1:0,active?req.fraction:0.f,active?req.recede:0.f,
+                q[0].x,q[0].y,q[0].depth,q[1].x,q[1].y,q[1].depth,
+                q[2].x,q[2].y,q[2].depth,q[3].x,q[3].y,q[3].depth);
+        }
 		void ProcessTouch(bool fromPlayer=false)
 		{
 			ProcessingScope guard;if(!guard.owned) return;
@@ -1171,6 +1208,7 @@ namespace Menus
 				NativePreviewProbe::Tick(pip?top.menu:nullptr,pip?InventoryManager():nullptr,req.serial,active,
 					req.outgoing && !g_slideModel.changed && !g_slideModel.changedScale,now);
 			}
+			TraceTemporalGeometry(top,now,transition);
 			FlushSlideModel(top,now);
 			if(changed) {g_events.clear();g_gameplayGestures.Reset();g_gameplayContact=0;g_gestures.Reset();Pad::ClearPulses();}
 			const char* reason=changed?"menu transition":GameplayBlockReason(top);

@@ -111,6 +111,11 @@ jobs:
           xmake run -P . preview_shader_tests
           if ($LASTEXITCODE -ne 0) { throw 'Preview shader compilation failed' }
 
+      - name: Offline temporal protection tests
+        run: |
+          python tools/temporal_protection.py self-test
+          if ($LASTEXITCODE -ne 0) { throw 'Offline temporal tests failed' }
+
       - name: Build plugin
         env:
           XSE_FO4_MODS_PATH: ${{ github.workspace }}\dist

@@ -2,6 +2,7 @@
 #include "Config.h"
 #include "NativeScreenMath.h"
 #include "RuntimePicker.h"
+#include "TemporalGeometry.h"
 #include <RE/B/BSUtilities.h>
 
 #include <RE/I/Interface3D.h>
@@ -26,6 +27,7 @@ namespace LegacyScreenMap
 {
 	void BeginFrame();
 	void ReleaseScratch();
+	bool TemporalQuad(TemporalGeometry::Quad& out);
 	int MeshMap(float,float,float,float,float&,float&,bool);
 	bool Map(const std::string&,float,float,float,float,float&,float&,bool);
 }
@@ -239,6 +241,18 @@ void BeginFrame() {for(auto& c:g_pickCache)c.valid=false;g_pickIndex=0;LegacyScr
 	void BeginGesture(bool stableMap) {g_route=Route::undecided;g_gesture=true;g_stableMap=stableMap;BeginFrame();}
 	void EndGesture() {g_route=Route::undecided;g_gesture=false;g_stableMap=false;BeginFrame();}
 	void ReleaseScratch() {EndGesture();LegacyScreenMap::ReleaseScratch();}
+
+	bool SampleTemporalGeometry(TemporalGeometry::Quad& out)
+    {
+        const auto& cfg=Config::Get();
+        auto* main=RE::Main::GetSingleton();
+        auto* player=RE::PlayerCharacter::GetSingleton();
+        if(!g_verifiedRuntime || !main || main->threadID!=::GetCurrentThreadId() ||
+            !player || RE::PowerArmor::ActorInPowerArmor(*player) ||
+            cfg.pipboyFlatMapping || !cfg.pipboyMeshPicking ||
+            (cfg.runtimeDatabaseMode==2 && !RuntimePicker::Enabled())) return false;
+        return LegacyScreenMap::TemporalQuad(out);
+    }
 
 	bool Map(const std::string& menu,float fx,float fy,float cw,float ch,float& x,float& y,bool log)
 	{

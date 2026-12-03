@@ -4,6 +4,7 @@
 #include "ContactStorage.h"
 #include "PreviewMotion.h"
 #include "PreviewCapturePolicy.h"
+#include "TemporalGeometry.h"
 #include "PreviewCompositeMath.h"
 #include "LoadingMotion.h"
 #include "MeshPicking.h"
@@ -482,6 +483,18 @@ int main()
             CHECK(q.incoming.scale>=.37f && q.incoming.scale<=1.f);
             CHECK(std::abs(q.outgoing.weight+q.incoming.weight-1.f)<.00001f);
         }
+    }
+    {
+        using namespace TemporalGeometry;
+        Quad q{{{.2f,.2f,1.f},{.8f,.2f,1.f},{.8f,.8f,1.f},{.2f,.8f,1.f}}};
+        CHECK(Valid(q));auto bad=q;bad[0].x=-.1f;CHECK(!Valid(bad));
+        bad=q;std::swap(bad[1],bad[2]);CHECK(!Valid(bad));
+        bad=q;bad[0].depth=0;CHECK(!Valid(bad));
+        std::vector<MeshPicking::Vertex> v{{{0,0,1},0,0},{{1,0,1},1,0},
+            {{1,1,1},1,1},{{0,1,1},0,1},{{.5f,.5f,1},.5f,.5f}};
+        std::array<MeshPicking::Vec,4> c{};
+        CHECK(PlanarCorners(v,c));v.back().p.z=1.2f;CHECK(!PlanarCorners(v,c));
+        v.pop_back();v.pop_back();CHECK(!PlanarCorners(v,c));
     }
     PreviewBatches();
     FixedContacts();

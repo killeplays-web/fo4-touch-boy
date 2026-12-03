@@ -3,6 +3,7 @@
 #include "Config.h"
 #include "ScreenProjection.h"
 #include "MeshPicking.h"
+#include "TemporalGeometry.h"
 #include <RE/B/BSTriShape.h>
 #include <RE/B/BSShaderProperty.h>
 #include <RE/N/NiProperty.h>
@@ -373,6 +374,7 @@ namespace LegacyScreenMap
         }
         struct MeshSnapshot {
             bool tried=false,available=false;
+            int score=0;
             RE::NiAVObject* root{};
             View view{};
             std::vector<std::uint8_t> raw;
@@ -382,7 +384,7 @@ namespace LegacyScreenMap
         thread_local MeshSnapshot g_mesh;
         bool Snapshot(RE::NiAVObject* root,bool log)
         {
-            g_mesh.tried=true;g_mesh.available=false;g_mesh.root=root;
+            g_mesh.tried=true;g_mesh.available=false;g_mesh.root=root;g_mesh.score=0;
             g_mesh.vertices.clear();g_mesh.indices.clear();
             if(!root||!FirstPersonView(root,g_mesh.view,log)) return false;
             const auto& view=g_mesh.view;
@@ -435,11 +437,29 @@ namespace LegacyScreenMap
                 v.p={p.x,p.y,p.z};
                 if(!MeshPicking::Finite(v.p)) return fail("nonfinite world vertex");
             }
-            g_mesh.available=true;
+            g_mesh.available=true;g_mesh.score=sel.score;
             if(log) REX::INFO("mesh picker: '{}' score={} vertices={} triangles={} stride={} uvOffset={} fullPrecision={} fov={}",
                 tri->GetName().c_str(),sel.score,count,tri->numTriangles,stride,uv,desc.HasFlag(RE::BSGraphics::Vertex::VF_FULLPREC),FirstPersonFOV());
             return true;
         }
+    }
+
+    bool TemporalQuad(TemporalGeometry::Quad& out)
+    {
+        auto* player=RE::PlayerCharacter::GetSingleton();
+        auto* root=player?player->Get3D(true):nullptr;
+        if(!g_mesh.tried||root!=g_mesh.root) Snapshot(root,false);
+        if(!g_mesh.available||g_mesh.score<3) return false;
+        std::array<MeshPicking::Vec,4> corners{};
+        if(!TemporalGeometry::PlanarCorners(g_mesh.vertices,corners)) return false;
+        for(unsigned i=0;i<4;++i) {
+            const RE::NiPoint3 p{corners[i].x,corners[i].y,corners[i].z};
+            Screen2D screen{};
+            if(!ProjectView(g_mesh.view,p,screen)) return false;
+            const auto depth=Dot(p-g_mesh.view.eye,g_mesh.view.dir);
+            out[i]={screen.x,screen.y,depth};
+        }
+        return TemporalGeometry::Valid(out);
     }
 
     void BeginFrame() { g_mesh.tried=false;g_mesh.available=false;g_mesh.root=nullptr; }
