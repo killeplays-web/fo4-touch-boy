@@ -4,6 +4,7 @@
 #include "ContactStorage.h"
 #include "PreviewMotion.h"
 #include "PreviewCapturePolicy.h"
+#include "PreviewCompositeMath.h"
 #include "LoadingMotion.h"
 #include "MeshPicking.h"
 #include "MobileSwipe.h"
@@ -464,6 +465,24 @@ int main()
     AttemptGate gate;
     CHECK(gate.Take(0) && !gate.Take(0) && gate.Take(1) && !gate.Take(1));
     gate.Reset();CHECK(gate.Take(1));
+    {
+        using PreviewCompositeMath::Transition;
+        const auto a=Transition(1.f,0.f),b=Transition(1.f,1.f),m=Transition(1.f,.5f);
+        CHECK(a.outgoing.weight==1.f && a.incoming.weight==0.f);
+        CHECK(b.outgoing.weight==0.f && b.incoming.weight==1.f);
+        CHECK(m.outgoing.weight==.5f && m.incoming.weight==.5f);
+        CHECK(m.outgoing.x<0.f && m.incoming.x>0.f);
+        CHECK(Transition(-1.f,.5f).outgoing.x==-m.outgoing.x);
+        CHECK(Transition(1.f,-1.f).outgoing.weight==a.outgoing.weight);
+        CHECK(Transition(1.f,2.f).incoming.weight==b.incoming.weight);
+        CHECK(Transition(1.f,std::numeric_limits<float>::quiet_NaN()).outgoing.weight==1.f);
+        for(int i=0;i<=100;++i) {
+            const auto q=Transition(1.f,i/100.f);
+            CHECK(q.outgoing.scale>=.37f && q.outgoing.scale<=1.f);
+            CHECK(q.incoming.scale>=.37f && q.incoming.scale<=1.f);
+            CHECK(std::abs(q.outgoing.weight+q.incoming.weight-1.f)<.00001f);
+        }
+    }
     PreviewBatches();
     FixedContacts();
     BoundedGestureStorage();

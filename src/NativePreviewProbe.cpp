@@ -1,6 +1,8 @@
 #include "Hooks.h"
 #include "Config.h"
 #include "NativePreviewProbe.h"
+#include "NativePreviewCompositor.h"
+#include <atomic>
 #include "PreviewCapturePolicy.h"
 #include <RE/B/BSGraphics.h>
 #include <RE/I/Interface3D.h>
@@ -35,6 +37,7 @@ namespace NativePreviewProbe {
             W::ID3D11Device* device=nullptr; // compared only; texture owns device lifetime
             W::ID3D11Texture2D* texture=nullptr;
             W::ID3D11ShaderResourceView* view=nullptr;
+            NativePreviewCompositor::State* compositor=nullptr;
             W::D3D11_TEXTURE2D_DESC desc{};
             Policy attempted;
             std::uint32_t lastReport=0;
@@ -43,6 +46,7 @@ namespace NativePreviewProbe {
             bool fusion=false,map=false;
         } g;
         void ReleaseTexture() {
+            NativePreviewCompositor::Reset(g.compositor);
             if(g.view) g.view->Release();
             if(g.texture) g.texture->Release();
             g.view=nullptr;g.texture=nullptr;g.device=nullptr;g.desc={};g.valid=false;
@@ -70,7 +74,7 @@ namespace NativePreviewProbe {
             }
             return bound;
         }
-        const char* CopyCandidate(RE::BSGraphics::RendererData& data,Renderer& item,Renderer& menu) {
+        const char* CopyCandidate(RE::BSGraphics::RendererData& data,Renderer& item,Renderer& menu,std::uint32_t now) {
             if(!data.initialized || !data.device || !data.context) return "device unavailable";
             auto* device=data.device;auto* context=data.context;
             if(device->GetCreationFlags()&W::D3D11_CREATE_DEVICE_SINGLETHREADED) return "single-threaded device";
@@ -120,6 +124,13 @@ namespace NativePreviewProbe {
             g.valid=true;
             REX::INFO("preview probe: GPU copy queued {}x{} format={} bytes={} (not displayed, content unverified)",
                 desc.width,desc.height,int(desc.format),std::uint64_t(desc.width)*desc.height*4);
+            if(Config::Get().slideGPUComposite) {
+                // Exercise both shader slots using the same private capture.
+                // Do not sample a second unverified live engine render target.
+                const auto* result=NativePreviewCompositor::Submit(g.compositor,*device,*context,
+                    g.view,g.view,desc.width,desc.height,1.f,.5f,now);
+                REX::INFO("preview compositor: duplicate-source smoke test {}",result);
+            }
             return "queued";
         }
     }
@@ -129,7 +140,12 @@ namespace NativePreviewProbe {
         const auto& cfg=Config::Get();
         if(!cfg.slideRendererDiagnostics && !cfg.slideGPUProbe) return;
         auto* main=RE::Main::GetSingleton();
-        if(!main || main->threadID!=W::GetCurrentThreadId()) return;
+        if(!main || main->threadID!=W::GetCurrentThreadId()) {
+            static std::atomic_flag warned{};
+            if(menu && !warned.test_and_set())
+                REX::INFO("preview probe: skipped on non-main thread actual={} expected={}",W::GetCurrentThreadId(),main?main->threadID:0);
+            return;
+        }
         if(!menu || !menu->uiMovie) {if(g.menu) Reset();return;}
         if(g.menu!=menu || g.movie!=menu->uiMovie.get()) {
             Reset();g.menu=menu;g.movie=menu->uiMovie.get();
@@ -189,6 +205,8 @@ namespace NativePreviewProbe {
         }
         if(g.texture && (g.device!=data->device || !data->device ||
             data->device->GetDeviceRemovedReason()<0)) ReleaseTexture();
-        if(attempt) REX::INFO("preview probe: serial={} result={}",serial,CopyCandidate(*data,*item,*surface));
+        if(g.compositor && data->context && data->device && g.device==data->device)
+            NativePreviewCompositor::Poll(g.compositor,*data->context,now);
+        if(attempt) REX::INFO("preview probe: serial={} result={}",serial,CopyCandidate(*data,*item,*surface,now));
     }
 }

@@ -104,6 +104,13 @@ jobs:
           xmake build -P . -y gesture_tests
           xmake run -P . gesture_tests
 
+      - name: Preview compositor shader tests
+        run: |
+          xmake build -P . -y preview_shader_tests
+          if ($LASTEXITCODE -ne 0) { throw 'Preview shader test build failed' }
+          xmake run -P . preview_shader_tests
+          if ($LASTEXITCODE -ne 0) { throw 'Preview shader compilation failed' }
+
       - name: Build plugin
         env:
           XSE_FO4_MODS_PATH: ${{ github.workspace }}\dist
