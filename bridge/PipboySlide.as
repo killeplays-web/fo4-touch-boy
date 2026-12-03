@@ -83,7 +83,7 @@ package {
         }
         private function changed(a:Object,b:Object,main:Boolean):Boolean {
             if(!a || !b) return false;
-            if(main) return a.main!=b.main || a.page!==b.page;
+            if(main) return a.main!=b.main && a.page!==b.page;
             return a.main==b.main && (a.sub!=b.sub || a.page!==b.page ||
                 (a.label.length>0 && b.label.length>0 && a.label!=b.label));
         }
@@ -266,14 +266,14 @@ package {
                 if(!old || !r || Math.abs(localWidth(page,r))<10) return;
                 job={root:root,old:old,region:r,dir:direction,main:main,armed:false,deadline:getTimer()+700,
                     observed:null,data:null,live:null,holder:null,bitmap:null,baseX:0,lastX:0,start:0,shift:0,
-                    fromAmount:amount,hold:null,expectedLabel:expectedLabel};
+                    fromAmount:main?0:amount,hold:null,expectedLabel:expectedLabel};
                 if(snapshots && !captureFailed) {
                     job.data=capture(page,r);
                     if(job.data && old.main==1) job.stamp=inventoryStamp(root);
                 }
                 // Retain the release displacement during the bounded native
                 // request. Never change selected indices to obtain a preview.
-                if(amount!=0) {
+                if(amount!=0 && !main) {
                     var width:Number=localWidth(page,r);
                     if(Math.abs(width)>10) {
                         var hold:Object={live:page,parent:page.parent,baseX:page.x,lastX:page.x};
@@ -344,7 +344,8 @@ package {
                 var current:Object=state(root,page);
                 if(!j.live) {
                     if(now>=j.deadline) {cancel();return;}
-                    if(!changed(j.old,current,j.main) || !visiblePage(page)) {
+                    if(!changed(j.old,current,j.main) || !visiblePage(page) ||
+                        (j.main && current.main!=j.old.main+j.dir)) {
                         j.observed=null;
                         // Refresh only while the outgoing page remains authoritative.
                         if(j.hold && same(j.old,current) && visiblePage(page))
@@ -358,6 +359,26 @@ package {
                     if(j.expectedLabel.length && current.label.replace(/^\s+|\s+$/g,"").replace(/^\$/,"").toUpperCase()!=j.expectedLabel) {
                         restore(j.hold);j.hold=null;modelOffset(null,0);
                         return;
+                    }
+                    if(j.main) {
+                        // Never leave the departing page displaced during load.
+                        restore(j.hold);j.hold=null;modelOffset(null,0);
+                        // The page and native index must both be authoritative.
+                        // A tabbed page needs a valid native tab and nonblank
+                        // selected header. Virtual/unknown layouts fail closed.
+                        var candidate:Object=page;
+                        if(!candidate || !("TabNames" in candidate)) {cancel();return;}
+                        var names:Object=candidate.TabNames;
+                        if(names && names.length>0 && (current.sub<0 ||
+                            current.sub>=names.length || names[current.sub]==null ||
+                            !String(names[current.sub]).replace(/^\s+|\s+$/g,"").length ||
+                            !current.label.length)) {j.observed=null;return;}
+                        if(!same(j.observed,current) || j.observedParent!==page.parent ||
+                            Math.abs(Number(j.observedX)-page.x)>.02) {
+                            j.observed=current;j.observedParent=page.parent;
+                            j.observedX=page.x;j.observedAt=now;return;
+                        }
+                        if(now-int(j.observedAt)<25) return;
                     }
                     if(!begin(j,current)) cancel();
                     return;

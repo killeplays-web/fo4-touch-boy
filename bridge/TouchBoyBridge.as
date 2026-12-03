@@ -537,12 +537,49 @@ package
             pendingNavUntil=getTimer()+700;
         }
 
+        // PBT/NEW can change page and subtab ownership asynchronously. Keep
+        // the reported INV/DATA boundary completely native until verified.
+        private function nativeMainBoundary(root:Object,direction:int):Boolean {
+            if(!pipboyTabsCompatibility || !root || !root.DataObj) return false;
+            var from:int=int(root.DataObj.CurrentPage),to:int=from+direction;
+            return (from==1 && to==2) || (from==2 && to==1);
+        }
+        private var pageTrace:Object=null;
+        private function beginPageTrace(root:Object,direction:int):void {
+            pageTrace={root:root,from:int(root.DataObj.CurrentPage),oldTab:int(root.DataObj.CurrentTab),
+                to:int(root.DataObj.CurrentPage)+direction,oldLabel:tabLabel(slotField(root,0)),
+                oldPage:currentPipboyPage(),deadline:getTimer()+950,last:""};
+            log("navigation: page request "+pageTrace.from+"/"+pageTrace.oldTab+
+                " ["+pageTrace.oldLabel+"] -> "+pageTrace.to);
+        }
+        private function observePageTrace():void {
+            if(!pageTrace) return;
+            try {
+                var q:Object=pageTrace,root:Object=menuRoot(),page:Object=currentPipboyPage();
+                if(root!==q.root || !root || !root.DataObj) {pageTrace=null;return;}
+                var main:int=int(root.DataObj.CurrentPage),sub:int=int(root.DataObj.CurrentTab);
+                var selected:String=tabLabel(slotField(root,0));
+                var names:Array=[];
+                if(page && "TabNames" in page && page.TabNames)
+                    for(var i:int=0;i<Math.min(32,page.TabNames.length);++i) names.push(String(page.TabNames[i]));
+                var state:String=main+"/"+sub+" ["+selected+"] page="+(page?getQualifiedClassName(page):"pending")+
+                    " newPage="+(page!==q.oldPage)+" tabs="+names.join("|");
+                if(state!=q.last) {q.last=state;log("navigation: page state "+state);}
+                if(getTimer()>=q.deadline) {log("navigation: page settled "+state);pageTrace=null;}
+            } catch(ignore:Error) {pageTrace=null;}
+        }
+
         private function changeTab(direction:int,main:Boolean):Boolean
         {
             if(!navAllowed() || Math.abs(direction)!=1) return false;
             var root:Object=menuRoot(),page:Object=currentPipboyPage();
             if(navBusy(root)) {if(slide) slide.releaseBack();return false;}
             var route:Object=main?null:subRoute(root,page,direction);
+            var nativeBoundary:Boolean=main && nativeMainBoundary(root,direction);
+            if(main && (int(root.DataObj.CurrentPage)+direction<0 ||
+                int(root.DataObj.CurrentPage)+direction>=5)) {
+                if(slide) slide.releaseBack();return false;
+            }
             if(route && !route.allowed) {
                 if(slide) slide.releaseBack();
                 log("navigation: rejected blank adjacent header slot");
@@ -552,9 +589,13 @@ package
                 // Animate only a positively mapped native subtab. Custom/virtual
                 // routes use the game's own visuals and never move a shared page.
                 if(slide) {
-                    if(main || (route && route.exact)) slide.prepare(root,page as DisplayObject,direction,main,route?route.to:"");
+                    if(!nativeBoundary && (main || (route && route.exact)))
+                        slide.prepare(root,page as DisplayObject,direction,main,route?route.to:"");
+                    else if(nativeBoundary) slide.reset();
                     else slide.cancel();
                 }
+                if(nativeBoundary) log("navigation: INV/DATA native-only boundary");
+                if(main) beginPageTrace(root,direction);
                 markNavigation(root,main);
                 // A verified live tab event is preferable to a queued pulse:
                 // no stale index arithmetic or extra press/release at a mod edge.
@@ -568,7 +609,7 @@ package
                     log("navigation: mod-owned "+(main?"page":"subtab")+" "+direction+(route&&route.to?" -> "+route.to:""));
                     return true;
                 }
-                pendingNavRoot=null;
+                pendingNavRoot=null;pageTrace=null;
                 if(slide) slide.accepted(false);
                 return false;
             }
@@ -2351,6 +2392,9 @@ package
                     if(!slide || !navAllowed() || confirmationState()) return false;
                     var trackRoot:Object=menuRoot();
                     var trackPage:DisplayObjectContainer=currentPipboyPage();
+                    if(a_dy!=0 && nativeMainBoundary(trackRoot,a_dx<0?1:-1)) {
+                        slide.reset();return false;
+                    }
                     if(a_dy==0 && pipboyTabsCompatibility) {
                         var trackRoute:Object=subRoute(trackRoot,trackPage,a_dx<0?1:-1);
                         // Do not translate/clip a mod-owned shared page.
@@ -3010,6 +3054,7 @@ package
 			if(perkGesture && (!perkGesture.grid.stage || !perkGesture.grid.visible ||
 				(perkGesture.ended && getTimer()-perkGesture.endMs>350))) perkGesture=null;
 			if(mapTapPoint && (getTimer()-mapTapTime>420 || !mapPageActive())) resetMapTap();
+            observePageTrace();
 			recordSlideTiming(slide!=null && slide.active);
 			if(slide && !slide.active) slide.expire();
 			if(slide && slide.active) {
