@@ -264,13 +264,13 @@ namespace Pad
 		g_axesTime=0;
 	}
 
-    void DriveLock(std::uint32_t epoch,float lx,float ly,float rx)
+    void DriveLock(std::uint32_t epoch,float rx)
     {
-        if(!g_installed || !std::isfinite(lx) || !std::isfinite(ly) || !std::isfinite(rx)) return;
+        if(!g_installed || !std::isfinite(rx)) return;
         auto stick=[](float v){return static_cast<SHORT>(std::lround(std::clamp(v,-1.f,1.f)*32767));};
         std::scoped_lock l{g_lock};
         if(!Menus::LockPadActive() || epoch!=Menus::InputEpoch()) return;
-        g_lockAxes={stick(lx),stick(ly),stick(rx),0,0,0};
+        g_lockAxes={0,0,stick(rx),0,0,0};
         g_lockEpoch=epoch;g_lockTime=TouchInput::NowMs();
     }
     void ClearLock()

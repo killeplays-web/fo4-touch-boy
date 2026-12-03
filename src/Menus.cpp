@@ -512,7 +512,7 @@ namespace Menus
 			float    startPick{ 0 };   // pick angle when the pin was grabbed
             float pinDelta{0};
             bool pinMoved{false};
-            LockTouchPolicy::PinServo servo{};
+            bool regrabPin{false};
             LockTouchPolicy::PolarGrab grab{};
 			float    lastAngle{ 0 };
 			float    turned{ 0 };      // accumulated clockwise rotation of a lock finger (deg)
@@ -601,30 +601,55 @@ namespace Menus
 		}
 
 		bool UseNativeLockPad() {return ControllerStyle() && Pad::Installed();}
-        void PublishLockPad(RE::LockpickingMenu* lock,std::uint32_t epoch) {
-            if(!UseNativeLockPad() || !Config::Get().lockpickTouch || g_lockFingers.empty() ||
-               !TouchInput::FingerActive(0) || !g_lockPadActive.load() || epoch!=g_transition.load()) {
-                Pad::ClearLock();return;
+        // Publish a bounded, menu-specific target from the input processor.
+        // Only the existing native AdvanceMovie hook writes pose fields.
+        struct LockPoseRequest {
+            RE::LockpickingMenu* owner{};
+            std::uint32_t epoch{},issued{};
+            float pin{},travel{};
+            bool pinOwned{},turnOwned{};
+        };
+        std::mutex g_lockPoseMutex;
+        LockPoseRequest g_lockPose{};
+        void ClearLockPose() {
+            {std::scoped_lock guard{g_lockPoseMutex};g_lockPose={};}
+            Pad::ClearLock();
+        }
+        LockPoseRequest ReadLockPose() {
+            std::scoped_lock guard{g_lockPoseMutex};return g_lockPose;
+        }
+        bool ValidLockPose(const LockPoseRequest& request,RE::LockpickingMenu* lock) {
+            return request.owner==lock && Config::Get().enabled && Config::Get().lockpickTouch &&
+                LockTouchPolicy::Lease(lock->OnStack(),TouchInput::FingerActive(0),TouchInput::NowMs(),
+                    request.issued,request.epoch,g_transition.load()) && TopTouchMenu().menu==lock &&
+                lock->modelsInit && !lock->animating && !lock->menuCleanedUp && !lock->tutorialMenuOpening;
+        }
+        void PublishLockPose(RE::LockpickingMenu* lock,std::uint32_t epoch) {
+            if(!Config::Get().enabled || !Config::Get().lockpickTouch || g_lockFingers.empty() ||
+               !TouchInput::FingerActive(0) || epoch!=g_transition.load() ||
+               !lock->modelsInit || lock->menuCleanedUp || lock->tutorialMenuOpening) {
+                ClearLockPose();return;
             }
-            LockTouchPolicy::Stick pin{};
-            float desired=lock->pickAngle;
+            LockPoseRequest request{};
+            request.owner=lock;request.epoch=epoch;request.issued=TouchInput::NowMs();
             for(auto& [id,f]:g_lockFingers) {
-                if(f.role!=LockRole::kPin) continue;
-                if(g_turning || lock->animating || !lock->modelsInit) {f.servo.Reset();f.pinMoved=false;continue;}
-                if(f.pinMoved) {
-                    desired=LockTouchPolicy::RelativePin(f.startPick,f.pinDelta);
-                    pin=f.servo.Update(desired,lock->pickAngle);
+                if(f.role==LockRole::kPin) {
+                    if(g_turning || lock->animating) {
+                        f.pinMoved=false;f.regrabPin=true;continue;
+                    }
+                    if(f.pinMoved && !f.regrabPin) {
+                        request.pin=LockTouchPolicy::NativePin(f.grab.target);
+                        request.pinOwned=std::isfinite(request.pin);
+                    }
                 }
             }
-            const auto torque=LockTouchPolicy::Torque(g_lockTarget,g_turning && lock->modelsInit && !lock->animating,Config::Get().lockFollowsFinger,Config::Get().lockOpenAngle);
-            Pad::DriveLock(epoch,pin.x,pin.y,torque);
-            static std::uint32_t last=0;static unsigned count=0;
-            const auto now=TouchInput::NowMs();
-            if((pin.x!=0 || pin.y!=0 || torque!=0) && now-last>=250 && count<80) {
-                last=now;++count;
-                REX::INFO("lockpick: native pad desiredPin={:.2f} actualPin={:.2f} actualLock={:.2f} torque={:.2f} init={} animating={} nativeTurning={}",
-                    desired,lock->pickAngle,lock->lockAngle,torque,lock->modelsInit,lock->animating,lock->turningLock);
-            }
+            request.turnOwned=g_turning && !lock->animating;
+            request.travel=g_lockTarget;
+            {std::scoped_lock guard{g_lockPoseMutex};g_lockPose=request;}
+            if(UseNativeLockPad() && g_lockPadActive.load()) {
+                const auto torque=LockTouchPolicy::Torque(request.travel,request.turnOwned,Config::Get().lockFollowsFinger,Config::Get().lockOpenAngle);
+                Pad::DriveLock(epoch,torque);
+            } else Pad::ClearLock();
         }
 
         void UpdateTurning(RE::LockpickingMenu* a_lock, const char* a_why)
@@ -663,17 +688,20 @@ namespace Menus
 				{
 					LockFinger f;
 					const float lockRadius = cfg.lockRadius * size.h;
-					const float fromPin = std::abs(Wrap(angle - lock->pickAngle));
+					const float screenPin=LockTouchPolicy::ScreenPin(lock->pickAngle);
+                    const float fromPin=std::abs(Wrap(angle-screenPin));
                     bool pinOwned=false,lockOwned=false;
                     for(const auto& [id,other]:g_lockFingers) {
                         if(id==a_event.id) continue;
                         pinOwned|=other.role==LockRole::kPin;
                         lockOwned|=other.role==LockRole::kLock;
                     }
-                    const auto role=LockTouchPolicy::Classify(dist,size.h,angle,fromPin,cfg.lockRadius,cfg.pinHitDeg,pinOwned,lockOwned);
+                    const auto role=lock->modelsInit && !lock->animating && !lock->menuCleanedUp &&
+                        !lock->tutorialMenuOpening && std::isfinite(lock->pickAngle)?
+                        LockTouchPolicy::Classify(dist,size.h,angle,fromPin,cfg.lockRadius,cfg.pinHitDeg,pinOwned,lockOwned):LockTouchPolicy::Role::none;
                     if(role==LockTouchPolicy::Role::pin) {
-                        f.role=LockRole::kPin;f.startAngle=angle;f.lastAngle=angle;f.startPick=lock->pickAngle;
-                        f.grab.Begin(angle,lock->pickAngle);
+                        f.role=LockRole::kPin;f.startAngle=angle;f.lastAngle=angle;f.startPick=screenPin;
+                        f.grab.Begin(angle,screenPin);
                     } else if(role==LockTouchPolicy::Role::lock) {
                         f.role=LockRole::kLock;f.lastAngle=angle;
                         f.grab.Begin(angle,std::clamp(lock->lockAngle,0.f,cfg.lockOpenAngle));
@@ -684,8 +712,8 @@ namespace Menus
 						float cx, cy;
 						LockCentre(lock, cx, cy);
 						REX::INFO("lockpick: finger {} down at ({}, {}): {:.1f} deg, {:.0f} px from lock centre ({:.0f}, {:.0f}); "
-								  "pin at {:.2f} deg ({:.1f} away), lock radius {:.0f} px -> {}",
-							a_event.id, a_event.x, a_event.y, angle, dist, cx, cy, lock->pickAngle, fromPin, lockRadius,
+								  "pin screen {:.2f} native {:.2f} deg ({:.1f} away), lock radius {:.0f} px -> {}",
+							a_event.id, a_event.x, a_event.y, angle, dist, cx, cy, screenPin,lock->pickAngle, fromPin, lockRadius,
 							f.role == LockRole::kPin ? "PIN" : f.role == LockRole::kLock ? "LOCK" : "nothing");
 					}
 				}
@@ -699,14 +727,14 @@ namespace Menus
 					auto& f = it->second;
 					if (f.role == LockRole::kPin) {
                         if(!g_turning && !lock->animating && lock->modelsInit) {
+                            if(f.regrabPin) {
+                                f.startPick=LockTouchPolicy::ScreenPin(lock->pickAngle);
+                                f.grab.Begin(angle,f.startPick);f.regrabPin=false;
+                            }
                             const auto next=f.grab.Move(angle,dist,size.h,-90.f,90.f);
                             f.pinDelta=next-f.startPick;
-                            if(std::abs(f.pinDelta)>=.5f) f.pinMoved=true;
-                            if(!UseNativeLockPad() && f.pinMoved) lock->pickAngle=next;
-                        } else {
-                            f.startPick=lock->pickAngle;f.pinDelta=0;f.pinMoved=false;f.servo.Reset();
-                            f.grab.Begin(angle,lock->pickAngle);
-                        }
+                            if(std::abs(f.pinDelta)>=.1f) f.pinMoved=true;
+                        } else {f.pinMoved=false;f.regrabPin=true;}
 					} else if (f.role == LockRole::kLock) {
                         // Only genuine rotation about the projected pivot.
                         // A radial swipe or a pass over center cannot create torque.
@@ -724,7 +752,7 @@ namespace Menus
 			case TouchInput::Type::kCancel:
 			case TouchInput::Type::kUp:
 				g_lockFingers.erase(a_event.id);
-                if(UseNativeLockPad()) Pad::ClearLock();
+                ClearLockPose();
 				UpdateTurning(lock, "finger lifted");
 				break;
 			}
@@ -743,25 +771,29 @@ namespace Menus
 		{
             if(a_menu->OnStack()) ProcessTouch(false,a_menu);
 			auto* lock = static_cast<RE::LockpickingMenu*>(a_menu);
-			const bool follow = Config::Get().lockFollowsFinger;
-            const bool ownTurn=!UseNativeLockPad() && g_turning && g_gestureIdentity==reinterpret_cast<std::uintptr_t>(a_menu) && TopTouchMenu().menu==a_menu;
-			if (ownTurn) {
-				lock->turningLock = true;  // held every frame while a finger turns it
-			}
-			if (ownTurn && follow && lock->lockAngle > g_lockTarget) {
-				lock->lockAngle = g_lockTarget;  // finger rotated back: the lock comes back with it
-			}
-			g_lockAdvance(a_menu, a_delta, a_time);
-			// The game turns the lock at its own speed up to what the pin allows (and strains the pin there).
-			// Following the finger means never going past where the finger has rotated to.
-			if (ownTurn && follow && lock->lockAngle > g_lockTarget) {
-				lock->lockAngle = g_lockTarget;
-			}
-			static int logged = 0;
-			if (ownTurn && Config::Get().logInput && logged < 120 && (++logged % 4) == 1) {
-				REX::INFO("lockpick: frame: lockAngle {:.2f} target {:.2f} pickAngle {:.2f} sweet {:.2f}+-{:.2f}",
-					lock->lockAngle, g_lockTarget, lock->pickAngle, lock->sweetSpotCenter, lock->sweetSpotLength);
-			}
+            const auto request=ReadLockPose();
+            const bool valid=ValidLockPose(request,lock);
+            const bool follow=Config::Get().lockFollowsFinger;
+            const bool pin=valid && request.pinOwned && !request.turnOwned && !lock->turningLock;
+            const bool turn=valid && request.turnOwned;
+            const float oldPin=lock->pickAngle;
+            if(pin) lock->pickAngle=request.pin;
+            if(turn && !UseNativeLockPad()) lock->turningLock=true;
+            if(turn && follow) lock->lockAngle=LockTouchPolicy::LimitTravel(lock->lockAngle,request.travel);
+            g_lockAdvance(a_menu,a_delta,a_time);
+            // Do not increase lockAngle or bypass native pin damage/opening.
+            // A lower target only constrains travel while the same gesture
+            // and native menu remain valid; never write during animations.
+            if(turn && follow && ValidLockPose(request,lock))
+                lock->lockAngle=LockTouchPolicy::LimitTravel(lock->lockAngle,request.travel);
+            static std::uint32_t last=0;static unsigned count=0;
+            const auto now=TouchInput::NowMs();
+            if((pin||turn) && now-last>=150 && count<120 && ValidLockPose(request,lock)) {
+                last=now;++count;
+                REX::INFO("lockpick: direct pose pinBefore={:.2f} pinTarget={:.2f} pinAfter={:.2f} screenAfter={:.2f} lockTarget={:.2f} lockAfter={:.2f} pinOwned={} turnOwned={} nativeTurning={}",
+                    oldPin,pin?request.pin:oldPin,lock->pickAngle,LockTouchPolicy::ScreenPin(lock->pickAngle),
+                    request.travel,lock->lockAngle,pin,turn,lock->turningLock);
+            }
 		}
 
 		// The game moves its menu cursor by the mouse's relative motion. While a finger is down, throw that
@@ -1302,7 +1334,7 @@ namespace Menus
 				else ScreenMap::EndGesture();
 				g_gestureIdentity=identity;
 				g_gestureMenu=top.menu?top.name:std::string{};
-				g_gestures.Reset();g_turning=false;g_lockFingers.clear();
+				g_gestures.Reset();g_turning=false;g_lockFingers.clear();ClearLockPose();
 				ResetNavigation();ResetCloseSwipe();ResetInspectBack();
 				g_mapCapture=false;g_mapContacts.clear();g_mapCanceled=false;g_screenGestureValid=false;g_swipeCaptured=false;
 				ResetInventory(true);ClearExamine(nullptr);Pad::ClearPrompt();
@@ -1330,7 +1362,7 @@ namespace Menus
 				}
 				if(!g_navOwned.empty() && NavigationContact(top,e)) continue;
 				if (top.menu && top.name == "LockpickingMenu" && Config::Get().lockpickTouch && Config::Get().enabled) {
-					if(e.type==TouchInput::Type::kCancel) {g_lockFingers.clear();UpdateTurning(static_cast<RE::LockpickingMenu*>(top.menu),"contact canceled");continue;}
+					if(e.type==TouchInput::Type::kCancel) {g_lockFingers.clear();ClearLockPose();UpdateTurning(static_cast<RE::LockpickingMenu*>(top.menu),"contact canceled");continue;}
 					LockpickFinger(top.menu, e);  // every finger, each on its own
 					continue;
 				}
@@ -1441,7 +1473,7 @@ namespace Menus
 				}
 			}
 			if (top.menu && top.menu->OnStack() && TopTouchMenu().menu==top.menu) {
-                if(top.name=="LockpickingMenu" && g_lockPadActive.load()) PublishLockPad(static_cast<RE::LockpickingMenu*>(top.menu),transition);
+                if(top.name=="LockpickingMenu" && Config::Get().lockpickTouch) PublishLockPose(static_cast<RE::LockpickingMenu*>(top.menu),transition);
 				if(g_directExamine && top.name=="ExamineMenu") FlushExamineMotion(static_cast<RE::ExamineMenu*>(top.menu));
 				if(top.name=="PipboyMenu" && !g_inventory.points.empty() && !FlushInventoryMotion(InventoryManager())) EndInventoryCapture(top,false);
 				Dispatch(top, g_gestures.OnTick(now));
@@ -1560,7 +1592,7 @@ namespace Menus
 					}
 				}
 				if(name!="HUDMenu" && name!="CursorMenu" && name!="ButtonBarMenu" && name!="ActorWidgets" && name!="MWB_AmmoCheck" && name!="VignetteMenu" && name!="CellOffsetGenerator" && name!="FaderMenu16x10") {
-					g_lockPadActive=false;++g_transition;Pad::SetGameplayAllowed(false);Pad::ClearPulses();
+					g_lockPadActive=false;++g_transition;ClearLockPose();Pad::SetGameplayAllowed(false);Pad::ClearPulses();
 				}
 				if (!Config::IsTouchMenu(name)) {
 					return RE::BSEventNotifyControl::kContinue;

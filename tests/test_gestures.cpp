@@ -75,23 +75,25 @@ static void LoadingDragOnly()
     CHECK(LockTouchPolicy::RelativePin(-35,-75)==-90);
     CHECK(LockTouchPolicy::CurrentEpoch(3,3));
     CHECK(!LockTouchPolicy::CurrentEpoch(2,3));
-    LockTouchPolicy::PinServo servo;
-    CHECK(servo.Update(0,0).x==0 && servo.Update(0,0).y==0);
-    auto pin=servo.Update(35,0);CHECK(pin.x<0 && pin.y==0);
-    CHECK(servo.Update(35,34).x==0);
-    CHECK(servo.Update(35,37).x==0);
-    CHECK(servo.Update(35,44).x>0);
-    servo.Reset();CHECK(servo.Update(-35,0).x>0);
-    CHECK(servo.Update(-35,-34).x==0);
+    CHECK(LockTouchPolicy::ScreenPin(45)==-45);
+    CHECK(LockTouchPolicy::NativePin(-45)==45);
+    CHECK(LockTouchPolicy::ScreenPin(-80)==80);
+    CHECK(LockTouchPolicy::NativePin(80)==-80);
+    CHECK(LockTouchPolicy::Classify(360,800,-40,std::abs(LockTouchPolicy::Wrap(-40-LockTouchPolicy::ScreenPin(40))),.3f,22,false,false)==Role::pin);
+    CHECK(LockTouchPolicy::Classify(360,800,40,std::abs(LockTouchPolicy::Wrap(40-LockTouchPolicy::ScreenPin(40))),.3f,22,false,false)==Role::none);
+    grab.Begin(0,0);
+    CHECK(grab.Move(90,300,800,-90,90)==90);
+    CHECK(grab.Move(170,300,800,-90,90)==90);
+    CHECK(grab.Move(-175,300,800,-90,90)==90);
+    CHECK(grab.Move(60,300,800,-90,90)==60);
+    CHECK(LockTouchPolicy::LimitTravel(20,10)==10);
+    CHECK(LockTouchPolicy::LimitTravel(10,20)==10);
+    CHECK(LockTouchPolicy::LimitTravel(0,90)==0);
+    CHECK(LockTouchPolicy::LimitTravel(-10,20)==-10);
     CHECK(!LockTouchPolicy::TurnHeld(5,false,6));
     CHECK(LockTouchPolicy::TurnHeld(6,false,6));
     CHECK(LockTouchPolicy::TurnHeld(3,true,6));
     CHECK(!LockTouchPolicy::TurnHeld(1,true,6));
-    for(float gain : {4.f,8.f,12.f,16.f}) {
-        servo.Reset();float actual=0;
-        for(int i=0;i<120;++i) actual=std::clamp(actual-gain*servo.Update(40,actual).x,-90.f,90.f);
-        CHECK(std::abs(actual-40)<=6.f);
-    }
     CHECK(LockTouchPolicy::Torque(0,false,true,90)==0);
     CHECK(LockTouchPolicy::Torque(90,true,true,90)==1);
     CHECK(LockTouchPolicy::Torque(3,true,false,90)==1);

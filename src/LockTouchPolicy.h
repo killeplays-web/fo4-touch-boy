@@ -34,40 +34,34 @@ namespace LockTouchPolicy {
         if(angle< -180.f) angle+=360.f;
         return angle;
     }
+    // Native pin angle increases counterclockwise as seen by the player.
+    // Keep screen-space gestures clockwise; convert at the engine boundary.
+    inline float ScreenPin(float nativeAngle) noexcept {
+        return std::clamp(-nativeAngle,-90.f,90.f);
+    }
+    inline float NativePin(float screenAngle) noexcept {
+        return std::clamp(-screenAngle,-90.f,90.f);
+    }
+    inline float LimitTravel(float actual,float target) noexcept {
+        // Never advance the native lock, only limit positive travel.
+        if(!std::isfinite(actual)||!std::isfinite(target)||actual<0.f) return actual;
+        return std::min(actual,std::max(0.f,target));
+    }
     // Fixed angular grab offset; any point along the shaft can be held.
     // Moving radially along the same bearing must never rotate the model.
     struct PolarGrab {
-        float offset{},target{};
+        float lastFinger{},raw{},target{};
         bool valid{},rebase{};
         void Begin(float finger,float model) noexcept {
-            target=model;offset=Wrap(model-finger);valid=true;rebase=false;
+            target=raw=model;lastFinger=finger;valid=std::isfinite(finger)&&std::isfinite(model);rebase=false;
         }
         float Move(float finger,float distance,float height,float lo,float hi) noexcept {
             if(!valid || !std::isfinite(finger)||!std::isfinite(distance)||height<=0) return target;
             if(distance<.035f*height) {rebase=true;return target;}
-            if(rebase) {offset=Wrap(target-finger);rebase=false;return target;}
-            target=std::clamp(Wrap(finger+offset),lo,hi);
+            if(rebase) {raw=target;lastFinger=finger;rebase=false;return target;}
+            raw=std::clamp(raw+Wrap(finger-lastFinger),lo-180.f,hi+180.f);
+            lastFinger=finger;target=std::clamp(raw,lo,hi);
             return target;
-        }
-    };
-    struct Stick {float x{},y{};};
-    // RC.4 runtime log shows a velocity input, with inverted X sign.
-    struct PinServo {
-        float target{},lastError{};
-        bool seeded{},settled{};
-        void Reset() noexcept {target=lastError=0;seeded=settled=false;}
-        Stick Update(float desired,float actual) noexcept {
-            if(!std::isfinite(desired)||!std::isfinite(actual)) {Reset();return {};}
-            const float error=std::clamp(desired,-90.f,90.f)-actual;
-            if(!seeded || std::abs(desired-target)>2.5f) {
-                seeded=true;target=desired;settled=false;lastError=error;
-            }
-            if(std::abs(error)<=2.5f || (lastError*error<0 && std::abs(error)<=6.f)) settled=true;
-            if(std::abs(error)>7.f) settled=false;
-            lastError=error;
-            if(settled) return {};
-            const float strength=std::clamp(.28f+.009f*(std::abs(error)-2.5f),.28f,.72f);
-            return {error>0?-strength:strength,0.f};
         }
     };
     inline bool TurnHeld(float degrees,bool held,float threshold) noexcept {
