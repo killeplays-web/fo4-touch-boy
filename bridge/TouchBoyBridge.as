@@ -204,7 +204,10 @@ package
 		{
 			if(slide) {if(clearSlides) slide.reset();else slide.cancel();}
 			cancelMapCenter();clearMap();resetMapTap();releaseGesture();
-            statRoute=null;clearNavigationLease();pageTrace=null;
+            // The raw gesture recognizer sends cancel before a swipe. That is
+            // not a new menu session: preserve an in-flight navigation lease.
+            statRoute=null;
+            if(clearSlides) {clearNavigationLease();pageTrace=null;}
 			seenQuantity=new Dictionary(true);quantitySeen=false;
 			if(probe) probe.visible=false;
 		}
