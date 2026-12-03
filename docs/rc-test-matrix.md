@@ -16,3 +16,5 @@ Runtime 1.11.240 / F4SE 0.7.9. Install matching DLL, RD helper, SWF and INI from
 Report Touch Boy log, game runtime, exact artifact and reproduction. For performance, use actual real-frame measurements rather than MAKO output rate. If any critical test fails, hold stable release. No claim of true alpha fading, frame-generation artifact elimination or fully seamless neighbor rendering. 
 
 RC.2 additional loading test: rotate, lift, tap distant positions without dragging, then drag again. Model must not jump/recenter on contact; compare against normal native idle rotation. Test mouse-promoted and native pointer paths, pinch and physical controller. Not tested.
+
+RC.3: cold launch, tap Continue/Load/Settings and a real confirmation, back to title; verify physical controller; lockpick immediately after opening, drag pin from upper sector, rotate lock from side, use two fingers, release and exit. Verify lockpick disabled uses native controls. Not tested.

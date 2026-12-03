@@ -28,6 +28,7 @@ namespace Menus
 	void FingerDown();
 	bool LoadingPreviewActive();
 	std::uint32_t LoadingEpoch();
+	std::uint32_t InputEpoch();
 }
 
 namespace TouchInput
@@ -206,12 +207,12 @@ namespace TouchInput
 				// Never truncate a contact sequence into a false tap. Cancel the pending
 				// gesture; orphan moves/up are ignored by the game-thread recognizer.
 				g_queue.clear();
-				g_queue.push_back({Type::kCancel,0,0,NowMs(),true,true,0});
+				g_queue.push_back({Type::kCancel,0,0,NowMs(),true,true,0,Menus::InputEpoch()});
 			}
 			const auto now=NowMs();
 			const auto messageTime=static_cast<std::uint32_t>(::GetMessageTime());
 			const auto eventTime=now-messageTime<=1000?messageTime:now;
-			g_queue.push_back({ a_type, a_x, a_y, eventTime, a_touch, a_primary, a_id });
+			g_queue.push_back({ a_type, a_x, a_y, eventTime, a_touch, a_primary, a_id, Menus::InputEpoch() });
 		}
 
 		// multi-touch: the first finger down is the primary one (cursor, clicks, gestures); others are extra

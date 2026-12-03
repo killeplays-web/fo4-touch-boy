@@ -4,6 +4,7 @@
 #include "ContactStorage.h"
 #include "PreviewMotion.h"
 #include "LoadingMotion.h"
+#include "LockTouchPolicy.h"
 #include "MeshPicking.h"
 #include "MobileSwipe.h"
 #include "ScreenProjection.h"
@@ -49,6 +50,17 @@ static const Action* Find(const Gestures::ActionBatch& a_list, Kind a_kind)
 
 static void LoadingDragOnly()
 {
+    using LockTouchPolicy::Role;
+    CHECK(LockTouchPolicy::Classify(340,800,-2,27,.3f,22,false,false)==Role::pin);
+    CHECK(LockTouchPolicy::Classify(407,800,105.5f,46,.3f,22,false,false)==Role::lock);
+    CHECK(LockTouchPolicy::Classify(340,800,0,5,.3f,22,true,false)==Role::lock);
+    CHECK(LockTouchPolicy::Classify(340,800,0,5,.3f,22,true,true)==Role::none);
+    CHECK(LockTouchPolicy::Classify(600,800,0,0,.3f,22,false,false)==Role::none);
+    CHECK(LockTouchPolicy::RelativePin(35,0)==35);
+    CHECK(LockTouchPolicy::RelativePin(35,75)==90);
+    CHECK(LockTouchPolicy::RelativePin(-35,-75)==-90);
+    CHECK(LockTouchPolicy::CurrentEpoch(3,3));
+    CHECK(!LockTouchPolicy::CurrentEpoch(2,3));
     CHECK(LoadingMotion::LostMouseRelease(true,true,false));
     CHECK(!LoadingMotion::LostMouseRelease(true,true,true));
     CHECK(!LoadingMotion::LostMouseRelease(false,true,false));

@@ -148,7 +148,10 @@ package
 			removeEventListener(Event.ADDED_TO_STAGE, init);
 			if(disposed || listenerStage || !stage) return;
 			listenerStage=stage;
-			host = stage.numChildren ? stage.getChildAt(0) : null;
+            // Loader is inserted into the movie root by the native bridge.
+            // The first stage child can instead be a wrapper in custom menus.
+            var injectedRoot:DisplayObject=parent?parent.parent:null;
+			host = injectedRoot && "f4se" in injectedRoot?injectedRoot:(stage.numChildren ? stage.getChildAt(0) : null);
 			try {
 				helper = host["f4se"]["plugins"]["FO4TouchBoy"];
 				var s:Object = helper.GetSettings();
@@ -1610,8 +1613,9 @@ package
 		private function mainRoot():Object
 		{
 			var o:Object=menuRoot();
-			return o && "MainPanel_mc" in o && "SaveLoadHolder_mc" in o &&
-				"ConfirmPanel_mc" in o && "ButtonHintBar_mc" in o && "ProcessUserEvent" in o?o:null;
+            if(o && "MainPanel_mc" in o && "ButtonHintBar_mc" in o && "ProcessUserEvent" in o) return o;
+            if(host && "MainPanel_mc" in host && "ButtonHintBar_mc" in host && "ProcessUserEvent" in host) return host;
+            return null;
 		}
 		private function favoritesRoot():Object
 		{
@@ -1634,8 +1638,14 @@ package
 			var f:DisplayObject=stage?stage.focus:null;
 			if(f && panel && (f===panel || panel.contains(f))) return true;
 			if("MessageBoxIsActive" in root && root.MessageBoxIsActive) return true;
-			if(f && listCapable(f) && !Object(f).disableInput && !Object(f).disableSelection &&
-				root is DisplayObjectContainer && DisplayObjectContainer(root).contains(f)) return false;
+            // Focus may be the row, text field or child of the active list.
+            // Only disregard the inactive confirmation holder for a proven
+            // enabled list outside it, never when focus belongs to the modal.
+            for(var n:DisplayObject=f;n && n!==root;n=n.parent) {
+                if(listCapable(n) && !Object(n).disableInput && !Object(n).disableSelection &&
+                    root is DisplayObjectContainer && DisplayObjectContainer(root).contains(n) &&
+                    (!panel || !panel.contains(n))) return false;
+            }
 			return true;
 		}
 		private function confirmationState():Object

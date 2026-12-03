@@ -26,24 +26,27 @@ namespace
 	void OnMessage(F4SE::MessagingInterface::Message* a_msg)
 	{
 		switch (a_msg->type) {
+		case F4SE::MessagingInterface::kInputLoaded:
+		case F4SE::MessagingInterface::kGameLoaded:
 		case F4SE::MessagingInterface::kGameDataReady:
 			if(!g_verifiedRuntime) break;
 			if (!Config::Get().enabled) {
 				REX::INFO("disabled in FO4TouchBoy.ini");
 				break;
 			}
-			{
-				static bool installed=false;
-				if(installed) break;
-				installed=true;
-			}
-			if(Config::Get().nativePicking || Config::Get().runtimeDatabaseMode==2) RuntimePicker::Install();
-			if(!TouchInput::Install()) {REX::WARN("touch window unavailable; no input hooks installed");break;}
-			if (Config::Get().inputStyle == Config::InputStyle::kController) {
-				Pad::Install();
-			}
+            // InputLoaded occurs before main-menu initialization. Retry
+            // independently at later lifecycle events if the window/UI was absent.
+			if(!TouchInput::Install()) {REX::WARN("touch window unavailable at F4SE message {}",a_msg->type);break;}
+			if(Config::Get().inputStyle==Config::InputStyle::kController && !Pad::Installed()) Pad::Install();
 			Menus::Install();
-			InputBlock::Install();
+            if(a_msg->type!=F4SE::MessagingInterface::kInputLoaded) {
+                static bool pickerInstalled=false;
+                if(!pickerInstalled && (Config::Get().nativePicking || Config::Get().runtimeDatabaseMode==2)) {
+                    pickerInstalled=true;RuntimePicker::Install();
+                }
+                InputBlock::Install();
+            }
+            REX::INFO("input lifecycle: F4SE message {} menu hooks requested",a_msg->type);
 			break;
 		default:
 			break;
