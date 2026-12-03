@@ -2,7 +2,7 @@
 
 Steam Deck-first touchscreen support for Fallout 4 1.11.240 / F4SE 0.7.9.
 
-**Status: 1.0.0-alpha.10 — experimental animation branch, not stable.** See [1.0 notes](docs/v1.0.0.md). See [0.9 notes](docs/v0.9.0.md), [0.8 notes](docs/v0.8.0.md) and [0.7 notes](docs/v0.7.0.md).
+**Status: 1.0.0-alpha.11 — production-focused animation alpha, not stable.** See [1.0 notes](docs/v1.0.0.md). See [0.9 notes](docs/v0.9.0.md), [0.8 notes](docs/v0.8.0.md) and [0.7 notes](docs/v0.7.0.md).
 
 ## Requirements and installation
 

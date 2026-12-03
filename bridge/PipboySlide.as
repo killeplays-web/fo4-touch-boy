@@ -31,14 +31,14 @@ package {
         public function PipboySlide(owner:DisplayObjectContainer,logFn:Function,motionFn:Function=null) {
             layer=owner;logger=logFn;motion=motionFn;
         }
-        private function modelOffset(s:Object,fraction:Number,recede:Number=-1,outgoing:Boolean=false):void {
+        private function modelOffset(s:Object,fraction:Number,recede:Number=-1):void {
             if(!syncPreview || motion==null) return;
             try {
                 if(recede<0) recede=Math.min(1,Math.abs(fraction)/.24)*.55;
                 if(s && s.main==1 && isFinite(fraction) && isFinite(recede) &&
                     (Math.abs(fraction)>.0001 || recede>.0001)) {
-                    motion(fraction,Math.max(0,Math.min(1,recede)),outgoing?1:0);motionActive=true;
-                } else if(motionActive) {motion(0,0,0);motionActive=false;}
+                    motion(fraction,Math.max(0,Math.min(1,recede)));motionActive=true;
+                } else if(motionActive) {motion(0,0);motionActive=false;}
             } catch(ignore:Error) {}
         }
         private function forgetPrevious():void {
@@ -216,7 +216,7 @@ package {
             p.x=t.baseX+t.width*amount;t.lastX=p.x;
             if(t.adjHolder && t.adjHolder.visible && previous)
                 t.adjBitmap.x=(previous.dir+amount)*t.region.width;
-            modelOffset(t.current,amount,-1,!t.returning);
+            modelOffset(t.current,amount);
         }
         public function releaseBack():void {
             if(!tracking) {cancel();return;}

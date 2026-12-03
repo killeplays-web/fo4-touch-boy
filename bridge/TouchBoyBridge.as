@@ -161,7 +161,7 @@ package
 				if("slideEnabled" in s) {
 					slide=new PipboySlide(this,log,slideModelOffset);
 					slide.syncPreview=Boolean(s.slideSyncPreview);
-					slideTiming=Boolean(s.slideRendererDiagnostics);
+					slideTiming=verbose;
 					slide.enabled=Boolean(s.slideEnabled);
 					slide.mainPages=Boolean(s.slideMainPages);
 					slide.subtabs=Boolean(s.slideSubtabs);
@@ -246,9 +246,9 @@ package
 			timingLast=-1;timingIntervals=timingElapsed=timingMax=0;
 		}
 
-		private function slideModelOffset(fraction:Number,recede:Number,outgoing:Number=0):void
+		private function slideModelOffset(fraction:Number,recede:Number):void
 		{
-			if(helper && "SlideModelOffset" in helper) helper.SlideModelOffset(fraction,recede,outgoing);
+			if(helper && "SlideModelOffset" in helper) helper.SlideModelOffset(fraction,recede);
 		}
 		private function log(a_text:String):void
 		{
@@ -593,7 +593,7 @@ package
                     else slide.cancel();
                 }
                 if(nativeBoundary) log("navigation: INV/DATA native-only boundary");
-                if(main) beginPageTrace(root,direction);
+                if(main && verbose) beginPageTrace(root,direction);
                 markNavigation(root,main);
                 // A verified live tab event is preferable to a queued pulse:
                 // no stale index arithmetic or extra press/release at a mod edge.

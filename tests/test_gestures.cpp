@@ -3,9 +3,6 @@
 #include "Gestures.h"
 #include "ContactStorage.h"
 #include "PreviewMotion.h"
-#include "PreviewCapturePolicy.h"
-#include "TemporalGeometry.h"
-#include "PreviewCompositeMath.h"
 #include "LoadingMotion.h"
 #include "MeshPicking.h"
 #include "MobileSwipe.h"
@@ -445,57 +442,6 @@ int main()
     CHECK(PreviewMotion::SlideScale(-1.f)==1.f);
     CHECK(PreviewMotion::SlideScale(2.f)==PreviewMotion::SlideScale(1.f));
     CHECK(PreviewMotion::SlideScale(.25f)>PreviewMotion::SlideScale(.75f));
-    using namespace PreviewCapturePolicy;
-    CHECK(SeparateTarget(20,21,30,31));
-    CHECK(!SeparateTarget(30,21,30,31));
-    CHECK(!SeparateTarget(20,31,30,31));
-    CHECK(!SeparateTarget(31,21,30,31));
-    CHECK(!SeparateTarget(100,21,30,31));
-    CHECK(!SeparateTarget(20,21,-1,31));
-    CHECK(SafeShape(768,768,1,1,1,0,true));
-    CHECK(SafeShape(1752,1400,1,1,1,0,true));
-    CHECK(!SafeShape(4096,4096,1,1,1,0,true));
-    CHECK(!SafeShape(0,768,1,1,1,0,true));
-    CHECK(!SafeShape(768,768,2,1,1,0,true));
-    CHECK(!SafeShape(768,768,1,2,1,0,true));
-    CHECK(!SafeShape(768,768,1,1,4,0,true));
-    CHECK(!SafeShape(768,768,1,1,1,1,true));
-    CHECK(!SafeShape(768,768,1,1,1,0,false));
-    CHECK(Fresh(150,0) && !Fresh(151,0));
-    CHECK(Fresh(3,0xfffffff0u));
-    AttemptGate gate;
-    CHECK(gate.Take(0) && !gate.Take(0) && gate.Take(1) && !gate.Take(1));
-    gate.Reset();CHECK(gate.Take(1));
-    {
-        using PreviewCompositeMath::Transition;
-        const auto a=Transition(1.f,0.f),b=Transition(1.f,1.f),m=Transition(1.f,.5f);
-        CHECK(a.outgoing.weight==1.f && a.incoming.weight==0.f);
-        CHECK(b.outgoing.weight==0.f && b.incoming.weight==1.f);
-        CHECK(m.outgoing.weight==.5f && m.incoming.weight==.5f);
-        CHECK(m.outgoing.x<0.f && m.incoming.x>0.f);
-        CHECK(Transition(-1.f,.5f).outgoing.x==-m.outgoing.x);
-        CHECK(Transition(1.f,-1.f).outgoing.weight==a.outgoing.weight);
-        CHECK(Transition(1.f,2.f).incoming.weight==b.incoming.weight);
-        CHECK(Transition(1.f,std::numeric_limits<float>::quiet_NaN()).outgoing.weight==1.f);
-        for(int i=0;i<=100;++i) {
-            const auto q=Transition(1.f,i/100.f);
-            CHECK(q.outgoing.scale>=.37f && q.outgoing.scale<=1.f);
-            CHECK(q.incoming.scale>=.37f && q.incoming.scale<=1.f);
-            CHECK(std::abs(q.outgoing.weight+q.incoming.weight-1.f)<.00001f);
-        }
-    }
-    {
-        using namespace TemporalGeometry;
-        Quad q{{{.2f,.2f,1.f},{.8f,.2f,1.f},{.8f,.8f,1.f},{.2f,.8f,1.f}}};
-        CHECK(Valid(q));auto bad=q;bad[0].x=-.1f;CHECK(!Valid(bad));
-        bad=q;std::swap(bad[1],bad[2]);CHECK(!Valid(bad));
-        bad=q;bad[0].depth=0;CHECK(!Valid(bad));
-        std::vector<MeshPicking::Vertex> v{{{0,0,1},0,0},{{1,0,1},1,0},
-            {{1,1,1},1,1},{{0,1,1},0,1},{{.5f,.5f,1},.5f,.5f}};
-        std::array<MeshPicking::Vec,4> c{};
-        CHECK(PlanarCorners(v,c));v.back().p.z=1.2f;CHECK(!PlanarCorners(v,c));
-        v.pop_back();v.pop_back();CHECK(!PlanarCorners(v,c));
-    }
     PreviewBatches();
     FixedContacts();
     BoundedGestureStorage();

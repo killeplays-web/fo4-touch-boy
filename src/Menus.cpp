@@ -4,13 +4,6 @@
 #include "Gestures.h"
 #include "MobileSwipe.h"
 #include "PreviewMotion.h"
-#include "NativePreviewProbe.h"
-#include "PreviewCapturePolicy.h"
-#include "TemporalGeometry.h"
-#include <RE/M/Main.h>
-#include <REX/W32/KERNEL32.h>
-
-namespace ScreenMap {bool SampleTemporalGeometry(TemporalGeometry::Quad& out);}
 #include <RE/N/NiAVObject.h>
 #include <RE/N/NiUpdateData.h>
 #include "Pad.h"
@@ -267,7 +260,6 @@ namespace Menus
 		struct SlideRequest {
 			Scaleform::GFx::Movie* movie=nullptr;
 			float fraction=0,recede=0;
-			bool outgoing=false;
 			std::uint32_t time=0,serial=0,transition=0;
 		} g_slideRequest;
 		struct SlideModelState {
@@ -286,7 +278,7 @@ namespace Menus
 			return m && m==g_slideModel.manager && g_slideModel.item && !m->queueShowItem &&
 				m->itemBase==g_slideModel.item && m->tempRef==g_slideModel.tempRef &&
 				m->itemExtraIndex==g_slideModel.extra && m->loadedModels.size()==g_slideModel.count &&
-				m->loadTask.get()==g_slideModel.task && m->modelPositionInScreenCoords;
+				m->loadTask.get()==g_slideModel.task && !m->loadTask.get() && m->modelPositionInScreenCoords;
 		}
 		void RestoreSlideModel()
 		{
@@ -300,9 +292,9 @@ namespace Menus
 		void FlushSlideModel(const Top& top,std::uint32_t now)
 		{
 			const auto r=g_slideRequest;
-			if(!Config::Get().slideSyncPreview || !g_verifiedPreviewRuntime ||
+			if(!Config::Get().enabled || !Config::Get().slideEnabled || !Config::Get().slideSyncPreview || !g_verifiedPreviewRuntime ||
 				top.name!="PipboyMenu" || !top.menu || top.menu->uiMovie.get()!=r.movie ||
-				r.transition!=g_transition.load() || !PreviewCapturePolicy::Fresh(now,r.time) || (r.fraction==0 && r.recede==0) ||
+				r.transition!=g_transition.load() || now-r.time>150 || (r.fraction==0 && r.recede==0) ||
 				!g_inventory.points.empty()) {
 				if(g_slideModel.manager) RestoreSlideModel();
 				return;
@@ -311,7 +303,7 @@ namespace Menus
 			if(g_slideModel.blocked) return;
 			auto* m=InventoryManager();
 			if(!g_slideModel.manager) {
-				if(!m || !m->itemBase || !m->loadedModels.size() || m->queueShowItem ||
+				if(!m || !m->itemBase || !m->loadedModels.size() || m->queueShowItem || m->loadTask.get() ||
 					m->disableInputUserCount>0 || !m->modelPositionInScreenCoords ||
 					!std::isfinite(m->modelPosition.x) || !std::isfinite(m->modelPosition.y) ||
 					m->modelPosition.x<0 || m->modelPosition.x>1 || m->modelPosition.y<0 || m->modelPosition.y>1) return;
@@ -1153,38 +1145,6 @@ namespace Menus
 				ui?int(ui->menuMode):-1,map?int(map->contextPriorityStack.size()):-1,
 				map?int(map->byTextEntryCount):-1,map?map->ignoreKeyboardMouse:false);
 		}
-		// Input-tick samples are NOT synchronized to a Vulkan present. They are
-        // research evidence only, with a strict per-session logging budget.
-        void TraceTemporalGeometry(const Top& top,std::uint32_t now,std::uint32_t transition) {
-            if(!Config::Get().temporalGeometryDiagnostics || !g_verifiedPreviewRuntime) return;
-            static const void* movie=nullptr;
-            static std::uint32_t count=0,last=0,session=0;
-            auto* main=RE::Main::GetSingleton();
-            if(!main || main->threadID!=REX::W32::GetCurrentThreadId()) return;
-            const bool pip=top.name=="PipboyMenu" && top.menu && top.menu->uiMovie;
-            if(!pip) {
-                if(movie) REX::INFO("temporal geometry: end session={} tick={}",session,now);
-                movie=nullptr;return;
-            }
-            if(movie!=top.menu->uiMovie.get()) {
-                movie=top.menu->uiMovie.get();++session;count=0;last=now-33;
-                REX::INFO("temporal geometry: begin session={} tick={} input-sampled only",session,now);
-            }
-            if(count>=300 || now-last<33) return;
-            last=now;++count;
-            TemporalGeometry::Quad q{};
-            if(!ScreenMap::SampleTemporalGeometry(q)) {
-                if(count==1 || count%30==0) REX::INFO("temporal geometry: unavailable session={} sample={} tick={}",session,count,now);
-                return;
-            }
-            const auto& req=g_slideRequest;
-            const bool active=req.movie==top.menu->uiMovie.get() && req.transition==transition &&
-                PreviewCapturePolicy::Fresh(now,req.time) && (req.fraction!=0 || req.recede!=0);
-            REX::INFO("temporal geometry: v1 session={} sample={} tick={} epoch={} slide={} fraction={:.6f} recede={:.6f} q={:.6f},{:.6f},{:.6f};{:.6f},{:.6f},{:.6f};{:.6f},{:.6f},{:.6f};{:.6f},{:.6f},{:.6f}",
-                session,count,now,transition,active?1:0,active?req.fraction:0.f,active?req.recede:0.f,
-                q[0].x,q[0].y,q[0].depth,q[1].x,q[1].y,q[1].depth,
-                q[2].x,q[2].y,q[2].depth,q[3].x,q[3].y,q[3].depth);
-        }
 		void ProcessTouch(bool fromPlayer=false)
 		{
 			ProcessingScope guard;if(!guard.owned) return;
@@ -1199,16 +1159,6 @@ namespace Menus
 			const bool changed=transition!=g_seenTransition;
 			g_seenTransition=transition;
 			if(changed && g_slideModel.manager) RestoreSlideModel();
-			if(g_verifiedPreviewRuntime && (Config::Get().slideRendererDiagnostics || Config::Get().slideGPUProbe)) {
-				const auto& req=g_slideRequest;
-				const bool pip=top.name=="PipboyMenu" && top.menu && top.menu->uiMovie;
-				const bool active=pip && !changed && top.menu->uiMovie.get()==req.movie &&
-					req.transition==transition && PreviewCapturePolicy::Fresh(now,req.time) &&
-					(req.fraction!=0 || req.recede!=0) && g_inventory.points.empty();
-				NativePreviewProbe::Tick(pip?top.menu:nullptr,pip?InventoryManager():nullptr,req.serial,active,
-					req.outgoing && !g_slideModel.changed && !g_slideModel.changedScale,now);
-			}
-			TraceTemporalGeometry(top,now,transition);
 			FlushSlideModel(top,now);
 			if(changed) {g_events.clear();g_gameplayGestures.Reset();g_gameplayContact=0;g_gestures.Reset();Pad::ClearPulses();}
 			const char* reason=changed?"menu transition":GameplayBlockReason(top);
@@ -1610,13 +1560,13 @@ namespace Menus
 		return g_openCount.load() > 0;
 	}
 
-	void SubmitSlidePreview(Scaleform::GFx::Movie* movie,float fraction,float recede,bool outgoing)
+	void SubmitSlidePreview(Scaleform::GFx::Movie* movie,float fraction,float recede)
 	{
-		if(!g_verifiedPreviewRuntime || !Config::Get().slideSyncPreview || !movie || !std::isfinite(fraction) || !std::isfinite(recede)) return;
+		if(!g_verifiedPreviewRuntime || !Config::Get().enabled || !Config::Get().slideEnabled || !Config::Get().slideSyncPreview || !movie || !std::isfinite(fraction) || !std::isfinite(recede)) return;
 		// GFx movie advancement and UI input dispatch are on the game thread.
 		if((fraction==0 && recede==0) || g_slideRequest.movie!=movie) ++g_slideRequest.serial;
 		g_slideRequest.movie=movie;g_slideRequest.fraction=std::clamp(fraction,-1.f,1.f);
-		g_slideRequest.recede=std::clamp(recede,0.f,1.f);g_slideRequest.outgoing=outgoing;
+		g_slideRequest.recede=std::clamp(recede,0.f,1.f);
 		g_slideRequest.time=TouchInput::NowMs();g_slideRequest.transition=g_transition.load();
 	}
 

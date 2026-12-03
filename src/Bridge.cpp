@@ -62,7 +62,6 @@ namespace Bridge
 				a_params.retVal->SetMember("slideFollow", Scaleform::GFx::Value(cfg.slideFollow));
 				a_params.retVal->SetMember("slideSnapshots", Scaleform::GFx::Value(cfg.slideSnapshots));
 				a_params.retVal->SetMember("slideSyncPreview", Scaleform::GFx::Value(cfg.slideSyncPreview));
-				a_params.retVal->SetMember("slideRendererDiagnostics", Scaleform::GFx::Value(cfg.slideRendererDiagnostics || cfg.slideGPUProbe));
 				a_params.retVal->SetMember("slideDurationMs", Scaleform::GFx::Value(double(cfg.slideDurationMs)));
 				a_params.retVal->SetMember("controllerStyle", Scaleform::GFx::Value(cfg.inputStyle==Config::InputStyle::kController));
 			}
@@ -154,15 +153,15 @@ namespace Bridge
 			void Call(const Params& p) override
 			{
 				if(!Config::Get().slideSyncPreview || (p.argCount!=2 && p.argCount!=3) || !p.args[0].IsNumber() || !p.args[1].IsNumber()) return;
-				const bool outgoing=p.argCount==3 && p.args[2].IsNumber() && p.args[2].GetNumber()==1.0;
-				Menus::SubmitSlidePreview(p.movie,static_cast<float>(p.args[0].GetNumber()),static_cast<float>(p.args[1].GetNumber()),outgoing);
+				// Accept the old optional third hint for compatibility, but no capture path remains.
+				Menus::SubmitSlidePreview(p.movie,static_cast<float>(p.args[0].GetNumber()),static_cast<float>(p.args[1].GetNumber()));
 			}
 		};
 		class SlideTimingFn : public Scaleform::GFx::FunctionHandler {
 		public:
 			void Call(const Params& p) override {
 				const auto& cfg=Config::Get();
-				if((!cfg.slideRendererDiagnostics && !cfg.slideGPUProbe) || p.argCount!=4) return;
+				if(!cfg.logInput || p.argCount!=4) return;
 				for(unsigned i=0;i<4;++i) if(!p.args[i].IsNumber()) return;
 				const double intervals=p.args[0].GetNumber(),elapsed=p.args[1].GetNumber(),
 					maxGap=p.args[2].GetNumber(),nominal=p.args[3].GetNumber();

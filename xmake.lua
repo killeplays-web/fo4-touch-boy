@@ -15,7 +15,7 @@ target("FO4TouchBoy")
         author = "killeplays",
         description = "Touchscreen support for Pip-Boy, terminals, barter, containers and other menus"
     })
-    add_files("src/main.cpp", "src/Config.cpp", "src/TouchInput.cpp", "src/Menus.cpp", "src/Bridge.cpp", "src/InputBlock.cpp", "src/ScreenMap.cpp", "src/RuntimePicker.cpp", "src/LegacyScreenMap.cpp", "src/Pad.cpp", "src/NativePreviewProbe.cpp", "src/NativePreviewCompositor.cpp")
+    add_files("src/main.cpp", "src/Config.cpp", "src/TouchInput.cpp", "src/Menus.cpp", "src/Bridge.cpp", "src/InputBlock.cpp", "src/ScreenMap.cpp", "src/RuntimePicker.cpp", "src/LegacyScreenMap.cpp", "src/Pad.cpp")
     add_headerfiles("src/*.h")
     add_syslinks("user32")
     add_installfiles("bridge/TouchBoyBridge.swf", { prefixdir = "Interface" })
@@ -27,11 +27,3 @@ target("gesture_tests")
     set_default(false)
     add_files("tests/test_gestures.cpp")
     add_includedirs("src")
-
--- Compile and validate two-color output in CI using the Windows WARP software device.
-target("preview_shader_tests")
-    set_kind("binary")
-    set_default(false)
-    add_files("tests/test_preview_shader.cpp")
-    add_includedirs("src")
-    add_syslinks("d3dcompiler", "d3d11")
