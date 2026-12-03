@@ -108,6 +108,7 @@ namespace Menus
 		// lockpicking
 		using Advance_t = void (*)(RE::IMenu*, float, std::uint64_t);
 		Advance_t g_lockAdvance = nullptr;
+        Advance_t g_mainAdvance = nullptr;
 		bool      g_turning = false;  // a finger is turning the lock
 		float     g_lockTarget = 0;   // how far the turning finger(s) say the lock should be turned (deg)
 
@@ -511,6 +512,9 @@ namespace Menus
 			float    startPick{ 0 };   // pick angle when the pin was grabbed
             float pinDelta{0};
             bool pinMoved{false};
+            LockTouchPolicy::PinServo servo{};
+            bool nearCenter{false};
+            float lastX{0};
 			float    lastAngle{ 0 };
 			float    turned{ 0 };      // accumulated clockwise rotation of a lock finger (deg)
 			bool     turning{ false };
@@ -605,13 +609,15 @@ namespace Menus
             }
             LockTouchPolicy::Stick pin{};
             float desired=lock->pickAngle;
-            for(const auto& [id,f]:g_lockFingers) {
-                if(f.role==LockRole::kPin && f.pinMoved && !g_turning && !lock->animating) {
+            for(auto& [id,f]:g_lockFingers) {
+                if(f.role!=LockRole::kPin) continue;
+                if(g_turning || lock->animating || !lock->modelsInit) {f.servo.Reset();continue;}
+                if(f.pinMoved) {
                     desired=LockTouchPolicy::RelativePin(f.startPick,f.pinDelta);
-                    pin=LockTouchPolicy::PinStick(desired);
+                    pin=f.servo.Update(desired,lock->pickAngle);
                 }
             }
-            const auto torque=LockTouchPolicy::Torque(g_lockTarget,g_turning,Config::Get().lockFollowsFinger,Config::Get().lockOpenAngle);
+            const auto torque=LockTouchPolicy::Torque(g_lockTarget,g_turning && lock->modelsInit && !lock->animating,Config::Get().lockFollowsFinger,Config::Get().lockOpenAngle);
             Pad::DriveLock(epoch,pin.x,pin.y,torque);
             static std::uint32_t last=0;static unsigned count=0;
             const auto now=TouchInput::NowMs();
@@ -669,9 +675,10 @@ namespace Menus
                         f.role=LockRole::kPin;f.startAngle=angle;f.lastAngle=angle;f.startPick=lock->pickAngle;
                     } else if(role==LockTouchPolicy::Role::lock) {
                         f.role=LockRole::kLock;f.lastAngle=angle;
+                        f.nearCenter=dist<.10f*size.h;f.lastX=a_event.x;
                     }
 					if(!g_lockFingers.put(a_event.id,f)) {g_lockFingers.clear();UpdateTurning(lock,"contact overflow");return;}
-					if (cfg.logInput && g_lockLogs < 200) {
+					if (g_lockLogs < (cfg.logInput?200:32)) {
 						++g_lockLogs;
 						float cx, cy;
 						LockCentre(lock, cx, cy);
@@ -695,16 +702,19 @@ namespace Menus
                                 f.pinDelta+=Wrap(angle-f.lastAngle);
                                 const auto next=LockTouchPolicy::RelativePin(f.startPick,f.pinDelta);
                                 f.pinDelta=next-f.startPick;
-                                f.pinMoved=true;
+                                if(std::abs(f.pinDelta)>=.5f) f.pinMoved=true;
                                 if(!UseNativeLockPad()) lock->pickAngle=next;
-                            } else {f.startPick=lock->pickAngle;f.pinDelta=0;f.pinMoved=false;}
+                            } else {f.startPick=lock->pickAngle;f.pinDelta=0;f.pinMoved=false;f.servo.Reset();}
                             f.lastAngle=angle;
                         }
-					} else if (f.role == LockRole::kLock && dist > 0.02f * size.h) {
-						f.turned = std::max(0.0f, f.turned + Wrap(angle - f.lastAngle));  // clockwise rotation so far
-						f.lastAngle = angle;
+					} else if (f.role == LockRole::kLock && (f.nearCenter || dist > 0.04f * size.h)) {
+                        // Center grabs use horizontal drag, outer grabs clockwise rotation.
+                        const float delta=f.nearCenter && size.h>0 ? (a_event.x-f.lastX)*180.f/size.h : Wrap(angle-f.lastAngle);
+                        f.turned=std::clamp(f.turned+delta,0.f,cfg.lockOpenAngle);
+						f.lastAngle = angle;f.lastX=a_event.x;
 						const bool was = f.turning;
-						f.turning = cfg.lockFollowsFinger ? f.turned >= 2.0f : f.turned >= cfg.lockTurnDeg;
+						f.turning = UseNativeLockPad()?LockTouchPolicy::TurnHeld(f.turned,was,cfg.lockFollowsFinger?6.f:cfg.lockTurnDeg):
+                            (cfg.lockFollowsFinger ? f.turned >= 2.0f : f.turned >= cfg.lockTurnDeg);
 						if (f.turning != was || f.turning) {
 							UpdateTurning(lock, f.turning ? "lock finger rotated" : "lock finger rotated back");
 						}
@@ -721,6 +731,11 @@ namespace Menus
 
 		void ProcessTouch(bool fromPlayer=false,RE::IMenu* expected=nullptr);
 		void UpdateMenuState(const Top& a_top);
+
+        void HookedMainAdvance(RE::IMenu* menu,float delta,std::uint64_t time) {
+            if(menu->OnStack() && std::string_view(menu->menuName.c_str())=="MainMenu") ProcessTouch(false,menu);
+            g_mainAdvance(menu,delta,time);
+        }
 
 		// Per frame while lockpicking: long presses need time to pass, and the turn is held every frame.
 		void HookedLockAdvance(RE::IMenu* a_menu, float a_delta, std::uint64_t a_time)
@@ -853,6 +868,14 @@ namespace Menus
 			for (const auto& a : a_actions) {
 				if(!a_top.menu || !a_top.menu->OnStack() || TopTouchMenu().menu!=a_top.menu) break;
 				const auto* kind = kNames[static_cast<int>(a.kind)];
+                if(a_top.name=="MainMenu" && ControllerStyle()) {
+                    if(a.kind==Gestures::Kind::Tap) {
+                        const bool sent=Bridge::FlashClick(a_top.menu,a.x,a.y,size.w,size.h);
+                        static unsigned logs=0;
+                        if(logs<60) {++logs;REX::INFO("main: native movie tap ({:.0f},{:.0f}) sent={}",a.x,a.y,sent);}
+                    }
+                    continue;
+                }
 				bool ok = false;
 				float mx, my, px, py;
 				if (a.kind == Gestures::Kind::Begin) { g_screenGestureValid = true;g_swipeCaptured=false; }
@@ -1429,6 +1452,10 @@ namespace Menus
 			const auto& cfg = Config::Get();
 			g_inject = a_top.menu && cfg.injectClicks && !ControllerStyle() && a_top.name != "LockpickingMenu" && a_top.name != "LoadingMenu" &&
 			           (!ScreenMap::Is3DMenu(a_top.name) || cfg.pipboyCursor);
+			if(a_top.menu && a_top.name=="MainMenu" && !g_mainAdvance) {
+                g_mainAdvance=Hooks::PatchVfunc<Advance_t>(a_top.menu,4,&HookedMainAdvance,g_mainAdvance);
+                REX::INFO("main: frame input hook {}",g_mainAdvance?"installed":"unavailable");
+            }
 			if (a_top.menu && a_top.name == "LockpickingMenu" && !g_lockAdvance && cfg.lockpickTouch) {
 				g_lockAdvance = Hooks::PatchVfunc<Advance_t>(a_top.menu, 4, &HookedLockAdvance, g_lockAdvance);  // IMenu::AdvanceMovie
 				REX::INFO("lockpick: per-frame hook {}", g_lockAdvance ? "installed" : "NOT installed");
@@ -1558,6 +1585,15 @@ namespace Menus
 					g_inject = cfg.injectClicks && cfg.inputStyle == Config::InputStyle::kMouse && name != "LockpickingMenu" && name != "LoadingMenu" &&
 					           (!ScreenMap::Is3DMenu(name) || cfg.pipboyCursor);
 				}
+                if(name=="MainMenu" && a_event.opening && !g_mainAdvance) {
+                    if(auto* ui=RE::UI::GetSingleton()) {
+                        auto menu=ui->GetMenu(name);
+                        if(menu) {
+                            g_mainAdvance=Hooks::PatchVfunc<Advance_t>(menu.get(),4,&HookedMainAdvance,g_mainAdvance);
+                            REX::INFO("main: open-event advance hook {}",g_mainAdvance?"installed":"unavailable");
+                        }
+                    }
+                }
                 if(name=="LockpickingMenu" && a_event.opening && Config::Get().lockpickTouch && !g_lockAdvance) {
                     if(auto* ui=RE::UI::GetSingleton()) {
                         auto lock=ui->GetMenu(name);
@@ -1673,6 +1709,10 @@ namespace Menus
 				for(const auto& menu:ui->menuStack) if(menu && menu->OnStack() && Config::IsTouchMenu(menu->menuName.c_str())) g_open.insert(menu->menuName.c_str());
 				g_openCount=static_cast<int>(g_open.size());
 			}
+            if(auto main=ui->GetMenu("MainMenu"); main && main->OnStack() && Config::IsTouchMenu("MainMenu") && !g_mainAdvance) {
+                g_mainAdvance=Hooks::PatchVfunc<Advance_t>(main.get(),4,&HookedMainAdvance,g_mainAdvance);
+                REX::INFO("main: existing menu advance hook {}",g_mainAdvance?"installed":"unavailable");
+            }
 			// UI's first base is BSInputEventReceiver; slot 0 is PerformInputProcessing
 			g_uiInput = Hooks::PatchVfunc<UIInput_t>(ui, 0, &HookedUIInput, g_uiInput);
 		}

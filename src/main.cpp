@@ -17,6 +17,7 @@
 #include "RuntimePicker.h"
 
 #include <F4SE/F4SE.h>
+#include <mutex>
 
 namespace
 {
@@ -34,11 +35,7 @@ namespace
 				REX::INFO("disabled in FO4TouchBoy.ini");
 				break;
 			}
-            // InputLoaded occurs before main-menu initialization. Retry
-            // independently at later lifecycle events if the window/UI was absent.
-			if(!TouchInput::Install()) {REX::WARN("touch window unavailable at F4SE message {}",a_msg->type);break;}
-			if(Config::Get().inputStyle==Config::InputStyle::kController && !Pad::Installed()) Pad::Install();
-			Menus::Install();
+            if(!Menus::BootstrapInput("F4SE lifecycle")) break;
             if(a_msg->type!=F4SE::MessagingInterface::kInputLoaded) {
                 static bool pickerInstalled=false;
                 if(!pickerInstalled && (Config::Get().nativePicking || Config::Get().runtimeDatabaseMode==2)) {
@@ -52,6 +49,19 @@ namespace
 			break;
 		}
 	}
+}
+
+// MainMenu movie arrives before the first observed F4SE input lifecycle event.
+bool Menus::BootstrapInput(const char* source)
+{
+    static std::mutex lock;
+    std::scoped_lock guard{lock};
+    if(!g_verifiedRuntime || !Config::Get().enabled) return false;
+    if(!TouchInput::Install()) {REX::WARN("input bootstrap {}: window unavailable",source);return false;}
+    if(Config::Get().inputStyle==Config::InputStyle::kController && !Pad::Installed()) Pad::Install();
+    Menus::Install();
+    REX::INFO("input bootstrap: {}",source);
+    return true;
 }
 
 F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)

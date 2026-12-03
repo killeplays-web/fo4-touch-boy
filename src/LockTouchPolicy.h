@@ -20,15 +20,33 @@ namespace LockTouchPolicy {
         return std::clamp(start+delta,-90.f,90.f);
     }
     struct Stick {float x{},y{};};
-    inline Stick PinStick(float angle) noexcept {
-        if(!std::isfinite(angle)) return {};
-        const float rad=std::clamp(angle,-90.f,90.f)*.017453292519943295f;
-        return {std::sin(rad),std::cos(rad)};
+    // RC.4 runtime log shows a velocity input, with inverted X sign.
+    struct PinServo {
+        float target{},lastError{};
+        bool seeded{},settled{};
+        void Reset() noexcept {target=lastError=0;seeded=settled=false;}
+        Stick Update(float desired,float actual) noexcept {
+            if(!std::isfinite(desired)||!std::isfinite(actual)) {Reset();return {};}
+            const float error=std::clamp(desired,-90.f,90.f)-actual;
+            if(!seeded || std::abs(desired-target)>2.5f) {
+                seeded=true;target=desired;settled=false;lastError=error;
+            }
+            if(std::abs(error)<=2.5f || (lastError*error<0 && std::abs(error)<=6.f)) settled=true;
+            if(std::abs(error)>7.f) settled=false;
+            lastError=error;
+            if(settled) return {};
+            const float strength=std::clamp(.28f+.009f*(std::abs(error)-2.5f),.28f,.72f);
+            return {error>0?-strength:strength,0.f};
+        }
+    };
+    inline bool TurnHeld(float degrees,bool held,float threshold) noexcept {
+        if(!std::isfinite(degrees)||!std::isfinite(threshold)) return false;
+        const float enter=std::max(6.f,threshold);
+        return degrees >= (held?std::max(2.f,enter*.4f):enter);
     }
-    // Native controller torque is a request, not a forced lock angle.
     inline float Torque(float degrees,bool held,bool follow,float openAngle) noexcept {
         if(!held || !std::isfinite(degrees) || !std::isfinite(openAngle) || openAngle<=0.f) return 0.f;
-        return follow?std::clamp(degrees/openAngle,.65f,1.f):1.f;
+        (void)follow;return 1.f;
     }
     inline bool Lease(bool active,bool finger,std::uint32_t now,std::uint32_t issued,std::uint32_t epoch,std::uint32_t current) noexcept {
         return active && finger && epoch==current && now-issued<=120u;

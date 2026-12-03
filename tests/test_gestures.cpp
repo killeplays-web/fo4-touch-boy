@@ -61,9 +61,23 @@ static void LoadingDragOnly()
     CHECK(LockTouchPolicy::RelativePin(-35,-75)==-90);
     CHECK(LockTouchPolicy::CurrentEpoch(3,3));
     CHECK(!LockTouchPolicy::CurrentEpoch(2,3));
-    CHECK(std::abs(LockTouchPolicy::PinStick(0).x)<1e-5f && std::abs(LockTouchPolicy::PinStick(0).y-1)<1e-5f);
-    CHECK(std::abs(LockTouchPolicy::PinStick(90).x-1)<1e-5f);
-    CHECK(std::abs(LockTouchPolicy::PinStick(-90).x+1)<1e-5f);
+    LockTouchPolicy::PinServo servo;
+    CHECK(servo.Update(0,0).x==0 && servo.Update(0,0).y==0);
+    auto pin=servo.Update(35,0);CHECK(pin.x<0 && pin.y==0);
+    CHECK(servo.Update(35,34).x==0);
+    CHECK(servo.Update(35,37).x==0);
+    CHECK(servo.Update(35,44).x>0);
+    servo.Reset();CHECK(servo.Update(-35,0).x>0);
+    CHECK(servo.Update(-35,-34).x==0);
+    CHECK(!LockTouchPolicy::TurnHeld(5,false,6));
+    CHECK(LockTouchPolicy::TurnHeld(6,false,6));
+    CHECK(LockTouchPolicy::TurnHeld(3,true,6));
+    CHECK(!LockTouchPolicy::TurnHeld(1,true,6));
+    for(float gain : {4.f,8.f,12.f,16.f}) {
+        servo.Reset();float actual=0;
+        for(int i=0;i<120;++i) actual=std::clamp(actual-gain*servo.Update(40,actual).x,-90.f,90.f);
+        CHECK(std::abs(actual-40)<=6.f);
+    }
     CHECK(LockTouchPolicy::Torque(0,false,true,90)==0);
     CHECK(LockTouchPolicy::Torque(90,true,true,90)==1);
     CHECK(LockTouchPolicy::Torque(3,true,false,90)==1);

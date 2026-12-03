@@ -1,6 +1,6 @@
 {
   "name": "fo4-touch-boy-rd",
-  "version-string": "1.0.0-rc.4",
+  "version-string": "1.0.0-rc.5",
   "dependencies": [
     "boost-stl-interfaces",
     "fmt",

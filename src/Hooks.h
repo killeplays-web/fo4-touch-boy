@@ -37,6 +37,7 @@ namespace Menus
 
 	void SetVerifiedPreviewRuntime(bool verified);
 	void SubmitSlidePreview(Scaleform::GFx::Movie* movie,float fraction,float recede);
+	bool BootstrapInput(const char* source);
 	void Install();                 // UI frame hook + MenuCursor hooks
 	Top  TopTouchMenu();            // topmost open menu that takes touch (game thread)
 	bool AnyTouchMenuOpen();        // thread-safe, cheap
@@ -59,7 +60,7 @@ namespace Bridge
 	// 3D menus: position on the menu's a_w x a_h image -> Flash stage coordinates (pass those on with size 0x0)
 	bool ToStage(RE::IMenu* a_menu, float a_w, float a_h, float& a_x, float& a_y);
 	// a click only the Flash movie sees (no keyboard/mouse prompt switch); a_x/a_y are within a_w x a_h
-	void FlashClick(RE::IMenu* a_menu, float a_x, float a_y, float a_w, float a_h);
+	bool FlashClick(RE::IMenu* a_menu, float a_x, float a_y, float a_w, float a_h);
 }
 
 namespace ScreenMap

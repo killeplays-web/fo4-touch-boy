@@ -240,7 +240,10 @@ namespace Bridge
 			if (Config::Get().logInput) {
 				REX::INFO("movie loaded: {}", name);
 			}
-			if (Config::Get().enabled && (Config::IsTouchMenu(name) || name == "ButtonBarMenu") && name != "LoadingMenu") {
+            if(Config::Get().enabled && name=="MainMenu" && Config::IsTouchMenu(name)) {
+                Menus::BootstrapInput("MainMenu movie");
+                REX::INFO("main: native movie tap route armed");
+            } else if (Config::Get().enabled && (Config::IsTouchMenu(name) || name == "ButtonBarMenu") && name != "LoadingMenu" && name != "LockpickingMenu") {
 				Inject(a_movie, name);
 			}
 			return true;
@@ -369,10 +372,10 @@ namespace Bridge
 	// A mouse click that only the Flash movie sees (Scaleform's own mouse state). The game's input devices
 	// never see it, so its button prompts don't switch to keyboard and mouse.
 	//   a_x/a_y are within a_w x a_h: the window for flat menus, the menu's image for 3D menus
-	void FlashClick(RE::IMenu* a_menu, float a_x, float a_y, float a_w, float a_h)
+	bool FlashClick(RE::IMenu* a_menu, float a_x, float a_y, float a_w, float a_h)
 	{
 		if (!a_menu || !a_menu->uiMovie || a_w <= 0 || a_h <= 0) {
-			return;
+			return false;
 		}
 		auto movieRef=a_menu->uiMovie;
 		auto* movie = movieRef.get();
@@ -381,7 +384,7 @@ namespace Bridge
 		// NotifyMouseState counts from the viewport's corner, not the image's (the Pip-Boy viewport starts at x 32)
 		float vx=0,vy=0;
 		if(!NativeScreenMath::ViewportPoint(a_x,a_y,a_w,a_h,float(vp.bufferWidth),float(vp.bufferHeight),
-			float(vp.left),float(vp.top),float(vp.width),float(vp.height),vx,vy)) return;
+			float(vp.left),float(vp.top),float(vp.width),float(vp.height),vx,vy)) return false;
 		static int logged = 0;
 		if (Config::Get().logInput && logged < 60) {
 			++logged;
@@ -393,6 +396,7 @@ namespace Bridge
 		movie->NotifyMouseState(vx, vy, 0);  // move there (hover)
 		movie->NotifyMouseState(vx, vy, 1);  // press
 		movie->NotifyMouseState(vx, vy, 0);  // release: click
+        return true;
 	}
 
 	void Register()
