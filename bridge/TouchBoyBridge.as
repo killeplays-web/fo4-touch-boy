@@ -159,6 +159,7 @@ package
 				if("slideEnabled" in s) {
 					slide=new PipboySlide(this,log,slideModelOffset);
 					slide.syncPreview=Boolean(s.slideSyncPreview);
+					slideTiming=Boolean(s.slideRendererDiagnostics);
 					slide.enabled=Boolean(s.slideEnabled);
 					slide.mainPages=Boolean(s.slideMainPages);
 					slide.subtabs=Boolean(s.slideSubtabs);
@@ -224,9 +225,27 @@ package
 			}
 		}
 
-		private function slideModelOffset(fraction:Number,recede:Number):void
+		private var slideTiming:Boolean=false;
+		private var timingLast:int=-1,timingIntervals:int=0,timingElapsed:int=0,timingMax:int=0;
+		private function recordSlideTiming(active:Boolean):void {
+			if(!slideTiming) return;
+			if(active) {
+				var tick:int=getTimer();
+				if(timingLast>=0) {
+					var gap:int=tick-timingLast;
+					if(gap>=0) {++timingIntervals;timingElapsed+=gap;timingMax=Math.max(timingMax,gap);}
+				}
+				timingLast=tick;
+				return;
+			}
+			if(timingIntervals>0 && timingElapsed>0 && stage && helper && "SlideTiming" in helper)
+				try {helper.SlideTiming(timingIntervals,timingElapsed,timingMax,stage.frameRate);} catch(ignore:Error) {}
+			timingLast=-1;timingIntervals=timingElapsed=timingMax=0;
+		}
+
+		private function slideModelOffset(fraction:Number,recede:Number,outgoing:Number=0):void
 		{
-			if(helper && "SlideModelOffset" in helper) helper.SlideModelOffset(fraction,recede);
+			if(helper && "SlideModelOffset" in helper) helper.SlideModelOffset(fraction,recede,outgoing);
 		}
 		private function log(a_text:String):void
 		{
@@ -2891,6 +2910,7 @@ package
 			if(perkGesture && (!perkGesture.grid.stage || !perkGesture.grid.visible ||
 				(perkGesture.ended && getTimer()-perkGesture.endMs>350))) perkGesture=null;
 			if(mapTapPoint && (getTimer()-mapTapTime>420 || !mapPageActive())) resetMapTap();
+			recordSlideTiming(slide!=null && slide.active);
 			if(slide && !slide.active) slide.expire();
 			if(slide && slide.active) {
 				try {

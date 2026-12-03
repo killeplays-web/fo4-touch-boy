@@ -36,7 +36,7 @@ namespace Menus
 	};
 
 	void SetVerifiedPreviewRuntime(bool verified);
-	void SubmitSlidePreview(Scaleform::GFx::Movie* movie,float fraction,float recede);
+	void SubmitSlidePreview(Scaleform::GFx::Movie* movie,float fraction,float recede,bool outgoing);
 	void Install();                 // UI frame hook + MenuCursor hooks
 	Top  TopTouchMenu();            // topmost open menu that takes touch (game thread)
 	bool AnyTouchMenuOpen();        // thread-safe, cheap

@@ -62,6 +62,7 @@ namespace Bridge
 				a_params.retVal->SetMember("slideFollow", Scaleform::GFx::Value(cfg.slideFollow));
 				a_params.retVal->SetMember("slideSnapshots", Scaleform::GFx::Value(cfg.slideSnapshots));
 				a_params.retVal->SetMember("slideSyncPreview", Scaleform::GFx::Value(cfg.slideSyncPreview));
+				a_params.retVal->SetMember("slideRendererDiagnostics", Scaleform::GFx::Value(cfg.slideRendererDiagnostics || cfg.slideGPUProbe));
 				a_params.retVal->SetMember("slideDurationMs", Scaleform::GFx::Value(double(cfg.slideDurationMs)));
 				a_params.retVal->SetMember("controllerStyle", Scaleform::GFx::Value(cfg.inputStyle==Config::InputStyle::kController));
 			}
@@ -152,8 +153,23 @@ namespace Bridge
 		public:
 			void Call(const Params& p) override
 			{
-				if(!Config::Get().slideSyncPreview || p.argCount!=2 || !p.args[0].IsNumber() || !p.args[1].IsNumber()) return;
-				Menus::SubmitSlidePreview(p.movie,static_cast<float>(p.args[0].GetNumber()),static_cast<float>(p.args[1].GetNumber()));
+				if(!Config::Get().slideSyncPreview || (p.argCount!=2 && p.argCount!=3) || !p.args[0].IsNumber() || !p.args[1].IsNumber()) return;
+				const bool outgoing=p.argCount==3 && p.args[2].IsNumber() && p.args[2].GetNumber()==1.0;
+				Menus::SubmitSlidePreview(p.movie,static_cast<float>(p.args[0].GetNumber()),static_cast<float>(p.args[1].GetNumber()),outgoing);
+			}
+		};
+		class SlideTimingFn : public Scaleform::GFx::FunctionHandler {
+		public:
+			void Call(const Params& p) override {
+				const auto& cfg=Config::Get();
+				if((!cfg.slideRendererDiagnostics && !cfg.slideGPUProbe) || p.argCount!=4) return;
+				for(unsigned i=0;i<4;++i) if(!p.args[i].IsNumber()) return;
+				const double intervals=p.args[0].GetNumber(),elapsed=p.args[1].GetNumber(),
+					maxGap=p.args[2].GetNumber(),nominal=p.args[3].GetNumber();
+				if(!(intervals>=1 && intervals<=10000 && elapsed>=1 && elapsed<=120000 &&
+					maxGap>=0 && maxGap<=elapsed && nominal>=1 && nominal<=1000)) return;
+				REX::INFO("slide timing: ENTER_FRAME intervals={} elapsedMs={} meanHz={:.1f} maxGapMs={} stageNominalHz={}",
+					intervals,elapsed,1000.0*intervals/elapsed,maxGap,nominal);
 			}
 		};
 		template <class T>
@@ -220,6 +236,7 @@ namespace Bridge
 			AddFunction<PressPromptFn>(a_movie,a_f4seObj,"PressPrompt");
 			AddFunction<DrivePromptFn>(a_movie,a_f4seObj,"DrivePrompt");
 			AddFunction<SlideModelOffsetFn>(a_movie,a_f4seObj,"SlideModelOffset");
+			AddFunction<SlideTimingFn>(a_movie,a_f4seObj,"SlideTiming");
 			const auto name = MovieName(a_movie);
 			if (Config::Get().logInput) {
 				REX::INFO("movie loaded: {}", name);

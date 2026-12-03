@@ -3,6 +3,7 @@
 #include "Gestures.h"
 #include "ContactStorage.h"
 #include "PreviewMotion.h"
+#include "PreviewCapturePolicy.h"
 #include "LoadingMotion.h"
 #include "MeshPicking.h"
 #include "MobileSwipe.h"
@@ -442,6 +443,27 @@ int main()
     CHECK(PreviewMotion::SlideScale(-1.f)==1.f);
     CHECK(PreviewMotion::SlideScale(2.f)==PreviewMotion::SlideScale(1.f));
     CHECK(PreviewMotion::SlideScale(.25f)>PreviewMotion::SlideScale(.75f));
+    using namespace PreviewCapturePolicy;
+    CHECK(SeparateTarget(20,21,30,31));
+    CHECK(!SeparateTarget(30,21,30,31));
+    CHECK(!SeparateTarget(20,31,30,31));
+    CHECK(!SeparateTarget(31,21,30,31));
+    CHECK(!SeparateTarget(100,21,30,31));
+    CHECK(!SeparateTarget(20,21,-1,31));
+    CHECK(SafeShape(768,768,1,1,1,0,true));
+    CHECK(SafeShape(1752,1400,1,1,1,0,true));
+    CHECK(!SafeShape(4096,4096,1,1,1,0,true));
+    CHECK(!SafeShape(0,768,1,1,1,0,true));
+    CHECK(!SafeShape(768,768,2,1,1,0,true));
+    CHECK(!SafeShape(768,768,1,2,1,0,true));
+    CHECK(!SafeShape(768,768,1,1,4,0,true));
+    CHECK(!SafeShape(768,768,1,1,1,1,true));
+    CHECK(!SafeShape(768,768,1,1,1,0,false));
+    CHECK(Fresh(150,0) && !Fresh(151,0));
+    CHECK(Fresh(3,0xfffffff0u));
+    AttemptGate gate;
+    CHECK(gate.Take(0) && !gate.Take(0) && gate.Take(1) && !gate.Take(1));
+    gate.Reset();CHECK(gate.Take(1));
     PreviewBatches();
     FixedContacts();
     BoundedGestureStorage();

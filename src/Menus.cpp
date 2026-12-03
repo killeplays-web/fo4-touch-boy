@@ -4,6 +4,8 @@
 #include "Gestures.h"
 #include "MobileSwipe.h"
 #include "PreviewMotion.h"
+#include "NativePreviewProbe.h"
+#include "PreviewCapturePolicy.h"
 #include <RE/N/NiAVObject.h>
 #include <RE/N/NiUpdateData.h>
 #include "Pad.h"
@@ -260,6 +262,7 @@ namespace Menus
 		struct SlideRequest {
 			Scaleform::GFx::Movie* movie=nullptr;
 			float fraction=0,recede=0;
+			bool outgoing=false;
 			std::uint32_t time=0,serial=0,transition=0;
 		} g_slideRequest;
 		struct SlideModelState {
@@ -294,7 +297,7 @@ namespace Menus
 			const auto r=g_slideRequest;
 			if(!Config::Get().slideSyncPreview || !g_verifiedPreviewRuntime ||
 				top.name!="PipboyMenu" || !top.menu || top.menu->uiMovie.get()!=r.movie ||
-				r.transition!=g_transition.load() || now-r.time>150 || (r.fraction==0 && r.recede==0) ||
+				r.transition!=g_transition.load() || !PreviewCapturePolicy::Fresh(now,r.time) || (r.fraction==0 && r.recede==0) ||
 				!g_inventory.points.empty()) {
 				if(g_slideModel.manager) RestoreSlideModel();
 				return;
@@ -1159,6 +1162,15 @@ namespace Menus
 			const bool changed=transition!=g_seenTransition;
 			g_seenTransition=transition;
 			if(changed && g_slideModel.manager) RestoreSlideModel();
+			if(g_verifiedPreviewRuntime && (Config::Get().slideRendererDiagnostics || Config::Get().slideGPUProbe)) {
+				const auto& req=g_slideRequest;
+				const bool pip=top.name=="PipboyMenu" && top.menu && top.menu->uiMovie;
+				const bool active=pip && !changed && top.menu->uiMovie.get()==req.movie &&
+					req.transition==transition && PreviewCapturePolicy::Fresh(now,req.time) &&
+					(req.fraction!=0 || req.recede!=0) && g_inventory.points.empty();
+				NativePreviewProbe::Tick(pip?top.menu:nullptr,pip?InventoryManager():nullptr,req.serial,active,
+					req.outgoing && !g_slideModel.changed && !g_slideModel.changedScale,now);
+			}
 			FlushSlideModel(top,now);
 			if(changed) {g_events.clear();g_gameplayGestures.Reset();g_gameplayContact=0;g_gestures.Reset();Pad::ClearPulses();}
 			const char* reason=changed?"menu transition":GameplayBlockReason(top);
@@ -1560,13 +1572,13 @@ namespace Menus
 		return g_openCount.load() > 0;
 	}
 
-	void SubmitSlidePreview(Scaleform::GFx::Movie* movie,float fraction,float recede)
+	void SubmitSlidePreview(Scaleform::GFx::Movie* movie,float fraction,float recede,bool outgoing)
 	{
 		if(!g_verifiedPreviewRuntime || !Config::Get().slideSyncPreview || !movie || !std::isfinite(fraction) || !std::isfinite(recede)) return;
 		// GFx movie advancement and UI input dispatch are on the game thread.
 		if((fraction==0 && recede==0) || g_slideRequest.movie!=movie) ++g_slideRequest.serial;
 		g_slideRequest.movie=movie;g_slideRequest.fraction=std::clamp(fraction,-1.f,1.f);
-		g_slideRequest.recede=std::clamp(recede,0.f,1.f);
+		g_slideRequest.recede=std::clamp(recede,0.f,1.f);g_slideRequest.outgoing=outgoing;
 		g_slideRequest.time=TouchInput::NowMs();g_slideRequest.transition=g_transition.load();
 	}
 
