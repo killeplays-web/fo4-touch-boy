@@ -181,16 +181,59 @@ package {
             var d:Number=x<=.12?x:.12+.16*(1-Math.exp(-(x-.12)/.16));
             return (v<0?-1:1)*d;
         }
+        // A new touch does not necessarily mean navigation. Keep a valid
+        // settling animation running until the next swipe actually captures it.
+        public function touchDown():void {
+            if(tracking && !tracking.returning) releaseBack();
+        }
+        private function takeOver(root:Object,page:DisplayObject,main:Boolean):Boolean {
+            if(tracking && tracking.returning) {
+                var old:Object=tracking;
+                if(old.root!==root || !same(old.current,state(root,page)) || !visiblePage(page) ||
+                    page.parent!==old.parent || (old.clipMask && page.mask!==old.clipMask) ||
+                    Math.abs(page.x-Number(old.lastX))>.02) {cancel();return false;}
+                // The outgoing snapshot is not part of the live page. Keep
+                // its return intact rather than visibly dropping it midway.
+                if(old.adjHolder && old.adjHolder.visible) return false;
+                old.main=main;old.returning=false;old.startAmount=old.amount;old.adjacent=false;
+                return true;
+            }
+            if(job) {
+                var j:Object=job;
+                // Do not steal an unconfirmed native transition or discard a
+                // visible outgoing surface. It will finish on its own.
+                if(!j.live || j.bitmap) return false;
+                var current:Object=state(root,page);
+                if(j.root!==root || j.live!==page || !same(j.current,current) || !visiblePage(page) ||
+                    page.parent!==j.parent || (j.clipMask && page.mask!==j.clipMask) ||
+                    Math.abs(page.x-Number(j.lastX))>.02 || !isFinite(j.width) || Math.abs(j.width)<10) {
+                    cancel();return false;
+                }
+                var amount:Number=(page.x-j.baseX)/j.width;
+                if(!isFinite(amount)) {cancel();return false;}
+                // Transfer the mask and the original baseline; don't restore
+                // x first, which would cause a visible snap between gestures.
+                tracking={root:root,current:current,live:page,parent:j.parent,baseX:j.baseX,lastX:j.lastX,
+                    width:j.width,main:main,region:j.region,clipMask:j.clipMask,adjacent:false,
+                    amount:amount,startAmount:amount,returning:false};
+                j.clipMask=null;job=null;
+                log("live slide handed off at "+amount.toFixed(3));
+                return true;
+            }
+            return false;
+        }
         public function track(root:Object,page:DisplayObject,main:Boolean,fraction:Number):Boolean {
             if(!enabled || !follow || (main?!mainPages:!subtabs) || !isFinite(fraction)) return false;
             try {
+                if(job || (tracking && tracking.returning)) {
+                    if(!takeOver(root,page,main)) return false;
+                }
                 if(!tracking) {
-                    cancel();
                     var r:Rectangle=region(root),s:Object=state(root,page);
                     if(!r || !s) return false;
                     var w:Number=localWidth(page,r);
                     if(Math.abs(w)<10) return false;
-                    tracking={root:root,current:s,live:page,parent:page.parent,baseX:page.x,lastX:page.x,width:w,main:main,region:r,adjacent:false,amount:0,returning:false};
+                    tracking={root:root,current:s,live:page,parent:page.parent,baseX:page.x,lastX:page.x,width:w,main:main,region:r,adjacent:false,amount:0,startAmount:0,returning:false};
                     if(!clipPage(tracking,page,r)) {cancel();return false;}
                     // Only a route observed in this very menu session is eligible.
                     if(previous && (getTimer()-previous.saved>8000 || previous.root!==root)) forgetPrevious();
@@ -207,7 +250,10 @@ package {
                 }
                 var v:Number=Math.max(-1,Math.min(1,fraction));
                 var useAdjacent:Boolean=t.adjacent && previous && v*previous.dir<0;
-                var amount:Number=dragAmount(v,useAdjacent);
+                var base:Number=Number(t.startAmount);
+                if(!isFinite(base)) base=0;
+                var limit:Number=Math.max(Math.abs(base),useAdjacent?.85:.28);
+                var amount:Number=Math.max(-limit,Math.min(limit,base+dragAmount(v,useAdjacent)));
                 if(useAdjacent && !t.adjHolder) {
                     var clip:Sprite=new Sprite();clip.mouseEnabled=false;clip.mouseChildren=false;
                     clip.x=t.region.x;clip.y=t.region.y;clip.scrollRect=new Rectangle(0,0,t.region.width,t.region.height);
@@ -236,7 +282,8 @@ package {
             try {
                 if(!finishAllowed(root,page,main)) {if(tracking) cancel();return false;}
                 if(tracking.adjHolder) tracking.adjHolder.visible=false;
-                applyTracking(tracking,0);return true;
+                var base:Number=Number(tracking.startAmount);
+                applyTracking(tracking,isFinite(base)?base:0);return true;
             } catch(e:Error) {cancel();return false;}
             return false;
         }

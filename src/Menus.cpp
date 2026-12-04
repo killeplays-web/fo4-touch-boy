@@ -1460,7 +1460,7 @@ namespace Menus
                     g_singleNav=false;
                     if(!g_inventory.points.empty()) EndInventoryCapture(top,true);
                     g_navOwned.insert(g_navPair.id[0]);g_navOwned.insert(e.id);
-                    Bridge::Send(top.menu,"cancel",0,0,0,0,0,0,0,0);
+                    Bridge::Send(top.menu,"navCancel",0,0,0,0,0,0,0,0);
                     g_gestures.Reset();
                     Pad::ClearPrompt();g_screenGestureValid=false;
                     if(Config::Get().logInput) REX::INFO("navigation: two-finger captured");
@@ -1483,7 +1483,7 @@ namespace Menus
                 if(!g_singleCommitted && g_singleAxis==MobileSwipe::Axis::horizontal &&
                     MobileSwipe::SingleDirection(d) && Bridge::Send(top.menu,"navGlobalAllowed",0,0,0,0,0,0,0,0)) {
                     if(!g_inventory.points.empty()) EndInventoryCapture(top,true);
-                    Bridge::Send(top.menu,"cancel",0,0,0,0,0,0,0,0);
+                    Bridge::Send(top.menu,"navCancel",0,0,0,0,0,0,0,0);
                     g_gestures.Reset();Pad::ClearPrompt();g_screenGestureValid=false;
                     g_singleCommitted=true;g_singleStep=now;g_singleStepMs=e.ms;
                     const int dir=MobileSwipe::SingleDirection(d);
@@ -1752,7 +1752,7 @@ namespace Menus
                 }
 				if(top.name=="PipboyMenu" && e.type==TouchInput::Type::kDown) {
 					Bridge::Send(top.menu,"mapCenterCancel",0,0,0,0,0,0,0,0);
-					if(e.primary && Config::Get().slideEnabled) Bridge::Send(top.menu,"slideCancel",0,0,0,0,0,0,0,0);
+					if(e.primary && Config::Get().slideEnabled) Bridge::Send(top.menu,"slideTouchDown",0,0,0,0,0,0,0,0);
 				}
 				if(CloseSwipeContact(top,e) || InspectBackContact(top,e)) continue;
 				if(top.name=="PipboyMenu" && ControllerStyle() && e.primary && e.type==TouchInput::Type::kDown && !g_mapCapture && g_navOwned.empty()) {

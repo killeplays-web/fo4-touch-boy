@@ -207,9 +207,9 @@ package
 			releasePending=false;
 			swallowClick=false;
 		}
-		private function resetSession(clearSlides:Boolean=true):void
+		private function resetSession(clearSlides:Boolean=true,preserveMotion:Boolean=false):void
 		{
-			if(slide) {if(clearSlides) slide.reset();else slide.cancel();}
+			if(slide && !preserveMotion) {if(clearSlides) slide.reset();else slide.cancel();}
 			cancelMapCenter();clearMap();resetMapTap();releaseGesture();
             // The raw gesture recognizer sends cancel before a swipe. That is
             // not a new menu session: preserve an in-flight navigation lease.
@@ -2596,7 +2596,7 @@ package
 				return true;
 			}
 			if(!mapCount || !mapPoints[id]) return false;
-			if(!mapTarget || mapTarget.disableInput) mapBlocked=true;
+			if(!mapMotionReady()) mapBlocked=true;
 			var before:Point=mapCenter();
 			var dist:Number=mapDistance();
 			var f:Object=mapPoints[id];
@@ -2674,7 +2674,9 @@ package
 		{
 			try {
 				if(disposed) return false;
-				if(a_kind=="cancel" || a_kind=="suspend") {resetSession(a_kind=="suspend");return true;}
+				if(a_kind=="cancel" || a_kind=="suspend" || a_kind=="navCancel") {
+                    resetSession(a_kind=="suspend",a_kind=="navCancel");return true;
+                }
 				if(!stage) return false;
                 // Never leave touch on a dimmed incoming page.
                 if(a_kind=="begin" || a_kind=="contactDown") finishInventoryArrival();
@@ -2685,6 +2687,7 @@ package
 					return mapContact(a_kind,p,String(uint(a_dx)),new Point(a_vx,a_vy));
 				}
 				if(a_kind=="slideCancel") {if(slide) slide.cancel();return true;}
+                if(a_kind=="slideTouchDown") {if(slide) slide.touchDown();return true;}
 				if(a_kind=="slideTrack") {
                     if(!slide || !navAllowed() || confirmationState()) return false;
                     var trackRoot:Object=menuRoot();
@@ -2761,7 +2764,7 @@ package
 				}
 				if(a_kind=="begin") {
                     if(statRoute) {statRoute=null;clearNavigationLease();}
-                    if(slide && slide.active) slide.cancel();
+                    if(slide && slide.active) slide.touchDown();
 					cancelMapCenter();
 					// Finish previous gesture before starting another; retain
 					// the velocity flag until existing fling-stop logic sees it.
