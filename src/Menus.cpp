@@ -119,6 +119,7 @@ namespace Menus
 		using Advance_t = void (*)(RE::IMenu*, float, std::uint64_t);
 		Advance_t g_lockAdvance = nullptr;
         Advance_t g_mainAdvance = nullptr;
+        Advance_t g_examineAdvance=nullptr;
 		bool      g_turning = false;  // a finger is turning the lock
 		float     g_lockTarget = 0;   // how far the turning finger(s) say the lock should be turned (deg)
 
@@ -162,91 +163,88 @@ namespace Menus
             PreviewMotion::InspectPairMode mode{PreviewMotion::InspectPairMode::undecided};
             bool inspect{},invalid{};
         } g_inspectTouch;
-        struct InspectPanRequest {
+        struct InspectMotionRequest {
             RE::IMenu* owner{};std::uint32_t epoch{},issued{};
-            PreviewMotion::Batch motion;
+            PreviewMotion::Batch pan,rotation;
+            float zoom{};
         } g_inspectPan;
-        void QueueInspectPan(const Top& top,float dx,float dy,std::uint32_t now) {
-            const auto epoch=g_transition.load();
+        const NativeRuntime::InspectFunctions& InspectFunctions() {
+            static const auto api=NativeRuntime::ResolveInspect();
+            return api;
+        }
+        bool HasNativeInspect(RE::IMenu* menu) {
+            if(!menu||!g_verifiedPreviewRuntime||!Config::Get().nativeInspectMotion) return false;
+            const auto& api=InspectFunctions();
+            if(!api) return false;
+            const auto* vt=*reinterpret_cast<const std::uintptr_t* const*>(menu);
+            return reinterpret_cast<std::uintptr_t>(vt)==api.vtable&&vt[0x34]==api.loadedEntry;
+        }
+        void PrepareInspectMotion(const Top& top) {
+            const auto epoch=g_transition.load(),now=TouchInput::NowMs();
             if(g_inspectPan.owner!=top.menu||g_inspectPan.epoch!=epoch||!PreviewMotion::Fresh(now,g_inspectPan.issued))
                 g_inspectPan={};
             g_inspectPan.owner=top.menu;g_inspectPan.epoch=epoch;g_inspectPan.issued=now;
-            g_inspectPan.motion.Add(dx,dy);
         }
-        bool ProjectInspectPoint(RE::NiCamera* cam,const RE::NiPoint3& p,PreviewMotion::Delta& out) {
-            float x{},y{},z{};
-            if(!cam||!cam->WorldPtToScreenPt3(p,x,y,z,1e-5f)||z<0||!std::isfinite(x)||!std::isfinite(y)) return false;
-            out={x,1.f-y};return true;
+        void QueueInspectPan(const Top& top,float dx,float dy,std::uint32_t) {
+            PrepareInspectMotion(top);g_inspectPan.pan.Add(dx,dy);
         }
-        bool InspectDescendant(RE::NiAVObject* node,RE::NiAVObject* root) {
-            for(unsigned n=0;node&&n<48;node=node->parent,++n) if(node==root) return true;
-            return false;
+        void QueueInspectRotation(const Top& top,float dx,float dy) {
+            PrepareInspectMotion(top);g_inspectPan.rotation.Add(dx,dy);
+        }
+        void QueueInspectZoom(const Top& top,float change) {
+            PrepareInspectMotion(top);
+            if(std::isfinite(change)) g_inspectPan.zoom=std::clamp(g_inspectPan.zoom+change,-.24f,.24f);
         }
         void FlushInspectPan(const Top& top,std::uint32_t now) {
             if(!g_inspectPan.owner) return;
             const auto epoch=g_transition.load();
             if(top.name!="ExamineMenu"||top.menu!=g_inspectPan.owner||epoch!=g_inspectPan.epoch||
-                !PreviewMotion::Fresh(now,g_inspectPan.issued)||!Config::Get().inspectPan||
-                !Config::Get().examineModelTouch||!g_verifiedPreviewRuntime) {g_inspectPan={};return;}
+                !PreviewMotion::Fresh(now,g_inspectPan.issued)||!Config::Get().examineModelTouch) {g_inspectPan={};return;}
             auto* main=RE::Main::GetSingleton();
             if(!main||main->threadID!=::GetCurrentThreadId()) return;
-            const auto delta=g_inspectPan.motion.Take();g_inspectPan={};
-            if(delta.x==0&&delta.y==0) return;
+            const auto pan=g_inspectPan.pan.Take(),rotation=g_inspectPan.rotation.Take();
+            const auto zoom=g_inspectPan.zoom;g_inspectPan={};
+            if(pan.x==0&&pan.y==0&&rotation.x==0&&rotation.y==0&&zoom==0) return;
             static unsigned logs=0;
-            const auto note=[&](const char* reason) {if(logs<48) {++logs;REX::INFO("inspect pan: {}",reason);}};
-            if(!top.menu->OnStack()||TopTouchMenu().menu!=top.menu||!Bridge::Send(top.menu,"previewInspectActive",0,0,0,0,0,0,0,0)) {note("UI inactive");return;}
+            const auto note=[&](const char* reason) {if(logs<48) {++logs;REX::INFO("inspect native motion: {}",reason);}};
+            if(!HasNativeInspect(top.menu)) {note("capability unavailable");return;}
+            if(!top.menu->OnStack()||TopTouchMenu().menu!=top.menu||
+                !Bridge::Send(top.menu,"previewInspectActive",0,0,0,0,0,0,0,0)) {note("UI inactive");return;}
             auto* menu=static_cast<RE::ExamineMenu*>(top.menu);
-            if(!menu->inspectMode||menu->textEntry||menu->queueHide||menu->queueChangeCameraPosition||
-                !menu->GetCurrent3DLoaded()) {note("native menu/model not ready");return;}
-            auto* model=menu->GetCurrent3D();
             auto& mgr=menu->inv3DModelManager;
-            if(!model||!mgr.loadedModels.size()||mgr.queueShowItem||mgr.loadTask.get()||mgr.disableInputUserCount>0) {
-                note("model manager loading or input disabled");return;
-            }
-            const auto original=mgr.modelPosition;
-            const bool screen=mgr.modelPositionInScreenCoords;
-            if(!std::isfinite(original.x)||!std::isfinite(original.y)||!std::isfinite(original.z)) {note("invalid native position");return;}
+            const auto ready=[&] {
+                return epoch==g_transition.load()&&menu->OnStack()&&TopTouchMenu().menu==menu&&
+                    menu->inspectMode&&!menu->textEntry&&!menu->queueHide&&!menu->queueChangeCameraPosition&&
+                    !mgr.queueShowItem&&!mgr.loadTask.get()&&mgr.disableInputUserCount==0&&
+                    mgr.loadedModels.size()>0&&menu->GetCurrent3DLoaded();
+            };
+            if(!ready()) {note("native menu/model not ready");return;}
             const auto size=TouchInput::GetClientSize();
             if(size.w<=0||size.h<=0) return;
-            const float dx=delta.x/float(size.w),dy=delta.y/float(size.h);
-            auto target=original;
-            if(screen) {
-                if(original.x<0||original.x>1||original.y<0||original.y>1) {note("unexpected screen coordinate range");return;}
-                target.x=PreviewMotion::PanCoordinate(original.x,dx);
-                target.y=PreviewMotion::PanCoordinate(original.y,dy);
-            } else {
-                auto* renderer=RE::Interface3D::Renderer::GetByName(mgr.str3DRendererName);
-                auto* cam=renderer&&renderer->enabled&&renderer->screenAttachedElementRoot&&
-                    InspectDescendant(model,renderer->screenAttachedElementRoot.get())?renderer->nativeAspect.get():nullptr;
-                if(!cam) {note("world mode: renderer/camera ownership unavailable");return;}
-                PreviewMotion::Delta origin{},shown{};
-                if(!ProjectInspectPoint(cam,original,origin)||!ProjectInspectPoint(cam,model->world.translate,shown)||
-                    std::hypot(origin.x-shown.x,origin.y-shown.y)>.12f||
-                    origin.x<0||origin.x>1||origin.y<0||origin.y>1) {note("world mode: manager position not verified against rendered model");return;}
-                const float radius=model->worldBound.fRadius;
-                if(!std::isfinite(radius)||radius<=0) {note("world mode: invalid model bound");return;}
-                const float step=std::clamp(radius*.01f,.001f,1.f);
-                PreviewMotion::Delta a{},b{},c{};
-                if(!ProjectInspectPoint(cam,{original.x+step,original.y,original.z},a)||
-                    !ProjectInspectPoint(cam,{original.x,original.y+step,original.z},b)||
-                    !ProjectInspectPoint(cam,{original.x,original.y,original.z+step},c)) {note("world mode: projection failed");return;}
-                const PreviewMotion::Delta wanted{PreviewMotion::PanCoordinate(origin.x,dx)-origin.x,PreviewMotion::PanCoordinate(origin.y,dy)-origin.y};
-                PreviewMotion::WorldDelta move{};
-                if(!PreviewMotion::ScreenToWorld({(a.x-origin.x)/step,(b.x-origin.x)/step,(c.x-origin.x)/step},
-                    {(a.y-origin.y)/step,(b.y-origin.y)/step,(c.y-origin.y)/step},wanted,move)||
-                    std::hypot(std::hypot(move.x,move.y),move.z)>radius*2.f) {note("world mode: unstable or excessive projection delta");return;}
-                target={original.x+move.x,original.y+move.y,original.z+move.z};
-                PreviewMotion::Delta check{};
-                if(!ProjectInspectPoint(cam,target,check)||std::hypot(check.x-origin.x-wanted.x,check.y-origin.y-wanted.y)>.008f) {note("world mode: reprojection rejected");return;}
+            const auto& api=InspectFunctions();
+            if(Config::Get().inspectPan&&(pan.x!=0||pan.y!=0)) {
+                const auto v=PreviewMotion::InspectPan(pan,float(size.h));
+                const RE::NiPoint2 move{v.x,v.y};
+                api.pan(&mgr,move);
+                note("native bounded pan applied");
             }
-            // Revalidate immediately before the one native setter. Do not
-            // retain or restore model pointers during menu transitions.
-            if(g_transition.load()!=epoch||!menu->OnStack()||TopTouchMenu().menu!=menu||
-                mgr.queueShowItem||mgr.loadTask.get()||mgr.modelPosition!=original||mgr.modelPositionInScreenCoords!=screen||
-                !menu->GetCurrent3DLoaded()||menu->GetCurrent3D()!=model) {note("model changed before update");return;}
-            mgr.SetModelScreenPosition(target,screen);
-            if(logs<48) {++logs;REX::INFO("inspect pan: mode={} delta=({:.1f},{:.1f}) before=({:.3f},{:.3f},{:.3f}) requested=({:.3f},{:.3f},{:.3f})",
-                screen?"screen":"world",delta.x,delta.y,original.x,original.y,original.z,target.x,target.y,target.z);}
+            if((rotation.x!=0||rotation.y!=0)&&ready()) {
+                const auto v=PreviewMotion::InspectRotation(rotation,float(size.h));
+                const RE::NiPoint2 move{v.x,v.y};
+                api.rotate(&mgr,move);
+                note("native pivot-relative rotation applied");
+            }
+            if(zoom!=0&&ready()) {
+                const float before=menu->zoomDistance;
+                const float low=*api.minFactor*mgr.maxZoomModifier,high=-*api.maxFactor*mgr.minZoomModifier;
+                float target{};
+                if(!PreviewMotion::InspectZoomTarget(before,low,high,zoom,target)) {note("native zoom bounds invalid");return;}
+                if(std::abs(target-before)>.0001f) {
+                    api.zoom(&mgr,target-before);
+                    if(ready()&&menu->zoomDistance==before) menu->zoomDistance=target;
+                    note("native bounded pinch zoom applied");
+                }
+            }
         }
         void StopExamineRotation(RE::ExamineMenu*) {
             Pad::ClearPrompt();g_previewRotating=false;
@@ -256,7 +254,8 @@ namespace Menus
             StopExamineRotation(menu);
             g_previewPoints.clear();g_previewZoom=0;g_previewPeak=0;g_inspectTouch={};
         }
-        void ExamineRotate(float dx,float dy) {
+        void ExamineRotate(const Top& top,float dx,float dy) {
+            if(g_inspectTouch.inspect&&HasNativeInspect(top.menu)) {QueueInspectRotation(top,dx,dy);return;}
             const float len=std::hypot(dx,dy);
             if(!std::isfinite(len)||len<.5f) return;
             const float strength=std::clamp(len/2.f,.8f,1.f);
@@ -264,6 +263,7 @@ namespace Menus
         }
         void ExamineZoom(const Top& top,float change) {
             if(!std::isfinite(change)) return;
+            if(g_inspectTouch.inspect&&HasNativeInspect(top.menu)) {QueueInspectZoom(top,change);return;}
             g_previewZoom=std::clamp(g_previewZoom+change,-.24f,.24f);
             if(std::abs(g_previewZoom)<.065f) return;
             const bool accepted=Bridge::Send(top.menu,g_previewZoom>0?"previewZoomIn":"previewZoomOut",0,0,0,0,0,0,0,0);
@@ -320,8 +320,8 @@ namespace Menus
                 if(first && std::hypot(e.x-g_previewOrigin.x,e.y-g_previewOrigin.y)<6.f) return true;
                 g_previewRotating=true;
                 const float dx=first?e.x-g_previewOrigin.x:e.x-old.x,dy=first?e.y-g_previewOrigin.y:e.y-old.y;
-                if(g_inspectTouch.inspect&&Config::Get().inspectPan) QueueInspectPan(top,dx,dy,TouchInput::NowMs());
-                else ExamineRotate(dx,dy);
+                if(g_inspectTouch.inspect&&Config::Get().inspectPan&&HasNativeInspect(top.menu)) QueueInspectPan(top,dx,dy,TouchInput::NowMs());
+                else ExamineRotate(top,dx,dy);
                 return true;
             }
             if(g_previewPoints.size()!=2||g_previewPeak!=2) return true;
@@ -338,8 +338,8 @@ namespace Menus
                 if(mode==Mode::undecided) return true;
                 REX::INFO("inspect: UI-only pair mode={}",mode==Mode::pinch?"pinch":"anchored rotate");
                 if(mode==Mode::pinch && initial>5&&after>5) ExamineZoom(top,std::log(after/initial));
-                else if(mode==Mode::rotateFirst) ExamineRotate(a->second.x-g_inspectTouch.a.x,a->second.y-g_inspectTouch.a.y);
-                else if(mode==Mode::rotateSecond) ExamineRotate(z->second.x-g_inspectTouch.b.x,z->second.y-g_inspectTouch.b.y);
+                else if(mode==Mode::rotateFirst) ExamineRotate(top,a->second.x-g_inspectTouch.a.x,a->second.y-g_inspectTouch.a.y);
+                else if(mode==Mode::rotateSecond) ExamineRotate(top,z->second.x-g_inspectTouch.b.x,z->second.y-g_inspectTouch.b.y);
                 return true;
             }
             if(mode==Mode::pinch) {
@@ -347,7 +347,7 @@ namespace Menus
                 const float before=std::hypot(old.x-other->second.x,old.y-other->second.y);
                 if(before>5&&after>5) ExamineZoom(top,std::log(after/before));
             } else if((mode==Mode::rotateFirst&&e.id==g_inspectTouch.first)||(mode==Mode::rotateSecond&&e.id==g_inspectTouch.second))
-                ExamineRotate(e.x-old.x,e.y-old.y);
+                ExamineRotate(top,e.x-old.x,e.y-old.y);
             return true;
         }
 		// Experimental inventory preview path: native setters, live model identity checks.
@@ -942,6 +942,17 @@ namespace Menus
 		void ProcessTouch(bool fromPlayer=false,RE::IMenu* expected=nullptr);
 		void UpdateMenuState(const Top& a_top);
 
+        void HookedExamineAdvance(RE::IMenu* menu,float delta,std::uint64_t time) {
+            if(menu->OnStack()) ProcessTouch(false,menu);
+            g_examineAdvance(menu,delta,time);
+        }
+        void ArmExamineAdvance(RE::IMenu* menu) {
+            if(g_examineAdvance||!HasNativeInspect(menu)) return;
+            const auto* vt=*reinterpret_cast<const std::uintptr_t* const*>(menu);
+            if(vt[4]!=InspectFunctions().advanceEntry) return;
+            g_examineAdvance=Hooks::PatchVfunc<Advance_t>(menu,4,&HookedExamineAdvance,g_examineAdvance);
+            REX::INFO("inspect: verified native frame input hook installed={}",g_examineAdvance!=nullptr);
+        }
         void HookedMainAdvance(RE::IMenu* menu,float delta,std::uint64_t time) {
             if(menu->OnStack() && std::string_view(menu->menuName.c_str())=="MainMenu") ProcessTouch(false,menu);
             g_mainAdvance(menu,delta,time);
@@ -1754,6 +1765,7 @@ namespace Menus
                 g_mainAdvance=Hooks::PatchVfunc<Advance_t>(a_top.menu,4,&HookedMainAdvance,g_mainAdvance);
                 REX::INFO("main: frame input hook {}",g_mainAdvance?"installed":"unavailable");
             }
+            if(a_top.menu&&a_top.name=="ExamineMenu"&&cfg.examineModelTouch) ArmExamineAdvance(a_top.menu);
 			if (a_top.menu && a_top.name == "LockpickingMenu" && !g_lockAdvance && cfg.lockpickTouch) {
 				g_lockAdvance = Hooks::PatchVfunc<Advance_t>(a_top.menu, 4, &HookedLockAdvance, g_lockAdvance);  // IMenu::AdvanceMovie
 				REX::INFO("lockpick: per-frame hook {}", g_lockAdvance ? "installed" : "NOT installed");

@@ -21,6 +21,20 @@ namespace PreviewMotion {
         return 1.f-.62f*t;
     }
     struct Delta {float x{},y{};};
+    inline Delta InspectPan(Delta pixels,float height) noexcept {
+        if(!std::isfinite(height)||height<=0||!std::isfinite(pixels.x)||!std::isfinite(pixels.y)) return {};
+        return {std::clamp(2.f*pixels.x/height,-.25f,.25f),std::clamp(-2.f*pixels.y/height,-.25f,.25f)};
+    }
+    inline Delta InspectRotation(Delta pixels,float height) noexcept {
+        if(!std::isfinite(height)||height<=0||!std::isfinite(pixels.x)||!std::isfinite(pixels.y)) return {};
+        return {std::clamp(-4.f*pixels.x/height,-.08f,.08f),std::clamp(4.f*pixels.y/height,-.08f,.08f)};
+    }
+    inline bool InspectZoomTarget(float current,float low,float high,float pinch,float& target) noexcept {
+        if(!std::isfinite(current)||!std::isfinite(low)||!std::isfinite(high)||!std::isfinite(pinch)||
+            low>=high||current<low-.001f||current>high+.001f) return false;
+        target=std::clamp(current-(high-low)*std::clamp(pinch,-.24f,.24f)*.65f,low,high);
+        return std::isfinite(target);
+    }
     struct WorldDelta {float x{},y{},z{};};
     // Minimum-norm world displacement for a desired projected offset.
     // The two rows of the local projection Jacobian are measured from

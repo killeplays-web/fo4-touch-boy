@@ -123,6 +123,7 @@ namespace Config
 		s.loadingModelTouch = Int(L"ModelPreview", L"bLoadingScreenTouch", 1) != 0;
 		s.examineModelTouch = Int(L"ModelPreview", L"bExamineTouch", 1) != 0;
 	s.inspectPan = Int(L"ModelPreview", L"bInspectPan", 1) != 0;
+	s.nativeInspectMotion = Int(L"ModelPreview", L"bNativeInspectMotion", 1) != 0;
 	s.experimentalNativePreview = Int(L"ModelPreview", L"bExperimentalNativePreview", 0) != 0;
 		s.directExamineRotation = Int(L"ModelPreview", L"bDirectExamineRotation", 0) != 0;
 		s.examineRotationGain = std::clamp(Float(L"ModelPreview", L"fExamineRotationGain", 0.012f),0.003f,0.025f);

@@ -121,6 +121,14 @@ static void LoadingDragOnly()
     CHECK(!PreviewMotion::ScreenToWorld({1,0,0},{2,0,0},{.1f,.1f},pan));
     CHECK(PreviewMotion::PanCoordinate(.5f,.2f)>.69f);
     CHECK(PreviewMotion::PanCoordinate(.98f,.1f)==.98f);
+    const auto panned=PreviewMotion::InspectPan({40,-40},800);
+    CHECK(std::abs(panned.x-.1f)<1e-5f&&std::abs(panned.y-.1f)<1e-5f);
+    const auto rotated=PreviewMotion::InspectRotation({100,-100},800);
+    CHECK(std::abs(rotated.x+.08f)<1e-5f&&std::abs(rotated.y+.08f)<1e-5f);
+    float zoomTarget{};
+    CHECK(PreviewMotion::InspectZoomTarget(0,-20,20,.1f,zoomTarget)&&zoomTarget<0);
+    CHECK(PreviewMotion::InspectZoomTarget(-19,-20,20,1.f,zoomTarget)&&zoomTarget==-20);
+    CHECK(!PreviewMotion::InspectZoomTarget(0,10,-10,.1f,zoomTarget));
     using PM=PreviewMotion::InspectPairMode;
     CHECK(PreviewMotion::InspectPair({-10,0},{10,0},{100,0},20)==PM::pinch);
     CHECK(PreviewMotion::InspectPair({0,0},{20,0},{100,0},30)==PM::undecided);
