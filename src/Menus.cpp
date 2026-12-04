@@ -39,6 +39,7 @@
 #include <algorithm>
 #include <atomic>
 #include "ContactStorage.h"
+#include "ContactLease.h"
 #include <mutex>
 #include <set>
 
@@ -110,6 +111,7 @@ namespace Menus
 		std::uintptr_t             g_gestureIdentity=0; // comparison only, never dereferenced
 		std::string                g_gestureMenu;  // menu the current gesture started in
 		std::vector<TouchInput::Event> g_events;
+        ContactLease::Group g_menuContacts;
 
 		// finger position from the latest touch event, client pixels (game thread)
 		bool  g_haveFinger = false;
@@ -1588,6 +1590,25 @@ namespace Menus
 				ui?int(ui->menuMode):-1,map?int(map->contextPriorityStack.size()):-1,
 				map?int(map->byTextEntryCount):-1,map?map->ignoreKeyboardMouse:false);
 		}
+        // Cancellation is group-wide, not a gesture-specific event that
+        // can be consumed by the first active adapter. Never write into a
+        // hidden/replaced menu during teardown.
+        void CancelMenuCapture(const Top& top,bool notify) {
+            g_gestures.Reset();ResetNavigation();ResetCloseSwipe();ResetInspectBack();
+            g_mapCapture=false;g_mapContacts.clear();g_mapCanceled=false;
+            g_screenGestureValid=false;g_swipeCaptured=false;ScreenMap::EndGesture();
+            g_lockFingers.clear();ClearLockPose();
+            if(notify&&top.menu&&top.name=="LockpickingMenu"&&g_turning)
+                UpdateTurning(static_cast<RE::LockpickingMenu*>(top.menu),"contact group canceled");
+            g_turning=false;g_lockTarget=0;
+            ClearExamine(nullptr);Pad::ClearPulses();
+            if(notify&&top.menu&&top.name=="PipboyMenu"&&!g_inventory.points.empty())
+                EndInventoryCapture(top,true);
+            else g_inventory={};
+            if(notify&&top.menu&&top.menu->OnStack()&&TopTouchMenu().menu==top.menu)
+                Bridge::Send(top.menu,"cancel",0,0,0,0,0,0,0,0);
+            if(!notify) {g_slideRequest={};g_slideModel={};}
+        }
 		void ProcessTouch(bool fromPlayer,RE::IMenu* expected)
 		{
 			ProcessingScope guard;if(!guard.owned) return;
@@ -1603,6 +1624,17 @@ namespace Menus
             g_lockPadActive=top.name=="LockpickingMenu" && Config::Get().lockpickTouch && UseNativeLockPad();
 			const bool changed=transition!=g_seenTransition;
 			g_seenTransition=transition;
+            const auto identity=reinterpret_cast<std::uintptr_t>(top.menu);
+            const bool identityChanged=identity!=g_gestureIdentity||top.name!=g_gestureMenu;
+            // A delayed old up/move must never act on the replacement menu,
+            // even if it arrives one dispatch after the transition.
+            std::erase_if(g_events,[&](const auto& e){return e.epoch!=transition;});
+            // A stack change without a corresponding native epoch event has
+            // no reliable event boundary. Drop that one ambiguous batch.
+            if(identityChanged&&!changed) g_events.clear();
+            const bool freshPrimary=top.menu&&std::any_of(g_events.begin(),g_events.end(),[](const auto& e){
+                return e.touch&&e.primary&&e.type==TouchInput::Type::kDown;
+            });
 			if(changed) {
                 g_slideModel={};g_inventory={};
                 // A queued lease must not survive a modal/menu epoch transition.
@@ -1610,9 +1642,9 @@ namespace Menus
             }
 			FlushSlideModel(top,now);
 			if(changed) {
-                if(top.menu && (StartMenu(top.name) || top.name=="LockpickingMenu"))
-                    std::erase_if(g_events,[&](const auto& e){return !LockTouchPolicy::CurrentEpoch(e.epoch,transition);});
-                else g_events.clear();
+                // A new-epoch primary press is valid on every menu.
+                // The group gate below rejects orphaned moves/releases.
+                if(!top.menu) g_events.clear();
                 g_gameplayGestures.Reset();g_gameplayContact=0;g_gestures.Reset();Pad::ClearPulses();
             }
 			const char* reason=changed?"menu transition":GameplayBlockReason(top);
@@ -1638,14 +1670,15 @@ namespace Menus
 				}
 			}
 
-			const auto identity=reinterpret_cast<std::uintptr_t>(top.menu);
-			if(changed || identity!=g_gestureIdentity || top.name!=g_gestureMenu) {
+			if(changed || identityChanged) {
+                g_menuContacts.Clear();
 				const bool leavingPreview=g_gestureIdentity && (g_gestureMenu=="PipboyMenu" || g_gestureMenu=="ExamineMenu") &&
 					(identity!=g_gestureIdentity || top.name!=g_gestureMenu);
 				if(leavingPreview) {
 					Pad::ClearPulses();Pad::ClearLoading();
-					TouchInput::ResetOnMenuExit();
-					g_events.clear();
+                    // Don't revoke a genuine press that began on the
+                    // destination after the native transition event.
+                    if(!freshPrimary) {TouchInput::ResetOnMenuExit();g_events.clear();}
 					TraceExitContext("transition",top);
 					g_exitTraceAt=now;g_exitTracePending=true;
 					Pad::TraceMenuExit();
@@ -1672,6 +1705,7 @@ namespace Menus
 			if(g_exitTracePending && now-g_exitTraceAt>=1000) {
 				g_exitTracePending=false;TraceExitContext("settled",top);
 			}
+            g_menuContacts.Bind(identity,transition);
 			GameplayTouch(gameplayAllowed,now);
 			if(!top.menu) {
                 if(g_startMenuOpen.load()) {
@@ -1684,11 +1718,22 @@ namespace Menus
             }
 
 			for (const auto& e : g_events) {
-				if(top.menu && (!top.menu->OnStack() || TopTouchMenu().menu!=top.menu || g_transition.load()!=transition)) {Pad::ClearPulses();break;}
+				if(top.menu && (!top.menu->OnStack() || TopTouchMenu().menu!=top.menu || g_transition.load()!=transition)) {
+                    g_menuContacts.Clear();CancelMenuCapture(top,false);break;
+                }
 				if (!e.touch) {
 					continue;  // real mouse / trackpad: the game handles it as always
 				}
 				if(top.name=="LoadingMenu" || (top.name=="LockpickingMenu" && !Config::Get().lockpickTouch)) continue;
+                const auto route=g_menuContacts.Admit(e);
+                if(route==ContactLease::Route::ignore) continue;
+                if(route==ContactLease::Route::cancel||route==ContactLease::Route::restart) {
+                    CancelMenuCapture(top,true);
+                    if(route==ContactLease::Route::cancel) continue;
+                    if(g_transition.load()!=transition||!top.menu->OnStack()||TopTouchMenu().menu!=top.menu) {
+                        g_menuContacts.Clear();break;
+                    }
+                }
                 // Start-menu contacts have their own native movie route.
                 // They never pass through Pip-Boy/inspection/AS3 capture.
                 if(StartMenu(top.name) && ControllerStyle()) {
@@ -1716,7 +1761,6 @@ namespace Menus
 				}
 				if(!g_navOwned.empty() && NavigationContact(top,e)) continue;
 				if (top.menu && top.name == "LockpickingMenu" && Config::Get().lockpickTouch && Config::Get().enabled) {
-					if(e.type==TouchInput::Type::kCancel) {g_lockFingers.clear();ClearLockPose();UpdateTurning(static_cast<RE::LockpickingMenu*>(top.menu),"contact canceled");continue;}
 					LockpickFinger(top.menu, e);  // every finger, each on its own
 					continue;
 				}
@@ -1768,14 +1812,6 @@ namespace Menus
 					continue;
 				}
 
-				if (e.type == TouchInput::Type::kCancel) {
-					ResetNavigation();ScreenMap::EndGesture();
-					Pad::ClearPrompt();
-					g_lockFingers.clear();g_turning=false;
-					g_gestures.Reset();
-					if (top.menu) { Bridge::Send(top.menu, "cancel", 0, 0, 0, 0, 0, 0, 0, 0); }
-					continue;
-				}
 				if (!e.primary) {
 					// a second finger in a terminal: back (Tab), like leaving a sub-menu or file
 					if (top.menu && top.name == "TerminalMenu" && e.type == TouchInput::Type::kDown &&
@@ -1817,16 +1853,11 @@ namespace Menus
 				Dispatch(top, actions);
 				if(e.type==TouchInput::Type::kUp) ScreenMap::EndGesture();
 				const auto current=TopTouchMenu();
-				if(current.menu!=top.menu) {
-                    g_slideModel={};g_inventory={};
-                    g_slideRequest={};
-					g_gestures.Reset();
-					ScreenMap::EndGesture();ResetNavigation();ResetCloseSwipe();ResetInspectBack();
-					g_mapCapture=false;g_mapContacts.clear();g_mapCanceled=false;g_screenGestureValid=false;Pad::ClearPrompt();
-					return;
+				if(current.menu!=top.menu||g_transition.load()!=transition) {
+                    g_menuContacts.Clear();CancelMenuCapture(top,false);return;
 				}
 			}
-			if (top.menu && top.menu->OnStack() && TopTouchMenu().menu==top.menu) {
+			if (top.menu && top.menu->OnStack() && TopTouchMenu().menu==top.menu&&g_transition.load()==transition) {
                 if(top.name=="ExamineMenu") FlushInspectPan(top,TouchInput::NowMs());
                 if(top.name=="LockpickingMenu" && Config::Get().lockpickTouch) PublishLockPose(static_cast<RE::LockpickingMenu*>(top.menu),transition);
 				if(top.name=="PipboyMenu" && !g_inventory.points.empty() && !FlushInventoryMotion(InventoryManager())) EndInventoryCapture(top,false);

@@ -4,6 +4,7 @@
 #include "ContactStorage.h"
 #include "PreviewMotion.h"
 #include "LoadingMotion.h"
+#include "ContactLease.h"
 #include "LockTouchPolicy.h"
 #include "NativeRuntimePolicy.h"
 #include "MeshPicking.h"
@@ -75,6 +76,27 @@ static void LoadingDragOnly()
     CHECK(LockTouchPolicy::RelativePin(35,0)==35);
     CHECK(LockTouchPolicy::RelativePin(35,75)==90);
     CHECK(LockTouchPolicy::RelativePin(-35,-75)==-90);
+    using ContactLease::Route;
+    using TouchType=TouchInput::Type;
+    ContactLease::Group group;
+    const auto event=[](TouchType type,std::uint32_t id,bool primary,std::uint32_t epoch) {
+        return TouchInput::Event{type,10.f,20.f,100,true,primary,id,epoch};
+    };
+    group.Bind(1,10);
+    CHECK(group.Admit(event(TouchType::kMove,1,true,10))==Route::ignore);
+    CHECK(group.Admit(event(TouchType::kDown,2,false,10))==Route::ignore);
+    CHECK(group.Admit(event(TouchType::kDown,1,true,10))==Route::accept);
+    CHECK(group.Admit(event(TouchType::kDown,2,false,10))==Route::accept);
+    CHECK(group.Admit(event(TouchType::kUp,1,true,10))==Route::accept);
+    CHECK(group.Admit(event(TouchType::kMove,2,false,10))==Route::accept);
+    group.Bind(2,11);
+    CHECK(group.Admit(event(TouchType::kUp,2,false,11))==Route::ignore);
+    CHECK(group.Admit(event(TouchType::kDown,1,true,10))==Route::ignore);
+    CHECK(group.Admit(event(TouchType::kDown,3,true,11))==Route::accept);
+    CHECK(group.Admit(event(TouchType::kDown,4,true,11))==Route::restart);
+    CHECK(group.Admit(event(TouchType::kUp,3,true,11))==Route::ignore);
+    CHECK(group.Admit(event(TouchType::kCancel,4,true,11))==Route::cancel);
+    CHECK(group.Admit(event(TouchType::kUp,4,true,11))==Route::ignore);
     LoadingMotion::Batch loading;
     loading.Begin(5);
     loading.Add(5,100,{12,0,0,0});
