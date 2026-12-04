@@ -380,13 +380,21 @@ package
 					o=best.field as TextField;
 					if(best.kind==1) {
                         if(int(root.DataObj.CurrentPage)==best.index) return 1;
-                        if(slide) slide.reset();
+                        var pageDelta:int=int(best.index)-int(root.DataObj.CurrentPage);
+                        var pageDir:int=pageDelta>0?1:-1;
+                        var pageAnimated:Boolean=slide!=null && !(Math.abs(pageDelta)==1 && nativeMainBoundary(root,pageDir));
+                        if(slide) {
+                            if(pageAnimated) slide.prepare(root,currentPipboyPage(),pageDir,true,"",int(best.index));
+                            else slide.reset();
+                        }
                         markNavigation(root,true);
+                        var pageSent:Boolean=true;
 						if(!pipboyTabsCompatibility) root.TryToSetPage(best.index);
 						else if(!dispatchHeaderTab(hdr,best.index,true)) {
                             if(o.hasEventListener(MouseEvent.CLICK)) o.dispatchEvent(new MouseEvent(MouseEvent.CLICK,true,true));
-                            else clearNavigationLease();
+                            else {clearNavigationLease();pageSent=false;}
                         }
+                        if(pageAnimated) slide.accepted(pageSent);
 					} else if("DataObj" in root && root.DataObj) {
 						var index:int=best.isNew?nativeNewIndex(root):int(root.DataObj.CurrentTab)+int(best.index)-2;
 						if(best.isNew && index<0 && pipboyTabsCompatibility) {
@@ -414,8 +422,11 @@ package
                             if(offset==0) return 2;
                             var route:Object=subRoute(root,currentPipboyPage(),offset);
                             if(route.allowed && route.exact && !navBusy(root)) {
+                                if(slide) slide.prepare(root,currentPipboyPage(),offset>0?1:-1,false,route.to,int(route.index));
                                 markNavigation(root,false);
-                                dispatchHeaderTab(hdr,route.index);
+                                var tabSent:Boolean=dispatchHeaderTab(hdr,route.index);
+                                if(!tabSent) clearNavigationLease();
+                                if(slide) slide.accepted(tabSent);
                             }
                             else if(route.allowed && Math.abs(offset)==1) changeTab(offset,false);
                             // Do not synthesize guessed multi-step indexes on virtual tabs.
@@ -423,7 +434,14 @@ package
                             var nativePage:Object=currentPipboyPage();
                             if(index>=0 && nativePage && "TabNames" in nativePage && nativePage.TabNames &&
                                 index<nativePage.TabNames.length && labelKey(nativePage.TabNames[index]).length)
+                            {
+                                var nativeDelta:int=index-int(root.DataObj.CurrentTab);
+                                if(nativeDelta==0) return 2;
+                                if(slide) slide.prepare(root,currentPipboyPage(),nativeDelta>0?1:-1,false,labelKey(nativePage.TabNames[index]),index);
+                                markNavigation(root,false);
                                 root.TryToSetTab(index);
+                                if(slide) slide.accepted(true);
+                            }
                         }
 					}
 				}
@@ -582,7 +600,9 @@ package
                 var started:int=arrival?int(arrival.start):now;
                 finishInventoryArrival();
                 if(statRoute || confirmationState() || now-started>=350) return false;
-                slide.reset();
+                // Preserve an explicitly requested incoming INV slide. Other arrivals
+                // invalidate the animator just as before.
+                if(!slide.pendingMainTo(root,1)) slide.reset();
                 var strip:DisplayObject=childNamed(root.Header_mc,"TabHeader_mc");
                 arrival={body:arrivalClip(page),header:arrivalClip(strip),start:started,stable:now,sig:"",reveal:-1};
             }
@@ -3295,7 +3315,8 @@ package
 				try {
 					// Main-page loading can temporarily have no CurrentPage; the
 					// bounded pending job must survive that gap, not cancel on it.
-					slide.advance(menuRoot(),currentPipboyPage(),confirmationState()!=null || mapCount>0);
+					slide.advance(menuRoot(),currentPipboyPage(),confirmationState()!=null || mapCount>0,
+                        !arrival || arrival.reveal>=0);
 				} catch(slideError:Error) {slide.cancel();}
 			}
 			advanceMapCenter();
