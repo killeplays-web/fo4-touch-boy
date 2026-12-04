@@ -62,6 +62,7 @@ namespace Config
 		bool                  swallowPointer{ true }; // stop Windows' duplicate click promoted from WM_POINTER
 		bool                  showTouchProbe{ false }; // visualize mapped stage coordinate
 		bool                  loadingModelTouch{ true };
+		bool                  nativeLoadingMotion{true};
 		bool                  examineModelTouch{ true };
 		bool                  inspectPan{true};
 		bool                  nativeInspectMotion{true};

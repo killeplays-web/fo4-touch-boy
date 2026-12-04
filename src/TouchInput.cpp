@@ -27,6 +27,7 @@ namespace Menus
 	bool AnyTouchMenuOpen();
 	void FingerDown();
 	bool LoadingPreviewActive();
+	bool NativeLoadingActive();
 	std::uint32_t LoadingEpoch();
 	std::uint32_t InputEpoch();
     bool StartMenuOpen();
@@ -142,6 +143,8 @@ namespace TouchInput
 		Contacts::Map<LoadPoint> g_loadingPoints;
 		bool g_loadingMulti=false;
 		std::uint32_t g_loadingEpoch=0;
+		std::mutex g_loadingMotionLock;
+		LoadingMotion::Batch g_loadingMotion;
 		void RebaseLoading()
 		{
 			for(auto& [id,p]:g_loadingPoints) p.gate.Reset(p.x,p.y);
@@ -161,19 +164,30 @@ namespace TouchInput
 				g_loadingPoints.clear();g_loadingMulti=false;g_loadingEpoch=epoch;
 				if(type!=Type::kDown) return true;
 			}
-			if(type==Type::kCancel) {g_loadingPoints.clear();g_loadingMulti=false;Pad::ClearLoading();return true;}
+			if(type==Type::kCancel) {
+                g_loadingPoints.clear();g_loadingMulti=false;Pad::ClearLoading();
+                {std::scoped_lock lock{g_loadingMotionLock};g_loadingMotion.Release(epoch,NowMs(),true);}
+                return true;
+            }
 			if(type==Type::kDown) {
 				if(primary) {g_loadingPoints.clear();g_loadingMulti=false;}
 				if(!g_loadingPoints.empty()) g_loadingMulti=true;
-				if(!g_loadingPoints.put(id,{x,y,{}})) {g_loadingMulti=true;Pad::ClearLoading();return true;}
-				RebaseLoading();return true;
+				if(!g_loadingPoints.put(id,{x,y,{}})) {
+                    g_loadingMulti=true;Pad::ClearLoading();
+                    {std::scoped_lock lock{g_loadingMotionLock};g_loadingMotion.Release(epoch,NowMs(),true);}
+                    return true;
+                }
+                {std::scoped_lock lock{g_loadingMotionLock};g_loadingMotion.Begin(epoch);}
+                RebaseLoading();return true;
 			}
 			auto it=g_loadingPoints.find(id);
 			if(it==g_loadingPoints.end()) return true;
 			if(type==Type::kUp) {
 				if(!it->second.gate.dragging && !g_loadingMulti && Config::Get().logInput)
 					REX::INFO("loading: tap ignored ({:.0f},{:.0f})",x,y);
-				g_loadingPoints.erase(it);RebaseLoading();return true;
+				g_loadingPoints.erase(it);RebaseLoading();
+                if(g_loadingPoints.empty()) {std::scoped_lock lock{g_loadingMotionLock};g_loadingMotion.Release(epoch,NowMs(),false);}
+                return true;
 			}
 			auto& p=it->second;
 			const float oldX=p.x,oldY=p.y;
@@ -188,14 +202,19 @@ namespace TouchInput
 			}
 			auto bounded=[](float v){return std::clamp(v,-0.65f,0.65f);};
 			if(g_loadingPoints.size()==1) {
-				Pad::DriveLoading(epoch,0,0,bounded(d.x/24.0f),0,0,0);
+                if(Menus::NativeLoadingActive()) {
+                    std::scoped_lock lock{g_loadingMotionLock};g_loadingMotion.Add(epoch,NowMs(),{d.x,0,0,0});
+                } else Pad::DriveLoading(epoch,0,0,bounded(d.x/24.0f),0,0,0);
 			} else if(g_loadingPoints.size()==2) {
 				auto other=g_loadingPoints.begin();
 				if(other->first==id) ++other;
 				const float before=std::hypot(oldX-other->second.x,oldY-other->second.y);
 				const float after=std::hypot(x-other->second.x,y-other->second.y);
 				const float zoom=bounded((after-before)/24.0f);
-				Pad::DriveLoading(epoch,bounded(d.x/32.0f),bounded(-d.y/32.0f),0,0,std::max(0.0f,-zoom),std::max(0.0f,zoom));
+				if(Menus::NativeLoadingActive()) {
+                    const float scale=before>5.f&&after>5.f?std::log(after/before):0.f;
+                    std::scoped_lock lock{g_loadingMotionLock};g_loadingMotion.Add(epoch,NowMs(),{0,d.x*.5f,d.y*.5f,scale});
+                } else Pad::DriveLoading(epoch,bounded(d.x/32.0f),bounded(-d.y/32.0f),0,0,std::max(0.0f,-zoom),std::max(0.0f,zoom));
 			} else Pad::ClearLoading();
 			return true;
 		}
@@ -559,6 +578,14 @@ namespace TouchInput
 		else {a_out.insert(a_out.end(),g_queue.begin(),g_queue.end());g_queue.clear();}
 	}
 
+	LoadingMotion::Motion TakeLoadingMotion(std::uint32_t epoch)
+    {
+        std::scoped_lock lock{g_loadingMotionLock};return g_loadingMotion.Take(epoch,NowMs());
+    }
+    bool LoadingCapture(std::uint32_t epoch)
+    {
+        std::scoped_lock lock{g_loadingMotionLock};return g_loadingMotion.Owns(epoch,NowMs());
+    }
 	bool FingerActive(std::uint32_t a_holdMs)
 	{
 		if(g_exitResetRequested.load()) return false;

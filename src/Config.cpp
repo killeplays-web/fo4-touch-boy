@@ -121,6 +121,7 @@ namespace Config
 		s.logInput = Int(L"Debug", L"bLogInput", 0) != 0;
 		s.showTouchProbe = Int(L"Debug", L"bShowTouchProbe", 0) != 0;
 		s.loadingModelTouch = Int(L"ModelPreview", L"bLoadingScreenTouch", 1) != 0;
+		s.nativeLoadingMotion = Int(L"ModelPreview", L"bNativeLoadingMotion", 1) != 0;
 		s.examineModelTouch = Int(L"ModelPreview", L"bExamineTouch", 1) != 0;
 	s.inspectPan = Int(L"ModelPreview", L"bInspectPan", 1) != 0;
 	s.nativeInspectMotion = Int(L"ModelPreview", L"bNativeInspectMotion", 1) != 0;

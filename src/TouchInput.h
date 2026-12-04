@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <vector>
+#include "LoadingMotion.h"
 
 namespace TouchInput
 {
@@ -44,6 +45,8 @@ namespace TouchInput
 
 	// Events queued since the last call, in order. Called on the game thread each frame.
 	void Drain(std::vector<Event>& a_out);
+	LoadingMotion::Motion TakeLoadingMotion(std::uint32_t epoch);
+	bool LoadingCapture(std::uint32_t epoch);
 
 	// A finger is on the screen, or left it less than holdMs ago.
 	bool FingerActive(std::uint32_t a_holdMs);

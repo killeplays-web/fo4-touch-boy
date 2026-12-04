@@ -25,6 +25,8 @@
 #include <RE/U/UI.h>
 #include <RE/B/ButtonEvent.h>
 #include <RE/L/LockpickingMenu.h>
+#include <RE/L/LoadingMenu.h>
+#include <intrin.h>
 #include <RE/E/ExamineMenu.h>
 #include <RE/P/PipboyManager.h>
 #include <RE/T/ThumbstickEvent.h>
@@ -65,6 +67,7 @@ namespace Menus
 		bool g_exitTracePending=false;
 		std::atomic<bool>     g_loadingPreview{ false };
 		std::atomic<std::uint32_t> g_loadingEpoch{0};
+        std::atomic<bool> g_nativeLoading{false};
 		using LoadingAccept_t=bool (*)(RE::BSInputEventUser*,const RE::InputEvent*);
 		LoadingAccept_t g_loadingAccept=nullptr;
         using LoadingCursor_t=void (*)(RE::BSInputEventUser*,const RE::CursorMoveEvent*);
@@ -75,7 +78,8 @@ namespace Menus
         LoadingButton_t g_loadingButton=nullptr;
         std::atomic<RE::BSInputEventUser*> g_loadingInputOwner{nullptr};
         bool LoadingOwnsInput(RE::BSInputEventUser* self) {
-            return g_loadingPreview.load() && self==g_loadingInputOwner.load();
+            return g_loadingPreview.load() && self==g_loadingInputOwner.load() &&
+                (!g_nativeLoading.load()||TouchInput::LoadingCapture(g_loadingEpoch.load()));
         }
         void LoadingCursor(RE::BSInputEventUser* self,const RE::CursorMoveEvent* event) {
             if(!LoadingOwnsInput(self) && g_loadingCursor) g_loadingCursor(self,event);
@@ -120,6 +124,80 @@ namespace Menus
 		Advance_t g_lockAdvance = nullptr;
         Advance_t g_mainAdvance = nullptr;
         Advance_t g_examineAdvance=nullptr;
+        Advance_t g_loadingAdvance=nullptr;
+        using LoadingStickFn=void (*)(RE::BSInputEventUser*,const RE::ThumbstickEvent*);
+        LoadingStickFn g_loadingStick=nullptr;
+        NativeRuntime::LoadingFunctions g_loadingNativeApi;
+        using KeyPollFn=SHORT (WINAPI*)(int);
+        KeyPollFn g_originalLoadingKeyPoll=nullptr;
+        thread_local bool g_suppressLoadingMousePoll=false;
+        // Intercept only the verified VK_LBUTTON call in the original
+        // LoadingMenu frame. All other import callers and keys pass through.
+        __declspec(noinline) SHORT WINAPI ScopedLoadingKeyPoll(int key) {
+            if(g_suppressLoadingMousePoll&&key==VK_LBUTTON&&
+                reinterpret_cast<std::uintptr_t>(_ReturnAddress())==g_loadingNativeApi.mousePollReturn) return 0;
+            return g_originalLoadingKeyPoll(key);
+        }
+        void HookedLoadingStick(RE::BSInputEventUser* self,const RE::ThumbstickEvent* e) {
+            if(!g_nativeLoading.load()||!LoadingOwnsInput(self)) g_loadingStick(self,e);
+        }
+        void HookedLoadingAdvance(RE::IMenu* menu,float dt,std::uint64_t time) {
+            auto* loading=static_cast<RE::LoadingMenu*>(menu);
+            const auto epoch=g_loadingEpoch.load();
+            auto* input=static_cast<RE::BSInputEventUser*>(loading);
+            const auto owned=[&] {
+                return g_nativeLoading.load()&&g_loadingPreview.load()&&
+                    g_loadingEpoch.load()==epoch&&g_loadingInputOwner.load()==input&&menu->OnStack();
+            };
+            const bool capture=owned()&&TouchInput::LoadingCapture(epoch);
+            if(capture) {
+                // Native auto-rotation re-enables after its normal idle timeout.
+                loading->lastUserInteractTime=time;loading->autoRotate=false;
+            }
+            const bool oldScope=g_suppressLoadingMousePoll;
+            g_suppressLoadingMousePoll=capture;
+            g_loadingAdvance(menu,dt,time);
+            g_suppressLoadingMousePoll=oldScope;
+            if(!owned()) return;
+            const auto motion=TouchInput::TakeLoadingMotion(epoch);
+            if(!loading->foregroundModel||!loading->loadScreenShown||loading->numFrames<2) return;
+            const auto size=TouchInput::GetClientSize();
+            if(!std::isfinite(size.h)||size.h<=0.f) return;
+            if(motion.rotate!=0&&loading->allowRotation)
+                g_loadingNativeApi.rotate(loading,std::clamp(-motion.rotate*4.f/size.h,-.8f,.8f));
+            if((motion.panX!=0||motion.panY!=0)&&owned()) {
+                const RE::NiPoint2 delta{std::clamp(motion.panX*2.f/size.h,-.3f,.3f),
+                    std::clamp(-motion.panY*2.f/size.h,-.3f,.3f)};
+                g_loadingNativeApi.pan(loading,delta);
+            }
+            if(motion.zoom!=0&&owned()&&loading->foregroundModel&&
+                std::isfinite(loading->minZoom)&&std::isfinite(loading->maxZoom)&&std::isfinite(loading->currentZoom)&&
+                loading->minZoom<loading->maxZoom) {
+                const float change=(loading->maxZoom-loading->minZoom)*motion.zoom*.65f;
+                g_loadingNativeApi.zoom(loading,std::clamp(loading->currentZoom+change,loading->minZoom,loading->maxZoom)-loading->currentZoom);
+            }
+        }
+        bool ArmNativeLoading(RE::IMenu* menu) {
+            if(!Config::Get().nativeLoadingMotion) return false;
+            if(g_loadingAdvance&&g_loadingStick&&g_originalLoadingKeyPoll) return true;
+            const auto api=NativeRuntime::ResolveLoading();
+            if(!api||!menu) return false;
+            auto* input=static_cast<RE::BSInputEventUser*>(menu);
+            const auto* vt=*reinterpret_cast<const std::uintptr_t* const*>(menu);
+            const auto* ivt=*reinterpret_cast<const std::uintptr_t* const*>(input);
+            if(reinterpret_cast<std::uintptr_t>(vt)!=api.vtable||vt[4]!=api.advance||ivt[4]!=api.stick) return false;
+            auto* slot=reinterpret_cast<std::uintptr_t*>(api.keySlot);
+            auto* user32=::GetModuleHandleW(L"user32.dll");
+            const auto exported=user32?reinterpret_cast<std::uintptr_t>(::GetProcAddress(user32,"GetAsyncKeyState")):0;
+            if(!exported||*slot!=exported) return false; // never overwrite another import hook
+            g_loadingNativeApi=api;
+            g_originalLoadingKeyPoll=reinterpret_cast<KeyPollFn>(exported);
+            const auto replacement=reinterpret_cast<std::uintptr_t>(&ScopedLoadingKeyPoll);
+            REL::WriteSafe(slot,&replacement,sizeof(replacement));
+            g_loadingStick=Hooks::PatchVfunc<LoadingStickFn>(input,4,&HookedLoadingStick,g_loadingStick);
+            g_loadingAdvance=Hooks::PatchVfunc<Advance_t>(menu,4,&HookedLoadingAdvance,g_loadingAdvance);
+            return g_loadingAdvance&&g_loadingStick;
+        }
 		bool      g_turning = false;  // a finger is turning the lock
 		float     g_lockTarget = 0;   // how far the turning finger(s) say the lock should be turned (deg)
 
@@ -1799,7 +1877,7 @@ namespace Menus
 			// prompts to keyboard and mouse); the plugin does the tap itself.
 			const auto top=TopTouchMenu();
             const bool nativeLock=top.name=="LockpickingMenu" && !Config::Get().lockpickTouch;
-            if (a_queue && !nativeLock && (g_loadingPreview.load() || (ControllerStyle() && TouchInput::FingerActive(Config::Get().touchHoldMs) && (AnyTouchMenuOpen() || g_modalBlocked.load())))) {
+            if (a_queue && !nativeLock && ((g_loadingPreview.load()&&(!g_nativeLoading.load()||TouchInput::LoadingCapture(g_loadingEpoch.load()))) || (ControllerStyle() && TouchInput::FingerActive(Config::Get().touchHoldMs) && (AnyTouchMenuOpen() || g_modalBlocked.load())))) {
 				InputBlock::CallWithoutMouse(g_uiInput, a_this, a_queue);
 				return;
 			}
@@ -1845,6 +1923,7 @@ namespace Menus
                     REX::INFO("input route: {} {}",name,a_event.opening?"open":"close");
 				if(name=="LoadingMenu") {
 					g_loadingPreview=false;
+                    g_nativeLoading=false;
                     g_loadingInputOwner=nullptr;
 					++g_loadingEpoch;
 					Pad::ClearLoading();
@@ -1856,6 +1935,8 @@ namespace Menus
                             if(menu) {
                                 auto* input=static_cast<RE::BSInputEventUser*>(menu.get());
                                 g_loadingInputOwner=input;
+                                g_nativeLoading=ArmNativeLoading(menu.get());
+                                REX::INFO("loading: native motion capability={}",g_nativeLoading.load());
                                 // Verified BSInputEventUser slots. Filter direct dispatch as
                                 // well as ShouldHandleEvent, only for this loading-menu instance.
                                 if(!g_loadingAccept) g_loadingAccept=Hooks::PatchVfunc<LoadingAccept_t>(input,1,&LoadingAccept,g_loadingAccept);
@@ -1988,6 +2069,7 @@ namespace Menus
 		return g_loadingPreview.load();
 	}
 
+	bool NativeLoadingActive() {return g_nativeLoading.load()&&g_loadingPreview.load();}
 	bool StartMenuOpen() {return g_startMenuOpen.load();}
     bool AnyTouchMenuOpen()
 	{
