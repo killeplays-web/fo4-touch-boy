@@ -700,6 +700,11 @@ namespace Menus
         // sound, animation, pin damage and unlock decisions.
         NativeRuntime::LockFunctions g_nativeLock;
         std::atomic<bool> g_nativeLockReady{false};
+        std::atomic<bool> g_nativeLockInputReady{false};
+        using LockStickFn=void (*)(RE::BSInputEventUser*,const RE::ThumbstickEvent*);
+        using LockMouseFn=void (*)(RE::BSInputEventUser*,const RE::MouseMoveEvent*);
+        LockStickFn g_lockStick=nullptr;
+        LockMouseFn g_lockMouse=nullptr;
         RE::LockpickingMenu* g_nativeTurnOwner=nullptr;
         std::uint32_t g_nativeTurnEpoch=0;
         void VerifyNativeLock() {
@@ -716,7 +721,8 @@ namespace Menus
             });
         }
         bool NativeAngleLock() {
-            return g_nativeLockReady.load(std::memory_order_acquire)&&Config::Get().anchorLockControls&&Config::Get().nativeAngleCalls;
+            return g_nativeLockReady.load(std::memory_order_acquire)&&g_nativeLockInputReady.load(std::memory_order_acquire)&&
+                Config::Get().anchorLockControls&&Config::Get().nativeAngleCalls;
         }
         // Publish a bounded, menu-specific target from the input processor.
         // Only the existing native AdvanceMovie hook applies native movement.
@@ -740,6 +746,34 @@ namespace Menus
                 LockTouchPolicy::Lease(lock->OnStack(),TouchInput::FingerActive(0),TouchInput::NowMs(),
                     request.issued,request.epoch,g_transition.load()) && TopTouchMenu().menu==lock &&
                 lock->modelsInit && !lock->animating && !lock->menuCleanedUp && !lock->tutorialMenuOpening;
+        }
+        bool SuppressLockMotion(RE::BSInputEventUser* self) {
+            if(!NativeAngleLock()) return false;
+            const auto request=ReadLockPose();
+            if(!request.owner||static_cast<RE::BSInputEventUser*>(request.owner)!=self) return false;
+            return ValidLockPose(request,request.owner);
+        }
+        void HookedLockStick(RE::BSInputEventUser* self,const RE::ThumbstickEvent* e) {
+            if(!SuppressLockMotion(self)) g_lockStick(self,e);
+        }
+        void HookedLockMouse(RE::BSInputEventUser* self,const RE::MouseMoveEvent* e) {
+            if(!SuppressLockMotion(self)) g_lockMouse(self,e);
+        }
+        void VerifyLockInput(RE::LockpickingMenu* lock) {
+            static std::once_flag once;
+            std::call_once(once,[lock]{
+                if(!g_nativeLockReady.load(std::memory_order_acquire)) return;
+                auto* input=static_cast<RE::BSInputEventUser*>(lock);
+                auto* vt=*reinterpret_cast<std::uintptr_t**>(input);
+                if(!NativeRuntime::LockInputEntries(vt[4],vt[6])) {
+                    REX::WARN("lockpick: native input entries changed; using feedback fallback");
+                    return;
+                }
+                g_lockStick=Hooks::PatchVfunc<LockStickFn>(input,4,&HookedLockStick,g_lockStick);
+                g_lockMouse=Hooks::PatchVfunc<LockMouseFn>(input,6,&HookedLockMouse,g_lockMouse);
+                g_nativeLockInputReady.store(g_lockStick&&g_lockMouse,std::memory_order_release);
+                REX::INFO("lockpick: native motion ownership installed={}",g_nativeLockInputReady.load());
+            });
         }
         void PublishLockPose(RE::LockpickingMenu* lock,std::uint32_t epoch) {
             if(!Config::Get().enabled || !Config::Get().lockpickTouch || g_lockFingers.empty() ||
@@ -791,7 +825,7 @@ namespace Menus
 			}
 			g_turning = turning;
 			if (!turning) {
-                if(!UseNativeLockPad()) a_lock->turningLock = false;
+                if(!NativeAngleLock()&&!UseNativeLockPad()) a_lock->turningLock = false;
                 else Pad::ClearLock();
 			}
 			REX::INFO("lockpick: {} -> {} (lockAngle {:.2f}, pickAngle {:.2f})", a_why,
@@ -820,7 +854,7 @@ namespace Menus
                     f.pivotX=cx;f.pivotY=cy;f.clientHeight=size.h;
 					const float lockRadius = cfg.lockRadius * size.h;
 					const float screenPin=LockTouchPolicy::ScreenPin(lock->pickAngle);
-                    const float fromPin=std::abs(Wrap(angle-screenPin));
+                    float fromPin=std::abs(Wrap(angle-screenPin));
                     bool pinOwned=false,lockOwned=false;
                     for(const auto& [id,other]:g_lockFingers) {
                         if(id==a_event.id) continue;
@@ -835,11 +869,11 @@ namespace Menus
                     if(meshLog) ++meshLogs;
                     const int surface=ready&&cfg.lockMeshPicking?
                         ScreenMap::LockMeshPick(lock,a_event.x,a_event.y,size.w,size.h,pinOwned,lockOwned,cx,cy,meshLog):0;
-                    if(surface) {
-                        f.pivotX=cx;f.pivotY=cy;
-                        const float sx=a_event.x-cx,sy=a_event.y-cy;
-                        dist=std::hypot(sx,sy);angle=std::atan2(sx,-sy)*180.f/std::numbers::pi_v<float>;
-                    }
+                    // Preserve a recovered pivot even without CPU triangle data.
+                    f.pivotX=cx;f.pivotY=cy;
+                    const float sx=a_event.x-cx,sy=a_event.y-cy;
+                    dist=std::hypot(sx,sy);angle=std::atan2(sx,-sy)*180.f/std::numbers::pi_v<float>;
+                    fromPin=std::abs(Wrap(angle-screenPin));
                     const auto role=!ready?Role::none:surface==2?Role::pin:surface==3?Role::lock:surface==1?Role::none:
                         LockTouchPolicy::FallbackGrip(dist,size.h,angle,fromPin,cfg.lockRadius,cfg.pinHitDeg,pinOwned,lockOwned);
                     if(role==LockTouchPolicy::Role::pin) {
@@ -854,8 +888,7 @@ namespace Menus
                     if(f.role==LockRole::kLock&&f.turning) UpdateTurning(lock,"cylinder regrab");
 					if (g_lockLogs < (cfg.logInput?200:32)) {
 						++g_lockLogs;
-						float cx, cy;
-						LockCentre(lock, cx, cy);
+						const float cx=f.pivotX,cy=f.pivotY;
 						REX::INFO("lockpick: finger {} down at ({}, {}): {:.1f} deg, {:.0f} px from lock centre ({:.0f}, {:.0f}); "
 								  "pin screen {:.2f} native {:.2f} deg ({:.1f} away), lock radius {:.0f} px -> {}",
 							a_event.id, a_event.x, a_event.y, angle, dist, cx, cy, screenPin,lock->pickAngle, fromPin, lockRadius,
@@ -917,9 +950,10 @@ namespace Menus
 		// Per frame while lockpicking: long presses need time to pass, and the turn is held every frame.
 		void HookedLockAdvance(RE::IMenu* a_menu, float a_delta, std::uint64_t a_time)
 		{
+            auto* lock = static_cast<RE::LockpickingMenu*>(a_menu);
             VerifyNativeLock();
+            VerifyLockInput(lock);
             if(a_menu->OnStack()) ProcessTouch(false,a_menu);
-			auto* lock = static_cast<RE::LockpickingMenu*>(a_menu);
             const auto request=ReadLockPose();
             const bool valid=ValidLockPose(request,lock);
             const bool turn=valid && request.turnOwned;
@@ -929,7 +963,9 @@ namespace Menus
             const bool direct=NativeAngleLock();
             bool pin=valid&&request.pinOwned&&!turn&&!lock->turningLock;
             const auto epoch=g_transition.load();
-            const bool ready=a_menu->OnStack()&&TopTouchMenu().menu==lock&&lock->modelsInit&&
+            auto* main=RE::Main::GetSingleton();
+            const bool ready=main&&main->threadID==::GetCurrentThreadId()&&
+                a_menu->OnStack()&&TopTouchMenu().menu==lock&&lock->modelsInit&&
                 !lock->animating&&!lock->menuCleanedUp&&!lock->tutorialMenuOpening;
             if(g_nativeTurnOwner!=lock||g_nativeTurnEpoch!=epoch) g_nativeTurnOwner=nullptr;
             if(direct) {
@@ -956,6 +992,7 @@ namespace Menus
                         // limit and sound state. It scales by speed*frameDelta.
                         // Once initialized, signed native cylinder increments
                         // support reverse motion without the spring/joystick loop.
+                        if(g_nativeTurnOwner!=lock&&lock->turningLock) g_nativeLock.turnInput(lock,0.f);
                         if(!lock->turningLock) {
                             if(move>.005f) {
                                 const float input=move/(speed*dt);

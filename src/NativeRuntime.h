@@ -72,6 +72,14 @@ namespace NativeRuntime {
             return address&&std::memcmp(reinterpret_cast<const void*>(address),signature,N)==0;
         }
     };
+    // Secondary input slots, including the turningLock guard.
+    inline bool LockInputEntries(std::uintptr_t stick,std::uintptr_t mouse) noexcept {
+        const auto image=Image::Current();
+        constexpr unsigned char entry[]{0x48,0x89,0x5c,0x24,0x08,0x57,0x48,0x83,0xec,0x20,0x80,0xb9,0xa2,0x01,0x00,0x00};
+        return image&&stick==image.Address(0x106b3d0,sizeof(entry),Access::code)&&
+            mouse==image.Address(0x106b480,sizeof(entry),Access::code)&&
+            image.Match(0x106b3d0,entry)&&image.Match(0x106b480,entry);
+    }
     using LockAngleFn=void (*)(RE::LockpickingMenu*,float);
     struct LockFunctions {
         LockAngleFn pin{},turnInput{},cylinder{};

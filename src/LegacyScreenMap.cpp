@@ -538,7 +538,9 @@ namespace LegacyScreenMap
         if(!cam) {
             // Renderer names are candidates only, not proof of ownership.
             // Inspect all known attachment roots; don't borrow the world camera.
-            const char* names[]{menu->customRendererName.c_str(),"LockpickingMenu","Lockpicking","Lockpick","LockPicking"};
+            // Native lock setup (0x106bbdc -> 0x1a87760) creates LockpickingMenu3D,
+            // then attaches lockRoot via 0xa3a990 (renderer +0x80).
+            const char* names[]{"LockpickingMenu3D",menu->customRendererName.c_str(),"LockpickingMenu","Lockpicking","Lockpick","LockPicking"};
             for(const auto* name:names) {
                 if(!name||!*name) continue;
                 auto* r=RE::Interface3D::Renderer::GetByName(RE::BSFixedString{name});
@@ -558,14 +560,14 @@ namespace LegacyScreenMap
             if(log) REX::INFO("lock mesh fallback: camera={} pinFound={} lockFound={} visited={} capped={} ambiguous={}",cam!=nullptr,q.pin!=nullptr,q.body!=nullptr,q.visited,q.capped,q.ambiguous);
             return 0;
         }
+        Screen2D pivot{};
+        if(Project(cam,q.body->parent?q.body->parent->world.translate:q.body->world.translate,pivot)&&pivot.x>.05f&&pivot.x<.95f&&pivot.y>.05f&&pivot.y<.95f) {cx=pivot.x*w;cy=pivot.y*h;}
         LockProjection pin{cam,{x,y},w,h},body{cam,{x,y},w,h};
         ProjectLockTree(q.pin,nullptr,pin);ProjectLockTree(q.body,q.pin,body);
         if(pin.failed||body.failed||!pin.any||!body.any) {
             if(log) REX::INFO("lock mesh fallback: pin geometry={} body geometry={} pin failed={} body failed={}",pin.any,body.any,pin.failed,body.failed);
             return 0;
         }
-        Screen2D pivot{};
-        if(Project(cam,q.body->parent?q.body->parent->world.translate:q.body->world.translate,pivot)&&pivot.x>.05f&&pivot.x<.95f&&pivot.y>.05f&&pivot.y<.95f) {cx=pivot.x*w;cy=pivot.y*h;}
         const int result=MeshPicking::LockSurface(pin.distance2,body.distance2,std::clamp(h*.065f,20.f,90.f),pinOwned,lockOwned);
         if(log) REX::INFO("lock mesh: pin distance={:.1f}px cylinder distance={:.1f}px vertices={} result={} pivot=({:.1f},{:.1f})",std::sqrt(pin.distance2),std::sqrt(body.distance2),pin.vertices+body.vertices,result,cx,cy);
         return result;
