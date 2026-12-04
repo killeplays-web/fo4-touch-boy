@@ -114,6 +114,12 @@ static void LoadingDragOnly()
     CHECK(LockTouchPolicy::Classify(320,800,-.4f,24.3f,.3f,22,false,false)==Role::pin);
     CHECK(LockTouchPolicy::Classify(355,800,19.3f,12.9f,.3f,22,false,false)==Role::pin);
     CHECK(LockTouchPolicy::Classify(375,800,-66.1f,72.5f,.3f,22,false,false)==Role::none);
+    PreviewMotion::WorldDelta pan{};
+    CHECK(PreviewMotion::ScreenToWorld({2,0,0},{0,-4,0},{.2f,.4f},pan));
+    CHECK(std::abs(pan.x-.1f)<1e-5f && std::abs(pan.y+.1f)<1e-5f && pan.z==0);
+    CHECK(!PreviewMotion::ScreenToWorld({1,0,0},{2,0,0},{.1f,.1f},pan));
+    CHECK(PreviewMotion::PanCoordinate(.5f,.2f)>.69f);
+    CHECK(PreviewMotion::PanCoordinate(.98f,.1f)==.98f);
     using PM=PreviewMotion::InspectPairMode;
     CHECK(PreviewMotion::InspectPair({-10,0},{10,0},{100,0},20)==PM::pinch);
     CHECK(PreviewMotion::InspectPair({0,0},{20,0},{100,0},30)==PM::undecided);

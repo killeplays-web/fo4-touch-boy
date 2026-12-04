@@ -61,6 +61,7 @@ namespace Config
 		bool                  showTouchProbe{ false }; // visualize mapped stage coordinate
 		bool                  loadingModelTouch{ true };
 		bool                  examineModelTouch{ true };
+		bool                  inspectPan{true};
 		bool                  experimentalNativePreview{ false };
 		bool                  directExamineRotation{ false };
 		float                 examineRotationGain{ 0.012f };

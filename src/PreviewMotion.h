@@ -21,6 +21,23 @@ namespace PreviewMotion {
         return 1.f-.62f*t;
     }
     struct Delta {float x{},y{};};
+    struct WorldDelta {float x{},y{},z{};};
+    // Minimum-norm world displacement for a desired projected offset.
+    // The two rows of the local projection Jacobian are measured from
+    // the live camera; no assumed right/up axes or fixed FOV.
+    inline bool ScreenToWorld(WorldDelta u,WorldDelta v,Delta wanted,WorldDelta& out) noexcept {
+        auto dot=[](WorldDelta a,WorldDelta b){return a.x*b.x+a.y*b.y+a.z*b.z;};
+        const float uu=dot(u,u),vv=dot(v,v),uv=dot(u,v);
+        const float det=uu*vv-uv*uv;
+        if(!std::isfinite(det)||uu<=0||vv<=0||det<=uu*vv*1e-5f) return false;
+        const float a=(vv*wanted.x-uv*wanted.y)/det,b=(uu*wanted.y-uv*wanted.x)/det;
+        out={a*u.x+b*v.x,a*u.y+b*v.y,a*u.z+b*v.z};
+        return std::isfinite(out.x)&&std::isfinite(out.y)&&std::isfinite(out.z);
+    }
+    inline float PanCoordinate(float base,float delta) noexcept {
+        if(!std::isfinite(base)||!std::isfinite(delta)) return base;
+        return std::clamp(base+delta,std::min(base,.06f),std::max(base,.94f));
+    }
     // Aggregate relative displacement, not a synthetic absolute mouse position.
     // Bound each dispatch so a delayed batch cannot spin the preview wildly.
     class Batch {
