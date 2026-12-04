@@ -2626,13 +2626,14 @@ package
                     if(!slide || !navAllowed() || confirmationState()) return false;
                     var trackRoot:Object=menuRoot();
                     var trackPage:DisplayObjectContainer=currentPipboyPage();
+                    if(Math.abs(a_dx)<.0001) return slide.neutral(trackRoot,trackPage,a_dy!=0);
                     if(a_dy!=0 && nativeMainBoundary(trackRoot,a_dx<0?1:-1)) {
-                        slide.reset();return false;
+                        slide.neutral(trackRoot,trackPage,true);return false;
                     }
                     if(a_dy==0 && pipboyTabsCompatibility) {
                         var trackRoute:Object=subRoute(trackRoot,trackPage,a_dx<0?1:-1);
                         // Do not translate/clip a mod-owned shared page.
-                        if(!trackRoute.exact) {slide.cancel();return false;}
+                        if(!trackRoute.exact) {slide.neutral(trackRoot,trackPage,false);return false;}
                     }
                     return slide.track(trackRoot,trackPage,a_dy!=0,a_dx);
                 }

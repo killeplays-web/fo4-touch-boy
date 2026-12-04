@@ -230,6 +230,16 @@ package {
                 t.adjBitmap.x=(previous.dir+amount)*t.region.width;
             modelOffset(t.current,amount);
         }
+        // Return to the origin without abandoning a still-owned raw gesture.
+        // No new tracking object or mask is created on a neutral/virtual route.
+        public function neutral(root:Object,page:DisplayObject,main:Boolean):Boolean {
+            try {
+                if(!finishAllowed(root,page,main)) {if(tracking) cancel();return false;}
+                if(tracking.adjHolder) tracking.adjHolder.visible=false;
+                applyTracking(tracking,0);return true;
+            } catch(e:Error) {cancel();return false;}
+            return false;
+        }
         public function releaseBack():void {
             if(!tracking) {cancel();return;}
             if(tracking.returning) return;
@@ -254,10 +264,16 @@ package {
                 var x:Point=layer.globalToLocal(p.localToGlobal(new Point(1,0)));
                 var y:Point=layer.globalToLocal(p.localToGlobal(new Point(0,1)));
                 var m:Matrix=new Matrix(x.x-o.x,x.y-o.y,y.x-o.x,y.y-o.y,o.x-r.x,o.y-r.y);
+                var started:int=getTimer();
                 data=new BitmapData(int(r.width),int(r.height),true,0);
                 data.draw(p,m,null,null,new Rectangle(0,0,r.width,r.height),true);
                 var nonempty:Rectangle=data.getColorBoundsRect(0xff000000,0,false);
                 if(!nonempty || nonempty.width<2 || nonempty.height<2) throw new Error("empty capture");
+                var cost:int=getTimer()-started;
+                // GFx's synchronous texture mapping may stall the advance thread.
+                // One slow attempt disables captures for this bridge lifetime.
+                if(cost>24) throw new Error("capture budget exceeded: "+cost+" ms");
+                log("capture "+int(r.width)+"x"+int(r.height)+" "+cost+" ms");
                 return data;
             } catch(e:Error) {
                 if(data) data.dispose();
@@ -286,7 +302,12 @@ package {
                     destination:main?(expectedIndex>=0?expectedIndex:old.main+direction):-1};
                 if(snapshots && !captureFailed) {
                     job.data=capture(page,r);
-                    if(job.data && old.main==1) job.stamp=inventoryStamp(root);
+                    if(job.data) {
+                        // Main-page transforms must still be restored before
+                        // unload; the outgoing bitmap retains the drag offset.
+                        if(main) job.fromAmount=amount;
+                        if(old.main==1) job.stamp=inventoryStamp(root);
+                    }
                 }
                 // Retain the release displacement during the bounded native
                 // request. Never change selected indices to obtain a preview.
@@ -414,9 +435,15 @@ package {
                     // cache. At most two pixel buffers exist (cached + current capture).
                     if(j.data) {
                         forgetPrevious();
-                        previous={root:root,from:current,toMain:j.old.main,main:j.main,dir:-j.dir,
-                            region:j.region.clone(),data:j.data,saved:now,stamp:j.stamp?j.stamp:inventoryStamp(root)};
-                        j.data=null;
+                        // A jump across multiple tabs is not an adjacent page.
+                        // Cache only a real neighboring native route; never
+                        // preview STAT as the neighbor of MAP, for example.
+                        var delta:int=j.main?current.main-j.old.main:current.sub-j.old.sub;
+                        if(delta==j.dir) {
+                            previous={root:root,from:current,toMain:j.old.main,main:j.main,dir:-j.dir,
+                                region:j.region.clone(),data:j.data,saved:now,stamp:j.stamp?j.stamp:inventoryStamp(root)};
+                            j.data=null;
+                        }
                     }
                     cancel();
                 }

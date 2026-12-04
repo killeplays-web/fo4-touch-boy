@@ -1084,17 +1084,23 @@ namespace Menus
                     Bridge::ToStage(top.menu,TuneFor(top.name).menuW,TuneFor(top.name).menuH,p.x,p.y);
             };
             if(!g_navOwned.empty()) {
-                if(e.type==TouchInput::Type::kDown) {g_navOwned.insert(e.id);g_navBad=true;g_navPair.bad=true;return true;}
+                if(e.type==TouchInput::Type::kDown) {
+                    g_navOwned.insert(e.id);g_navBad=true;g_navPair.bad=true;
+                    Bridge::Send(top.menu,"slideCancel",0,0,0,0,0,0,0,0);
+                    return true;
+                }
                 if(!g_navOwned.contains(e.id)) return true;
                 MobileSwipe::Point p{e.x,e.y};
                 int direction=0;
-                if(e.type==TouchInput::Type::kMove) {
+                if(e.type==TouchInput::Type::kMove || e.type==TouchInput::Type::kUp) {
                     g_navPair.Move(e.id,p);
-                    if(Config::Get().slideEnabled && Config::Get().slideFollow && !g_navBad && size.w>0) {
+                    if(Config::Get().slideEnabled && Config::Get().slideFollow && !g_navBad && !g_navPair.bad && size.w>0) {
                         const auto a=MobileSwipe::Delta(g_navPair.last[0],g_navPair.start[0]);
                         const auto b=MobileSwipe::Delta(g_navPair.last[1],g_navPair.start[1]);
-                        if(MobileSwipe::Direction(a,b)) Bridge::Send(top.menu,"slideTrack",0,0,(a.x+b.x)*.5f/size.w,1,0,0,0,0);
-                        else Bridge::Send(top.menu,"slideCancel",0,0,0,0,0,0,0,0);
+                        float x=0;
+                        const auto visual=MobileSwipe::VisualDelta(a,b,x);
+                        if(visual!=MobileSwipe::PairVisual::hold)
+                            Bridge::Send(top.menu,"slideTrack",0,0,x/size.w,1,0,0,0,0);
                     }
                 }
                 if(e.type==TouchInput::Type::kUp) {
@@ -1163,17 +1169,19 @@ namespace Menus
                     g_gestures.Reset();Pad::ClearPrompt();g_screenGestureValid=false;
                     g_singleCommitted=true;g_singleStep=now;g_singleStepMs=e.ms;
                     const int dir=MobileSwipe::SingleDirection(d);
-                    g_singleTracking=Config::Get().slideEnabled && Config::Get().slideFollow && e.type!=TouchInput::Type::kUp && size.w>0 &&
-                        Bridge::Send(top.menu,"slideTrack",0,0,d.x/size.w,0,0,0,0,0);
+                    // Own the entire horizontal contact even if a virtual tab
+                    // cannot be animated. Commit only its final direction.
+                    g_singleTracking=Config::Get().slideEnabled && Config::Get().slideFollow && e.type!=TouchInput::Type::kUp && size.w>0;
+                    if(g_singleTracking) Bridge::Send(top.menu,"slideTrack",0,0,d.x/size.w,0,0,0,0,0);
                     if(!g_singleTracking && Bridge::Send(top.menu,"subSwipe",0,0,float(dir),0,0,0,0,0) && Config::Get().logInput)
                         REX::INFO("navigation: raw single subtab swipe {}",dir);
                 } else if(g_singleTracking) {
                     if(!g_singleTrackCanceled && e.type==TouchInput::Type::kUp) {
-                        Bridge::Send(top.menu,"slideFinish",0,0,float(MobileSwipe::SingleDirection(d)),0,0,0,0,0);
-                    } else if(!g_singleTrackCanceled && size.w>0 &&
-                        !Bridge::Send(top.menu,"slideTrack",0,0,d.x/size.w,0,0,0,0,0)) {
-                        g_singleTrackCanceled=true;
-                        Bridge::Send(top.menu,"slideCancel",0,0,0,0,0,0,0,0);
+                        const int dir=MobileSwipe::SingleDirection(d);
+                        if(dir && size.w>0) Bridge::Send(top.menu,"slideTrack",0,0,d.x/size.w,0,0,0,0,0);
+                        Bridge::Send(top.menu,"slideFinish",0,0,float(dir),0,0,0,0,0);
+                    } else if(!g_singleTrackCanceled && size.w>0) {
+                        Bridge::Send(top.menu,"slideTrack",0,0,d.x/size.w,0,0,0,0,0);
                     }
                 } else if(g_singleCommitted && PreviewMotion::RepeatNativeSwipe(Config::Get().continuousTabSwipe,Config::Get().slideEnabled,Config::Get().slideFollow) && e.ms-g_singleStepMs>=100) {
                     const int dir=MobileSwipe::SingleDirection(MobileSwipe::Delta(now,g_singleStep),100.f);

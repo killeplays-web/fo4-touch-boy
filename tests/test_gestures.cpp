@@ -403,6 +403,14 @@ static void MobileNavigation()
     CHECK(Direction({80,5},{10,8},55)==0);
     CHECK(Direction({80,80},{90,90},55)==0);
     CHECK(Direction({80,5},{180,8},55)==0);
+    float visualX=0;
+    CHECK(VisualDelta({-3,0},{-4,1},visualX)==PairVisual::neutral && visualX==0);
+    CHECK(VisualDelta({-18,0},{-10,0},visualX)==PairVisual::track && visualX==-14);
+    CHECK(VisualDelta({-50,0},{-10,0},visualX)==PairVisual::hold);
+    CHECK(VisualDelta({-20,0},{20,0},visualX)==PairVisual::hold);
+    CHECK(VisualDelta({12,1},{16,1},visualX)==PairVisual::track && visualX==14);
+    CHECK(Direction({-18,0},{-10,0})==0); // preview is not a commit
+    CHECK(VisualDelta({std::numeric_limits<float>::infinity(),0},{20,0},visualX)==PairVisual::hold);
     Pair p;
     p.Begin(1,{200,200},100);
     CHECK(p.Join(2,{300,200},160));

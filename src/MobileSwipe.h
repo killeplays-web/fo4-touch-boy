@@ -48,6 +48,18 @@ namespace MobileSwipe
             std::abs(a.y-b.y)>std::max(48.f,.85f*std::max(ax,bx))) return 0;
         return a.x<0?1:-1;
     }
+    // Rendering tolerance is deliberately independent of the release threshold.
+    // WM_POINTER delivers the two contacts separately; an incoherent sample
+    // holds the last coherent visual position instead of resetting the page.
+    enum class PairVisual { hold, neutral, track };
+    inline PairVisual VisualDelta(Point a,Point b,float& x) {
+        x=0.f;
+        if(!Valid(a)||!Valid(b)) return PairVisual::hold;
+        if(Length(a)<8.f && Length(b)<8.f) return PairVisual::neutral;
+        if(!Direction(a,b,8.f)) return PairVisual::hold;
+        x=(a.x+b.x)*.5f;
+        return PairVisual::track;
+    }
     struct Pair {
         std::uint32_t id[2]{},started{},joined{},firstUp{};
         Point start[2]{},last[2]{};
