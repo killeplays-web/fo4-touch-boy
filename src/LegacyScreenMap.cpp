@@ -17,6 +17,8 @@
 
 #include <RE/B/BSSceneGraph.h>
 #include <RE/B/BSGeometry.h>
+#include <RE/I/Interface3D.h>
+#include <RE/L/LockpickingMenu.h>
 #include <algorithm>
 
 #include <cctype>
@@ -442,6 +444,105 @@ namespace LegacyScreenMap
         }
     }
 
+    namespace {
+        struct LockTree {RE::NiAVObject* pin{};RE::NiAVObject* body{};unsigned visited{};bool capped{};};
+        void FindLockNodes(RE::NiAVObject* obj,const void* pin,const void* body,LockTree& q,bool log,unsigned depth=0) {
+            if(!obj) return;
+            if(depth>32||++q.visited>512) {q.capped=true;return;}
+            if(static_cast<const void*>(obj)==pin) q.pin=obj;
+            if(static_cast<const void*>(obj)==body) q.body=obj;
+            if(log&&q.visited<=48) REX::INFO("lock mesh node {} '{}' geom={} pinIdentity={} lockIdentity={}",depth,obj->GetName().c_str(),obj->IsGeometry()!=nullptr,obj==q.pin,obj==q.body);
+            if(auto* n=obj->IsNode()) for(auto& child:n->children) {
+                FindLockNodes(child.get(),pin,body,q,log,depth+1);if(q.capped) break;
+            }
+        }
+        bool Descendant(RE::NiAVObject* obj,RE::NiAVObject* root) {
+            for(unsigned i=0;obj&&i<48;++i,obj=obj->parent) if(obj==root) return true;
+            return false;
+        }
+        struct LockProjection {
+            RE::NiCamera* cam{};MeshPicking::Point2 finger{};float w{},h{};
+            unsigned nodes{},vertices{},triangles{};bool failed{},any{};
+            float distance2=std::numeric_limits<float>::infinity();
+        };
+        bool LockShape(RE::BSTriShape* tri,LockProjection& q) {
+            if(!tri||!tri->GetRTTI()||std::string_view(tri->GetRTTI()->GetName())!="BSTriShape"||
+                tri->skinInstance||tri->vertexDesc.HasFlag(RE::BSGraphics::Vertex::VF_SKINNED)) return false;
+            const auto count=tri->numVertices;
+            const auto faces=tri->numTriangles;
+            if(!count||!faces||count>8192||faces>16384||q.vertices+count>12000||q.triangles+faces>20000) return false;
+            const auto* renderer=tri->rendererData;
+            RE::BSGraphics::TriShape rd{};
+            if(!CopyBytes(renderer,&rd,sizeof(rd))||rd.vertexDesc.desc!=tri->vertexDesc.desc) return false;
+            auto desc=rd.vertexDesc;
+            const bool full=desc.HasFlag(RE::BSGraphics::Vertex::VF_FULLPREC);
+            const auto stride=desc.GetSize();
+            if(!desc.HasFlag(RE::BSGraphics::Vertex::VF_VERTEX)||stride<(full?12:6)||stride>64) return false;
+            const std::size_t bytes=std::size_t(stride)*count,indexCount=std::size_t(faces)*3,indexBytes=indexCount*sizeof(std::uint16_t);
+            BufferInfo vb{},ib{},va{},ia{};
+            if(!BufferState(rd.vertexBuffer,vb)||!BufferState(rd.indexBuffer,ib)||vb.size<bytes||ib.size<indexBytes) return false;
+            std::vector<std::uint8_t> raw(bytes);
+            std::vector<std::uint16_t> indices(indexCount);
+            if(!CopyBytes(vb.data,raw.data(),bytes)||!CopyBytes(ib.data,indices.data(),indexBytes)||
+                !BufferState(rd.vertexBuffer,va)||!BufferState(rd.indexBuffer,ia)||!(vb==va)||!(ib==ia)||
+                renderer!=tri->rendererData||count!=tri->numVertices||faces!=tri->numTriangles) return false;
+            const auto bound=tri->modelBound;
+            if(!std::isfinite(bound.fRadius)||bound.fRadius<=0) return false;
+            std::vector<MeshPicking::Point2> points(count);
+            const auto world=tri->world;
+            for(std::size_t n=0;n<count;++n) {
+                const auto* src=raw.data()+n*stride;
+                RE::NiPoint3 p{};
+                if(full) {float xyz[3];std::memcpy(xyz,src,12);p={xyz[0],xyz[1],xyz[2]};}
+                else {std::uint16_t xyz[3];std::memcpy(xyz,src,6);p={MeshPicking::Half(xyz[0]),MeshPicking::Half(xyz[1]),MeshPicking::Half(xyz[2])};}
+                if(!MeshPicking::Finite({p.x,p.y,p.z})||(p-bound.center).SqrLength()>std::pow(bound.fRadius*1.10f+.05f,2.f)) return false;
+                Screen2D s{};
+                if(!Project(q.cam,ToWorld(world,p),s)||std::abs(s.x)>8.f||std::abs(s.y)>8.f) return false;
+                points[n]={s.x*q.w,s.y*q.h};
+            }
+            for(auto n:indices) if(n>=count) return false;
+            for(std::size_t n=0;n<indices.size();n+=3)
+                q.distance2=std::min(q.distance2,MeshPicking::TriangleDistance2(q.finger,points[indices[n]],points[indices[n+1]],points[indices[n+2]]));
+            q.vertices+=count;q.triangles+=faces;q.any=true;return true;
+        }
+        void ProjectLockTree(RE::NiAVObject* obj,RE::NiAVObject* exclude,LockProjection& q,unsigned depth=0) {
+            if(!obj||obj==exclude||obj->GetAppCulled()||q.failed) return;
+            if(depth>32||++q.nodes>256) {q.failed=true;return;}
+            if(obj->IsGeometry()&&!LockShape(obj->IsTriShape(),q)) {q.failed=true;return;}
+            if(auto* n=obj->IsNode()) for(auto& child:n->children) {
+                ProjectLockTree(child.get(),exclude,q,depth+1);if(q.failed) break;
+            }
+        }
+    }
+    // Opaque model fields are compared only, never cast/dereferenced.
+    // 0 unavailable, 1 miss, 2 pin, 3 cylinder.
+    int LockMeshPick(RE::LockpickingMenu* menu,float x,float y,float w,float h,bool pinOwned,bool lockOwned,float& cx,float& cy,bool log) {
+        if(!menu||!menu->lockRoot||w<=0||h<=0||!std::isfinite(x)||!std::isfinite(y)) return 0;
+        auto* main=RE::Main::GetSingleton();
+        if(!main||main->threadID!=::GetCurrentThreadId()) return 0;
+        auto* root=menu->lockRoot.get();
+        auto* cam=SceneCamera(root);
+        if(!cam) {
+            auto* r=RE::Interface3D::Renderer::GetByName(menu->customRendererName);
+            if(r&&r->enabled&&r->screenAttachedElementRoot&&Descendant(root,r->screenAttachedElementRoot.get())) cam=r->nativeAspect.get();
+        }
+        LockTree q{};FindLockNodes(root,menu->pickModel,menu->lockModel,q,log);
+        if(!cam||q.capped||!q.pin||!q.body||q.pin==q.body||Descendant(q.body,q.pin)) {
+            if(log) REX::INFO("lock mesh fallback: camera={} pinIdentity={} lockIdentity={} visited={} capped={}",cam!=nullptr,q.pin!=nullptr,q.body!=nullptr,q.visited,q.capped);
+            return 0;
+        }
+        LockProjection pin{cam,{x,y},w,h},body{cam,{x,y},w,h};
+        ProjectLockTree(q.pin,nullptr,pin);ProjectLockTree(q.body,q.pin,body);
+        if(pin.failed||body.failed||!pin.any||!body.any) {
+            if(log) REX::INFO("lock mesh fallback: pin geometry={} body geometry={} pin failed={} body failed={}",pin.any,body.any,pin.failed,body.failed);
+            return 0;
+        }
+        Screen2D pivot{};
+        if(Project(cam,q.body->world.translate,pivot)&&pivot.x>.05f&&pivot.x<.95f&&pivot.y>.05f&&pivot.y<.95f) {cx=pivot.x*w;cy=pivot.y*h;}
+        const int result=MeshPicking::LockSurface(pin.distance2,body.distance2,std::clamp(h*.065f,20.f,90.f),pinOwned,lockOwned);
+        if(log) REX::INFO("lock mesh: pin distance={:.1f}px cylinder distance={:.1f}px vertices={} result={} pivot=({:.1f},{:.1f})",std::sqrt(pin.distance2),std::sqrt(body.distance2),pin.vertices+body.vertices,result,cx,cy);
+        return result;
+    }
     void BeginFrame() { g_mesh.tried=false;g_mesh.available=false;g_mesh.root=nullptr; }
     void ReleaseScratch() {g_mesh=MeshSnapshot{};}
     // 0 unavailable, 1 genuine mesh miss, 2 hit. A genuine miss must not

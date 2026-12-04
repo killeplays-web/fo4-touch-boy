@@ -814,9 +814,21 @@ namespace Menus
                         pinOwned|=other.role==LockRole::kPin;
                         lockOwned|=other.role==LockRole::kLock;
                     }
-                    const auto role=lock->modelsInit && !lock->animating && !lock->menuCleanedUp &&
-                        !lock->tutorialMenuOpening && std::isfinite(lock->pickAngle)?
-                        LockTouchPolicy::Classify(dist,size.h,angle,fromPin,cfg.lockRadius,cfg.pinHitDeg,pinOwned,lockOwned):LockTouchPolicy::Role::none;
+                    using Role=LockTouchPolicy::Role;
+                    const bool ready=lock->modelsInit && !lock->animating && !lock->menuCleanedUp &&
+                        !lock->tutorialMenuOpening && std::isfinite(lock->pickAngle);
+                    static unsigned meshLogs=0;
+                    const bool meshLog=ready&&cfg.lockMeshPicking&&meshLogs<(cfg.logInput?12u:4u);
+                    if(meshLog) ++meshLogs;
+                    const int surface=ready&&cfg.lockMeshPicking?
+                        ScreenMap::LockMeshPick(lock,a_event.x,a_event.y,size.w,size.h,pinOwned,lockOwned,cx,cy,meshLog):0;
+                    if(surface) {
+                        f.pivotX=cx;f.pivotY=cy;
+                        const float sx=a_event.x-cx,sy=a_event.y-cy;
+                        dist=std::hypot(sx,sy);angle=std::atan2(sx,-sy)*180.f/std::numbers::pi_v<float>;
+                    }
+                    const auto role=!ready?Role::none:surface==2?Role::pin:surface==3?Role::lock:surface==1?Role::none:
+                        LockTouchPolicy::Classify(dist,size.h,angle,fromPin,cfg.lockRadius,cfg.pinHitDeg,pinOwned,lockOwned);
                     if(role==LockTouchPolicy::Role::pin) {
                         f.role=LockRole::kPin;f.startAngle=angle;f.lastAngle=angle;f.startPick=screenPin;
                         f.grab.Begin(angle,screenPin);f.grab.rebase=dist<.10f*size.h;

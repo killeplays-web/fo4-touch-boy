@@ -38,6 +38,24 @@ namespace MeshPicking
         }
         return true;
     }
+    struct Point2 {float x{},y{};};
+    inline float SegmentDistance2(Point2 p,Point2 a,Point2 b) {
+        const float dx=b.x-a.x,dy=b.y-a.y,l=dx*dx+dy*dy;
+        const float t=l>1e-8f?std::clamp(((p.x-a.x)*dx+(p.y-a.y)*dy)/l,0.f,1.f):0.f;
+        const float x=p.x-a.x-t*dx,y=p.y-a.y-t*dy;return x*x+y*y;
+    }
+    inline float TriangleDistance2(Point2 p,Point2 a,Point2 b,Point2 c) {
+        auto cross=[](Point2 x,Point2 y,Point2 z){return (y.x-x.x)*(z.y-x.y)-(y.y-x.y)*(z.x-x.x);};
+        const float area=cross(a,b,c),u=cross(a,b,p),v=cross(b,c,p),w=cross(c,a,p);
+        if(std::abs(area)>1e-5f && ((u>=0&&v>=0&&w>=0)||(u<=0&&v<=0&&w<=0))) return 0.f;
+        return std::min({SegmentDistance2(p,a,b),SegmentDistance2(p,b,c),SegmentDistance2(p,c,a)});
+    }
+    inline int LockSurface(float pin2,float lock2,float tolerance,bool pinOwned,bool lockOwned) {
+        if(pin2<=tolerance*tolerance && (lock2>tolerance*tolerance || pin2<=lock2 || pin2<=100.f))
+            return pinOwned?1:2;
+        if(lock2<=tolerance*tolerance) return lockOwned?1:3;
+        return 1;
+    }
     // Ray/triangle intersection in local or world space; closest valid surface wins.
     // UVs use the actual barycentric weights, not screen-space interpolation.
     inline bool Triangle(Vec origin,Vec dir,const Vertex& a,const Vertex& b,const Vertex& c,Hit& hit) {

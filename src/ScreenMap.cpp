@@ -26,6 +26,7 @@ namespace LegacyScreenMap
 {
 	void BeginFrame();
 	void ReleaseScratch();
+	int LockMeshPick(RE::LockpickingMenu*,float,float,float,float,bool,bool,float&,float&,bool);
 	int MeshMap(float,float,float,float,float&,float&,bool);
 	bool Map(const std::string&,float,float,float,float,float&,float&,bool);
 }
@@ -223,6 +224,10 @@ namespace ScreenMap
 		return menu=="PipboyMenu" || menu=="TerminalMenu";
 	}
 
+	int LockMeshPick(RE::LockpickingMenu* menu,float x,float y,float w,float h,bool pinOwned,bool lockOwned,float& cx,float& cy,bool log) {
+        if(!g_verifiedRuntime||(Config::Get().runtimeDatabaseMode==2&&!RuntimePicker::Enabled())) return 0;
+        return LegacyScreenMap::LockMeshPick(menu,x,y,w,h,pinOwned,lockOwned,cx,cy,log);
+    }
 	bool ProjectObject(RE::NiAVObject* obj,float& x,float& y)
 	{
 		for(auto* p=obj;p;p=p->parent) {

@@ -73,6 +73,7 @@ namespace ScreenMap
 	bool Is3DMenu(const std::string& a_menu);  // drawn on a 3D screen: PipboyMenu, TerminalMenu
 	// an object's position on the display (0..1, top-down), using the camera of the scene it is in
 	bool ProjectObject(RE::NiAVObject* a_obj, float& a_x, float& a_y);
+	int LockMeshPick(RE::LockpickingMenu*,float,float,float,float,bool,bool,float&,float&,bool);
 	// finger (client pixels) -> menu coordinates; false if the screen can't be found or the finger is off it
 	bool Map(const std::string& a_menu, float a_fingerX, float a_fingerY, float a_clientW, float a_clientH,
 		float& a_menuX, float& a_menuY, bool a_log);
