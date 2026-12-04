@@ -102,6 +102,10 @@ package
 		private var mapPinchBefore:Point;
 		private var mapPinchAfter:Point;
 		private var mapPinchDelta:Number=0;
+        private var mapGesturePage:Object;
+        private var mapGestureParent:DisplayObject;
+        private var mapTripleAnchor:Point;
+        private var mapTripleAllowed:Boolean=false;
 		private var mapZoomChanged:Boolean=false;
 		private var mapSoundGuardFailed:Boolean=false;
 		private var mapSoundRestoreFailed:Boolean=false;
@@ -2380,11 +2384,23 @@ package
 			return holder;
 		}
 
-		private function clearMap():void
-		{
-			mapTarget=null;mapMask=null;mapPoints={};mapCount=mapPeak=0;mapMoved=false;mapBlocked=false;mapPairIntent=mapPairDirection=0;
-			resetMapPinch();
-		}
+        // Recheck live ownership before every queued frame or marker action.
+        // A holder may outlive the active tab, especially with custom SWFs.
+        private function mapMotionReady():Boolean {
+            var display:DisplayObject=mapTarget as DisplayObject;
+            if(!display || !display.stage || display.parent!==mapGestureParent ||
+                !shown(display) || !shown(mapMask) || mapTarget.disableInput || !mapTarget.mapLoaded) return false;
+            var page:Object=currentPipboyPage(),root:Object=menuRoot();
+            return page!=null && page===mapGesturePage && root!=null && root.DataObj!=null &&
+                (int(root.DataObj.CurrentTab)==1?page.LocalMapHolder_mc:page.WorldMapHolder_mc)===mapTarget &&
+                !mapDialog() && !activeQuantity();
+        }
+        private function clearMap():void
+        {
+            mapTarget=null;mapMask=null;mapPoints={};mapCount=mapPeak=0;mapMoved=false;mapBlocked=false;mapPairIntent=mapPairDirection=0;
+            mapGesturePage=null;mapGestureParent=null;mapTripleAnchor=null;mapTripleAllowed=false;
+            resetMapPinch();
+        }
 
 		private function mapCenter():Point
 		{
@@ -2460,10 +2476,15 @@ package
 			return applied;
 		}
 
+        // Use the same anchor pipeline for one-finger pan and two-finger zoom.
+        // Aggregate absolute endpoints so sample interleaving cannot add drift.
+        private function queueMapPan(before:Point,after:Point):void {
+            if(!mapPinchBefore) mapPinchBefore=before.clone();
+            mapPinchAfter=after.clone();
+        }
 		private function queueMapPinch(before:Point,after:Point,dist:Number,nextDist:Number):void
 		{
-			if(!mapPinchBefore) mapPinchBefore=before.clone();
-			mapPinchAfter=after.clone();
+            queueMapPan(before,after);
 			if(dist>5 && nextDist>5) {
 				var amount:Number=Math.log(nextDist/dist)*0.5;
 				if(isFinite(amount)) mapPinchDelta=Math.max(-0.25,Math.min(0.25,mapPinchDelta+amount));
@@ -2475,8 +2496,12 @@ package
 		private function flushMapPinch():void
 		{
 			if(!mapPinchBefore || !mapPinchAfter) return;
-			if(mapCount!=2 || mapPeak!=2 || mapBlocked || !mapTarget || mapTarget.disableInput) {
-				resetMapPinch();return;
+            var single:Boolean=mapCount==1 && mapPeak==1;
+            var pair:Boolean=mapCount==2 && mapPeak==2 && mapPairIntent==1;
+			if((!single&&!pair) || mapBlocked || !mapMotionReady()) {
+                mapPinchBefore=null;mapPinchAfter=null;mapPinchDelta=0;
+                if(!single&&!pair) return;
+                mapBlocked=true;return;
 			}
 			try {
 				var display:DisplayObject=mapTarget as DisplayObject;
@@ -2484,11 +2509,16 @@ package
 				var parentDisplay:DisplayObject=display.parent;
 				var anchor:Point=display.globalToLocal(mapPinchBefore);
 				var destination:Point=parentDisplay.globalToLocal(mapPinchAfter);
-				var amount:Number=Math.max(-0.15,Math.min(0.15,mapPinchDelta));
+				var amount:Number=pair?Math.max(-0.15,Math.min(0.15,mapPinchDelta)):0;
 				if(Math.abs(amount)>=0.001) {
 					var level:Number=Number(mapTarget.mapScale);
 					if(isFinite(level) && ((level<=0 && amount<0)||(level>=1 && amount>0))) mapPinchDelta=0;
-					else if(quietMapZoom(amount)) mapPinchDelta-=amount;
+					else if(quietMapZoom(amount)) {
+                        mapPinchDelta-=amount;
+                        var actual:Number=Number(mapTarget.mapScale);
+                        // At a native clamp, discard unapplied outward motion.
+                        if(isFinite(actual) && isFinite(level) && Math.abs(actual-level)<.000001) mapPinchDelta=0;
+                    }
 				}
 				var moved:Point=parentDisplay.globalToLocal(display.localToGlobal(anchor));
 				var dx:Number=destination.x-moved.x,dy:Number=destination.y-moved.y;
@@ -2533,14 +2563,19 @@ package
 				if(!mapCount) {
 					mapTarget=currentMap(p);
 					if(!mapTarget) {mapMask=null;return false;}
+                    mapGesturePage=currentPipboyPage();
+                    mapGestureParent=(mapTarget as DisplayObject).parent;
+                    mapTripleAnchor=null;mapTripleAllowed=true;
 					releaseGesture();
 					mapStart=getTimer();mapMoved=false;mapPeak=0;mapBlocked=false;mapPairIntent=0;mapPairDirection=0;
 					if(mapTapHolder!=mapTarget || getTimer()-mapTapTime>420) resetMapTap();
 					velocity=0;target=null;targetObj=null;swallowClick=false;
 				}
 				if(mapPoints[id]) return true;
+                // Finish any one-finger movement before changing the pair baseline.
+                if(mapCount==1 && mapPeak==1) flushMapPinch();
 				if(!mapMask || !mapMask.getBounds(stage).contains(p.x,p.y)) {resetMapTap();mapBlocked=true;}
-				mapPoints[id]={p:p,start:p.clone(),raw:raw,rawStart:raw.clone()};++mapCount;
+				mapPoints[id]={p:p,start:p.clone(),raw:raw,rawStart:raw.clone(),tapStart:raw.clone()};++mapCount;
 				if(mapCount>=2) {
 					resetMapTap();
 					var changed:Boolean=mapZoomChanged;
@@ -2549,7 +2584,15 @@ package
 					for each(var contact:Object in mapPoints) {contact.start=contact.p.clone();contact.rawStart=contact.raw.clone();}
 				}
 				mapPeak=Math.max(mapPeak,mapCount);
-				if(mapCount>2) mapBlocked=true;
+                if(mapCount==3) {
+                    mapTripleAllowed=mapTripleAllowed && !mapBlocked && !mapMoved &&
+                        mapPairIntent==0 && getTimer()-mapStart<=250;
+                    mapTripleAnchor=mapTripleAllowed?mapCenter():null;
+                    // A three-finger chord is a marker gesture, never a pan or page swipe.
+                    mapPairIntent=0;mapPairDirection=0;
+                } else if(mapCount>3) {
+                    mapTripleAllowed=false;mapTripleAnchor=null;mapBlocked=true;
+                }
 				return true;
 			}
 			if(!mapCount || !mapPoints[id]) return false;
@@ -2557,33 +2600,51 @@ package
 			var before:Point=mapCenter();
 			var dist:Number=mapDistance();
 			var f:Object=mapPoints[id];
+            var wasMoved:Boolean=mapMoved;
+            if(Point.distance(f.tapStart,raw)>18) mapTripleAllowed=false;
 			if(Point.distance(f.start,p)>12) {mapMoved=true;resetMapTap();}
 			f.p=p;f.raw=raw;
 			var after:Point=mapCenter();
 			if(mapCount==2 && mapPeak==2 && !mapBlocked && !mapPairIntent) {
 				var swipe:int=mapPairSwipe();
-				if(swipe) {mapPairIntent=2;mapPairDirection=swipe;resetMapPinch();}
-				else if(mapPinchIntent()) mapPairIntent=1;
+				if(swipe) {mapPairIntent=2;mapPairDirection=swipe;mapTripleAllowed=false;resetMapPinch();}
+				else if(mapPinchIntent()) {
+                    mapPairIntent=1;mapTripleAllowed=false;
+                    // Include displacement accumulated before intent was recognized.
+                    var pair:Array=[];
+                    for each(var member:Object in mapPoints) pair.push(member.start);
+                    if(pair.length==2) {
+                        before=new Point((pair[0].x+pair[1].x)*.5,(pair[0].y+pair[1].y)*.5);
+                        dist=Point.distance(pair[0],pair[1]);
+                    }
+                }
 			}
-			if(kind=="contactMove" && !mapBlocked && mapPeak<3 && (mapMoved || mapCount==2)) {
-				var display:DisplayObject=mapTarget as DisplayObject;
-				if(display && display.parent) {
-					var parentDisplay:DisplayObject=display.parent;
-					var oldParent:Point=parentDisplay.globalToLocal(before), newParent:Point=parentDisplay.globalToLocal(after);
-					if(mapCount==2 && mapPairIntent==1) {
-						queueMapPinch(before,after,dist,mapDistance());
-					} else if(mapCount==1 && mapPeak==1) mapTarget.MoveMap(newParent.x-oldParent.x,newParent.y-oldParent.y);
-				}
-			}
+            if((kind=="contactMove"||kind=="contactUp") && !mapBlocked && mapPeak<3 && (mapMoved || mapCount==2)) {
+                if(mapCount==2 && mapPairIntent==1) queueMapPinch(before,after,dist,mapDistance());
+                else if(mapCount==1 && mapPeak==1) queueMapPan(wasMoved?before:f.start,after);
+            }
 			if(kind=="contactUp") {
-				if(mapCount==2 && mapPeak==2) {
-					if(!mapBlocked && mapMoved && mapPairIntent==1) queueMapPinch(before,after,dist,mapDistance());
-					if(mapPairIntent==1) flushMapPinch();
-				}
+                // Consume the final sample before deleting its contact.
+                if(mapPeak<=2) flushMapPinch();
 				// Retain the sound flag until the last finger lifts.
 				mapPinchBefore=null;mapPinchAfter=null;mapPinchDelta=0;
 				delete mapPoints[id];--mapCount;
 				if(!mapCount) {
+                    if(mapPeak==3 && mapTripleAllowed && mapTripleAnchor && !mapBlocked &&
+                        !mapMoved && getTimer()-mapStart<=450 && mapMotionReady() &&
+                        mapMask.getBounds(stage).contains(mapTripleAnchor.x,mapTripleAnchor.y)) {
+                        // Same original marker dispatch as double-tap; no fast-travel input.
+                        var marker:Point=mapTripleAnchor;
+                        if(helper && helper.MoveMouse(marker.x,marker.y) && mapMotionReady()) {
+                            var markSelected:Object=mapTarget.selectedMarkerInfo;
+                            if(mapTarget.bCanPlaceMarker || (markSelected!=null && mapTarget.bCanFastTravel &&
+                                mapTarget.GetMouseWorldCoords is Function && mapTarget.HasPlayerSetMarker is Function)) {
+                                mapTarget.dispatchEvent(new Event("MapHolder:set_custom_marker",true,true));
+                                log("map: three-finger custom marker");
+                            }
+                        }
+                        resetMapTap();clearMap();return true;
+                    }
 					if(mapPeak==2 && mapPairIntent==2 && !mapBlocked && mapPairDirection && !confirmationState()) {
 						var direction:int=mapPairDirection;
 						resetMapTap();clearMap();
@@ -2592,7 +2653,8 @@ package
 					}
 					if(mapPeak==2 && mapZoomChanged && !mapBlocked && mapTarget && !mapTarget.disableInput) {
 						try {
-							mapTarget.ZoomMap(0);
+                            // ZoomMap already performed native refresh while moving.
+                            // Avoid a second zero-step native zoom (and possible second sound).
 							var soundObj:Object=mapTarget.codeObj;
 							if(soundObj && soundObj.PlaySound is Function) {soundObj.PlaySound("UIPipBoyMapZoom");log("map: pinch release sound");}
 						} catch(soundError:Error) {log("map: release sound unavailable");}
