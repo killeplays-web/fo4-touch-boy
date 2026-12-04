@@ -17,7 +17,7 @@ namespace LockTouchPolicy {
         // missed the old 28px/400px corridor. Allow finger-pad width
         // and the tip of the shaft, without capturing empty quadrants.
         const float reach=std::min(.70f,std::max(radius+.32f,.62f))*height;
-        const float tolerance=std::clamp(core*.22f,.045f*height,.065f*height);
+        const float tolerance=std::clamp(core*.24f,.045f*height,.070f*height);
         const bool onPin=fromPin<=hitDegrees && along>=.085f*height &&
             along<=reach && across<=tolerance;
         if(onPin) return pinOwned?Role::none:Role::pin;

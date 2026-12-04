@@ -712,10 +712,10 @@ namespace Menus
                         LockTouchPolicy::Classify(dist,size.h,angle,fromPin,cfg.lockRadius,cfg.pinHitDeg,pinOwned,lockOwned):LockTouchPolicy::Role::none;
                     if(role==LockTouchPolicy::Role::pin) {
                         f.role=LockRole::kPin;f.startAngle=angle;f.lastAngle=angle;f.startPick=screenPin;
-                        f.grab.Begin(angle,screenPin);
+                        f.grab.Begin(angle,screenPin);f.grab.rebase=dist<.10f*size.h;
                     } else if(role==LockTouchPolicy::Role::lock) {
                         f.role=LockRole::kLock;f.lastAngle=angle;
-                        f.grab.Begin(angle,std::clamp(lock->lockAngle,0.f,cfg.lockOpenAngle));
+                        f.grab.Begin(angle,std::clamp(lock->lockAngle,0.f,cfg.lockOpenAngle));f.grab.rebase=dist<.10f*size.h;
                     }
 					if(f.role!=LockRole::kNone && !g_lockFingers.put(a_event.id,f)) {g_lockFingers.clear();ClearLockPose();UpdateTurning(lock,"contact overflow");return;}
 					if (g_lockLogs < (cfg.logInput?200:32)) {

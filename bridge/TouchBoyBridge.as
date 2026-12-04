@@ -577,11 +577,14 @@ package
             arrivalRoot=root;arrivalMain=main;arrivalPage=page;
             var now:int=getTimer();
             if(entered) {
+                // A replacement page may arrive inside the same initial load.
+                // Carry its original deadline rather than extending it repeatedly.
+                var started:int=arrival?int(arrival.start):now;
                 finishInventoryArrival();
-                if(statRoute || confirmationState()) return false;
+                if(statRoute || confirmationState() || now-started>=350) return false;
                 slide.reset();
                 var strip:DisplayObject=childNamed(root.Header_mc,"TabHeader_mc");
-                arrival={body:arrivalClip(page),header:arrivalClip(strip),start:now,stable:now,sig:"",reveal:-1};
+                arrival={body:arrivalClip(page),header:arrivalClip(strip),start:started,stable:now,sig:"",reveal:-1};
             }
             if(!arrival) return false;
             if(confirmationState()) {finishInventoryArrival();return false;}
@@ -592,7 +595,12 @@ package
                 var f:TextField=slotField(root,i);
                 sig+="|"+(f?labelKey(f.text):"");
             }
-            if(sig!=arrival.sig) {arrival.sig=sig;arrival.stable=now;}
+            if(sig!=arrival.sig) {
+                arrival.sig=sig;arrival.stable=now;
+                if(arrival.reveal>=0 && now-arrival.start<350) {
+                    arrival.reveal=-1;arrivalOpacity(arrival.body,.12);arrivalOpacity(arrival.header,.12);
+                }
+            }
             if(arrival.reveal<0 && ((now-arrival.start>=150 && now-arrival.stable>=90 && tf && labelKey(tf.text).length) || now-arrival.start>=350)) {
                 arrival.reveal=now;log("NEW arrival: settled "+sig);
             }
