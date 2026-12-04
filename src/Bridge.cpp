@@ -243,7 +243,7 @@ namespace Bridge
             if(Config::Get().enabled && name=="MainMenu" && Config::IsTouchMenu(name)) {
                 Menus::BootstrapInput("MainMenu movie");
                 REX::INFO("main: native movie tap route armed");
-            } else if (Config::Get().enabled && (Config::IsTouchMenu(name) || name == "ButtonBarMenu") && name != "LoadingMenu" && name != "LockpickingMenu") {
+            } else if (Config::Get().enabled && (Config::IsTouchMenu(name) || name == "ButtonBarMenu") && name != "LoadingMenu" && name != "LockpickingMenu" && name != "PauseMenu") {
 				Inject(a_movie, name);
 			}
 			return true;

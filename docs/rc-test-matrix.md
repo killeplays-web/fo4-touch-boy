@@ -26,3 +26,5 @@ RC.5: cold boot, check input bootstrap MainMenu movie and main native movie tap 
 RC.6: touch empty space (no motion); grab visible pin at tip and lower shaft, drag radially (no rotation), angularly (same grip), across center (no jump), lift and regrab; touch lock body, rotate clockwise then back and lift; test two fingers. Actual shaft corridor calibration and native lock-angle following remain unverified.
 
 RC.7: pin at zero, grab and move right/left slowly and quickly, hold still, regrab visible pin on either side. Verify `lockpick: direct pose` target/after equal and screenAfter mirrored from native. Verify no synthetic LX/LY; clockwise lock rotation with valid pin, reverse and release, native damage and unlock intact. Runtime visual follow unverified.
+
+RC.8: confirm title and PauseMenu window contact, native contact and native movie tap logs; verify clicks activate the visible control. Regrab lock pin near tip at 5–8 degree offset; drag across pivot without jumps, try native lock turn. Open Pip-Boy on inventory and enter INV from STAT/DATA with NEW selected; check initial fade and late changes, touch/modal cancellation, no lingering alpha. Not tested.

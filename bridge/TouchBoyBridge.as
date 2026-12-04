@@ -210,7 +210,7 @@ package
             // The raw gesture recognizer sends cancel before a swipe. That is
             // not a new menu session: preserve an in-flight navigation lease.
             statRoute=null;
-            if(clearSlides) {clearNavigationLease();pageTrace=null;}
+            if(clearSlides) {clearNavigationLease();pageTrace=null;finishInventoryArrival();arrivalRoot=null;arrivalMain=-1;arrivalPage=null;}
 			seenQuantity=new Dictionary(true);quantitySeen=false;
 			if(probe) probe.visible=false;
 		}
@@ -537,6 +537,74 @@ package
             return {known:true,allowed:true,from:from,to:to,index:index,exact:exact,field:neighbor};
         }
         private var pendingNavRoot:Object=null;
+        // Coalesce an asynchronously initialized inventory tab on arrival.
+        // No new navigation is issued; the owning mod still chooses its tab.
+        private var arrivalRoot:Object=null;
+        private var arrivalMain:int=-1;
+        private var arrivalPage:DisplayObjectContainer=null;
+        private var arrival:Object=null;
+        private function restoreArrivalClip(q:Object):void {
+            if(!q) return;
+            var p:DisplayObject=q.clip as DisplayObject;
+            if(p && Math.abs(p.alpha-Number(q.last))<.002) p.alpha=Number(q.base);
+        }
+        private function finishInventoryArrival():void {
+            if(!arrival) return;
+            restoreArrivalClip(arrival.body);restoreArrivalClip(arrival.header);
+            arrival=null;
+        }
+        private function arrivalClip(p:DisplayObject):Object {
+            if(!p || !p.stage || !p.visible || p.alpha<=0) return null;
+            var q:Object={clip:p,base:p.alpha,last:p.alpha};
+            p.alpha=q.base*.12;q.last=p.alpha;return q;
+        }
+        private function arrivalOpacity(q:Object,f:Number):void {
+            if(!q) return;
+            var p:DisplayObject=q.clip as DisplayObject;
+            if(!p || !p.stage || Math.abs(p.alpha-Number(q.last))>=.002) return;
+            p.alpha=Number(q.base)*f;q.last=p.alpha;
+        }
+        private function inventoryArrivalFrame():Boolean {
+            if(!pipboyTabsCompatibility || !slide || !slide.enabled) {finishInventoryArrival();return false;}
+            var root:Object=menuRoot(),page:DisplayObjectContainer=currentPipboyPage();
+            if(!root || !("DataObj" in root) || !root.DataObj || !("CurrentPage" in root)) {
+                finishInventoryArrival();arrivalRoot=null;arrivalMain=-1;arrivalPage=null;return false;
+            }
+            var main:int=int(root.DataObj.CurrentPage);
+            if(main!=1) {finishInventoryArrival();arrivalRoot=root;arrivalMain=main;arrivalPage=page;return false;}
+            if(!page) return arrival!=null;
+            var entered:Boolean=root!==arrivalRoot || arrivalMain!=1 || page!==arrivalPage;
+            arrivalRoot=root;arrivalMain=main;arrivalPage=page;
+            var now:int=getTimer();
+            if(entered) {
+                finishInventoryArrival();
+                if(statRoute || confirmationState()) return false;
+                slide.reset();
+                var strip:DisplayObject=childNamed(root.Header_mc,"TabHeader_mc");
+                arrival={body:arrivalClip(page),header:arrivalClip(strip),start:now,stable:now,sig:"",reveal:-1};
+            }
+            if(!arrival) return false;
+            if(confirmationState()) {finishInventoryArrival();return false;}
+            var tf:TextField=slotField(root,0);
+            var sig:String=int(root.DataObj.CurrentTab)+":"+(tf?labelKey(tf.text):"");
+            // Observe all five live header slots, not just the native index.
+            for(var i:int=-2;i<=2;++i) {
+                var f:TextField=slotField(root,i);
+                sig+="|"+(f?labelKey(f.text):"");
+            }
+            if(sig!=arrival.sig) {arrival.sig=sig;arrival.stable=now;}
+            if(arrival.reveal<0 && ((now-arrival.start>=150 && now-arrival.stable>=90 && tf && labelKey(tf.text).length) || now-arrival.start>=350)) {
+                arrival.reveal=now;log("NEW arrival: settled "+sig);
+            }
+            if(arrival.reveal>=0) {
+                var t:Number=Math.min(1,(now-arrival.reveal)/75);
+                var opacity:Number=.12+.88*t*t*(3-2*t);
+                arrivalOpacity(arrival.body,opacity);arrivalOpacity(arrival.header,opacity);
+                if(t>=1) {finishInventoryArrival();return false;}
+            }
+            return true;
+        }
+
         private var pendingNavLabel:String="";
         private var pendingNavPage:int=-1,pendingNavTab:int=-1,pendingNavUntil:int=0;
         private var pendingNavMain:Boolean=false;
@@ -2517,6 +2585,8 @@ package
 				if(disposed) return false;
 				if(a_kind=="cancel" || a_kind=="suspend") {resetSession(a_kind=="suspend");return true;}
 				if(!stage) return false;
+                // Never leave touch on a dimmed incoming page.
+                if(a_kind=="begin" || a_kind=="contactDown") finishInventoryArrival();
 				var p:Point = toStage(a_x, a_y, a_clientW, a_clientH);
 				if(a_kind.indexOf("contact")==0) {
 					if(a_kind=="contactDown" && mapCount==0 && a_dy!=1) return false;
@@ -3210,6 +3280,7 @@ package
             if(pendingNavRoot && getTimer()>=pendingNavUntil) clearNavigationLease();
             if(statRoute) advanceStatRoute();
             if(pageTrace) observePageTrace();
+            try {inventoryArrivalFrame();} catch(arrivalError:Error) {finishInventoryArrival();}
 			recordSlideTiming(slide!=null && slide.active);
 			if(slide && !slide.active) slide.expire();
 			if(slide && slide.active) {

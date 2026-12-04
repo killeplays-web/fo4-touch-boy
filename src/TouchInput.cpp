@@ -29,6 +29,7 @@ namespace Menus
 	bool LoadingPreviewActive();
 	std::uint32_t LoadingEpoch();
 	std::uint32_t InputEpoch();
+    bool StartMenuOpen();
 }
 
 namespace TouchInput
@@ -210,6 +211,11 @@ namespace TouchInput
 				g_queue.push_back({Type::kCancel,0,0,NowMs(),true,true,0,Menus::InputEpoch()});
 			}
 			const auto now=NowMs();
+            if(Menus::StartMenuOpen() && a_type!=Type::kMove) {
+                static unsigned logs=0;
+                if(logs<100) {++logs;REX::INFO("start menu: window contact type={} touch={} primary={} id={} epoch={} ({:.0f},{:.0f})",
+                    int(a_type),a_touch,a_primary,a_id,Menus::InputEpoch(),a_x,a_y);}
+            }
 			const auto messageTime=static_cast<std::uint32_t>(::GetMessageTime());
 			const auto eventTime=now-messageTime<=1000?messageTime:now;
 			g_queue.push_back({ a_type, a_x, a_y, eventTime, a_touch, a_primary, a_id, Menus::InputEpoch() });
