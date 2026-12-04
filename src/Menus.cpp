@@ -31,6 +31,7 @@
 #include <RE/C/CursorMenu.h>
 
 #include <cmath>
+#include <cstring>
 #include <numbers>
 
 #include <algorithm>
@@ -694,8 +695,60 @@ namespace Menus
 		}
 
 		bool UseNativeLockPad() {return ControllerStyle() && Pad::Installed();}
+        // Verified native calls from the uploaded 1.11.240 executable.
+        // No instruction patches: original engine functions retain clamping,
+        // sound, animation, pin damage and unlock decisions.
+        using LockAngleFn=void (*)(RE::LockpickingMenu*,float);
+        struct NativeLockFunctions {
+            LockAngleFn pin{},turnInput{},cylinder{};
+            const float* turnSpeed{};
+            const float* frameDelta{};
+            const float* openAngle{};
+            bool valid{};
+        } g_nativeLock;
+        std::atomic<bool> g_nativeLockReady{false};
+        RE::LockpickingMenu* g_nativeTurnOwner=nullptr;
+        std::uint32_t g_nativeTurnEpoch=0;
+        bool LockBytes(std::uintptr_t address,const unsigned char* expected,std::size_t count) {
+            MEMORY_BASIC_INFORMATION page{};
+            if(!::VirtualQuery(reinterpret_cast<void*>(address),&page,sizeof(page))||
+                page.State!=MEM_COMMIT||(page.Protect&(PAGE_GUARD|PAGE_NOACCESS))) return false;
+            const auto end=reinterpret_cast<std::uintptr_t>(page.BaseAddress)+page.RegionSize;
+            if(address>end||count>end-address) return false;
+            return std::memcmp(reinterpret_cast<const void*>(address),expected,count)==0;
+        }
+        void VerifyNativeLock() {
+            static std::once_flag once;
+            std::call_once(once,[]{
+                if(!g_verifiedPreviewRuntime) return;
+                const auto base=reinterpret_cast<std::uintptr_t>(::GetModuleHandleW(nullptr));
+                if(!base) return;
+                constexpr unsigned char advance[]={0x40,0x53,0x48,0x83,0xec,0x30,0x0f,0x29,0x74,0x24,0x20,0x48,0x8b,0xd9,0xe8,0x7d,0xe2,0xaa,0x00};
+                constexpr unsigned char pin[]={0x48,0x8b,0xc4,0x53,0x48,0x81,0xec,0xa0,0x00,0x00,0x00,0x0f,0x29,0x70,0xe8,0x48,0x8b,0xd9,0xf3,0x0f,0x10,0xb1,0x88,0x01,0x00,0x00};
+                constexpr unsigned char turn[]={0x40,0x53,0x48,0x83,0xec,0x40,0x0f,0x29,0x74,0x24,0x30,0x48,0x8b,0xd9,0x0f,0x29,0x7c,0x24,0x20,0x0f,0x28,0xf1};
+                constexpr unsigned char cylinder[]={0x40,0x53,0x48,0x81,0xec,0x80,0x00,0x00,0x00,0x48,0x83,0x3d,0x0f,0x5c,0x2a,0x02,0x00,0x48,0x8b,0xd9,0x0f,0x85,0x00,0x02,0x00,0x00};
+                constexpr unsigned char turnCall[]={0x0f,0x54,0xf7,0x48,0x8b,0xcb,0xf3,0x0f,0x59,0x35,0xf9,0xd4,0xec,0x01,0xf3,0x0f,0x59,0x35,0x1d,0x1c,0x33,0x02,0x0f,0x28,0xce,0xe8,0x61,0xfc,0xff,0xff};
+                constexpr unsigned char limit[]={0xf3,0x0f,0x58,0xc1,0x0f,0x57,0xff,0xf3,0x0f,0x10,0x89,0x90,0x01,0x00,0x00};
+                const bool match=reinterpret_cast<std::uintptr_t>(g_lockAdvance)==base+0x106b200 &&
+                    LockBytes(base+0x106b200,advance,sizeof(advance))&&LockBytes(base+0x106cdf0,pin,sizeof(pin))&&
+                    LockBytes(base+0x106d740,turn,sizeof(turn))&&LockBytes(base+0x106d480,cylinder,sizeof(cylinder))&&
+                    LockBytes(base+0x106d801,turnCall,sizeof(turnCall))&&LockBytes(base+0x106d4b9,limit,sizeof(limit));
+                if(!match) {REX::WARN("lockpick: native angle call signatures mismatch; using fallback");return;}
+                g_nativeLock.pin=reinterpret_cast<LockAngleFn>(base+0x106cdf0);
+                g_nativeLock.turnInput=reinterpret_cast<LockAngleFn>(base+0x106d740);
+                g_nativeLock.cylinder=reinterpret_cast<LockAngleFn>(base+0x106d480);
+                g_nativeLock.turnSpeed=reinterpret_cast<const float*>(base+0x2f3ad08);
+                g_nativeLock.frameDelta=reinterpret_cast<const float*>(base+0x339f434);
+                g_nativeLock.openAngle=reinterpret_cast<const float*>(base+0x2f3ad20);
+                g_nativeLock.valid=true;g_nativeLockReady.store(true,std::memory_order_release);
+                REX::INFO("lockpick: verified native pin, turn-input and signed cylinder routines");
+            });
+        }
+        bool NativeAngleLock() {
+            return g_nativeLockReady.load(std::memory_order_acquire)&&Config::Get().anchorLockControls&&Config::Get().nativeAngleCalls;
+        }
         // Publish a bounded, menu-specific target from the input processor.
-        // Only the existing native AdvanceMovie hook writes pose fields.
+        // Only the existing native AdvanceMovie hook applies native movement.
         struct LockPoseRequest {
             RE::LockpickingMenu* owner{};
             std::uint32_t epoch{},issued{};
@@ -740,7 +793,7 @@ namespace Menus
             request.travel=g_lockTarget;
             const auto& cfg=Config::Get();
             const bool anchored=cfg.anchorLockControls;
-            request.drive=request.turnOwned?(anchored?
+            request.drive=!NativeAngleLock()&&request.turnOwned?(anchored?
                 LockTouchPolicy::AnchorDrive(request.travel,lock->lockAngle,cfg.lockOpenAngle):
                 LockTouchPolicy::Torque(request.travel,true,cfg.lockFollowsFinger,cfg.lockOpenAngle)):0.f;
             {std::scoped_lock guard{g_lockPoseMutex};g_lockPose=request;}
@@ -824,8 +877,10 @@ namespace Menus
                     } else if(role==LockTouchPolicy::Role::lock) {
                         f.role=LockRole::kLock;f.lastAngle=angle;
                         f.grab.Begin(angle,std::clamp(lock->lockAngle,0.f,cfg.lockOpenAngle));f.grab.rebase=dist<.10f*size.h;
+                        if(NativeAngleLock()) {f.turned=f.grab.target;f.turning=f.turned>.1f;f.pinMoved=f.turning;}
                     }
 					if(f.role!=LockRole::kNone && !g_lockFingers.put(a_event.id,f)) {g_lockFingers.clear();ClearLockPose();UpdateTurning(lock,"contact overflow");return;}
+                    if(f.role==LockRole::kLock&&f.turning) UpdateTurning(lock,"cylinder regrab");
 					if (g_lockLogs < (cfg.logInput?200:32)) {
 						++g_lockLogs;
 						float cx, cy;
@@ -891,29 +946,70 @@ namespace Menus
 		// Per frame while lockpicking: long presses need time to pass, and the turn is held every frame.
 		void HookedLockAdvance(RE::IMenu* a_menu, float a_delta, std::uint64_t a_time)
 		{
+            VerifyNativeLock();
             if(a_menu->OnStack()) ProcessTouch(false,a_menu);
 			auto* lock = static_cast<RE::LockpickingMenu*>(a_menu);
             const auto request=ReadLockPose();
             const bool valid=ValidLockPose(request,lock);
-            const bool pin=valid && request.pinOwned && !request.turnOwned && !lock->turningLock;
             const bool turn=valid && request.turnOwned;
             const float oldPin=lock->pickAngle;
             const bool anchored=Config::Get().anchorLockControls;
             const bool nativePin=!anchored&&UseNativeLockPad()&&Config::Get().nativePinInput;
-            // Anchored pin: update its absolute logical pose, never a rate.
-            if(pin&&!nativePin) lock->pickAngle=request.pin;
-            // In the non-XInput fallback the same feedback decision gates
-            // native turning. Controller mode retains the native input path.
-            if(valid&&!UseNativeLockPad()&&(turn||anchored)) lock->turningLock=turn&&request.drive>0.f;
-            // Do not set lockAngle directly: native resistance, breakage and
-            // success must remain authoritative.
+            const bool direct=NativeAngleLock();
+            bool pin=valid&&request.pinOwned&&!turn&&!lock->turningLock;
+            const auto epoch=g_transition.load();
+            const bool ready=a_menu->OnStack()&&TopTouchMenu().menu==lock&&lock->modelsInit&&
+                !lock->animating&&!lock->menuCleanedUp&&!lock->tutorialMenuOpening;
+            if(g_nativeTurnOwner!=lock||g_nativeTurnEpoch!=epoch) g_nativeTurnOwner=nullptr;
+            if(direct) {
+                // Release using the exact native zero-input branch, then let
+                // AdvanceMovie perform its own spring return.
+                if(g_nativeTurnOwner==lock&&(!turn||!ready)) {
+                    if(ready&&lock->turningLock) g_nativeLock.turnInput(lock,0.f);
+                    g_nativeTurnOwner=nullptr;
+                }
+                pin=valid&&request.pinOwned&&!turn&&!lock->turningLock&&ready;
+                if(pin&&lock->pickModel&&std::isfinite(lock->pickAngle)) {
+                    const float move=LockTouchPolicy::NativePinDelta(request.pin,lock->pickAngle);
+                    if(std::abs(move)>.005f) g_nativeLock.pin(lock,move);
+                }
+                if(turn&&ready&&lock->lockModel&&lock->lockRotateAnim&&std::isfinite(lock->lockAngle)) {
+                    const float limit=*g_nativeLock.openAngle;
+                    const float speed=*g_nativeLock.turnSpeed;
+                    const float dt=*g_nativeLock.frameDelta;
+                    if(std::isfinite(limit)&&limit>0.f&&limit<=180.f&&std::isfinite(speed)&&speed>0.f&&
+                        std::isfinite(dt)&&dt>0.f&&dt<=.25f) {
+                        const float target=std::clamp(request.travel,0.f,limit);
+                        const float move=LockTouchPolicy::NativeCylinderDelta(target,lock->lockAngle,limit);
+                        // Nonzero native input initializes the vanilla resistance
+                        // limit and sound state. It scales by speed*frameDelta.
+                        // Once initialized, signed native cylinder increments
+                        // support reverse motion without the spring/joystick loop.
+                        if(!lock->turningLock) {
+                            if(move>.005f) {
+                                const float input=move/(speed*dt);
+                                if(std::isfinite(input)&&input<=4096.f) {
+                                    g_nativeLock.turnInput(lock,input);
+                                    g_nativeTurnOwner=lock;g_nativeTurnEpoch=epoch;
+                                }
+                            }
+                        } else {
+                            g_nativeTurnOwner=lock;g_nativeTurnEpoch=epoch;
+                            if(std::abs(move)>.005f) g_nativeLock.cylinder(lock,move);
+                        }
+                    }
+                }
+            } else {
+                if(pin&&!nativePin) lock->pickAngle=request.pin;
+                if(valid&&!UseNativeLockPad()&&(turn||anchored)) lock->turningLock=turn&&request.drive>0.f;
+            }
             g_lockAdvance(a_menu,a_delta,a_time);
             static std::uint32_t last=0;static unsigned count=0;
             const auto now=TouchInput::NowMs();
             if((pin||turn) && now-last>=150 && count<120 && ValidLockPose(request,lock)) {
                 last=now;++count;
                 REX::INFO("lockpick: pose backend={} pinBefore={:.2f} pinTarget={:.2f} pinAfter={:.2f} screenAfter={:.2f} lockTarget={:.2f} lockAfter={:.2f} drive={:.2f} pinOwned={} turnOwned={} nativeTurning={}",
-                    anchored?"anchor-feedback":nativePin?"native-stick":"direct-field",oldPin,pin?request.pin:oldPin,lock->pickAngle,LockTouchPolicy::ScreenPin(lock->pickAngle),
+                    direct?"native-angle":anchored?"anchor-feedback":nativePin?"native-stick":"direct-field",oldPin,pin?request.pin:oldPin,lock->pickAngle,LockTouchPolicy::ScreenPin(lock->pickAngle),
                     request.travel,lock->lockAngle,request.drive,pin,turn,lock->turningLock);
             }
 		}

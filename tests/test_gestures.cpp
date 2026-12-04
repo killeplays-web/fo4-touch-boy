@@ -134,6 +134,12 @@ static void LoadingDragOnly()
     CHECK(LockTouchPolicy::TurnHeld(6,false,6));
     CHECK(LockTouchPolicy::TurnHeld(3,true,6));
     CHECK(!LockTouchPolicy::TurnHeld(1,true,6));
+    CHECK(std::abs(LockTouchPolicy::NativeCylinderDelta(20.66f,62.15f,90)+41.49f)<1e-4f);
+    CHECK(LockTouchPolicy::NativeCylinderDelta(20,20,90)==0);
+    CHECK(LockTouchPolicy::NativeCylinderDelta(80,30,90)==50);
+    CHECK(LockTouchPolicy::NativeCylinderDelta(100,80,90)==10);
+    CHECK(LockTouchPolicy::NativePinDelta(-25,10)==35);
+    CHECK(LockTouchPolicy::NativePinDelta(25,10)==-15);
     CHECK(LockTouchPolicy::AnchorDrive(20.66f,62.15f,90)==0);
     CHECK(LockTouchPolicy::AnchorDrive(20.66f,20.66f,90)==0);
     CHECK(LockTouchPolicy::AnchorDrive(20.66f,15.f,90)==1);

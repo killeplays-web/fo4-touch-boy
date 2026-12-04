@@ -95,6 +95,7 @@ namespace Config
 	s.lockMeshPicking = Int(L"Lockpick", L"bMeshPicking", 1) != 0;
 	s.nativePinInput = Int(L"Lockpick", L"bNativePinInput", 1) != 0;
 	s.anchorLockControls = Int(L"Lockpick", L"bAnchorLockControls", 1) != 0;
+	s.nativeAngleCalls = Int(L"Lockpick", L"bNativeAngleCalls", 1) != 0;
 		s.lockRadius = std::clamp(Float(L"Lockpick", L"fLockRadius", s.lockRadius),.05f,.8f);
 		s.pinHitDeg = std::clamp(Float(L"Lockpick", L"fPinHitDegrees", s.pinHitDeg),1.f,90.f);
 		s.lockTurnDeg = std::clamp(Float(L"Lockpick", L"fLockTurnDegrees", s.lockTurnDeg),1.f,90.f);

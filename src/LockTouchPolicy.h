@@ -102,6 +102,16 @@ namespace LockTouchPolicy {
         if(target>=openAngle-.01f) return 1.f; // allow the real unlock threshold
         return target-actual>std::clamp(lead,0.f,3.f)?1.f:0.f;
     }
+    // Signed increment into the native cylinder routine. Preserve requests
+    // beyond resistance: the original function clamps and applies damage.
+    inline float NativeCylinderDelta(float target,float actual,float openAngle) noexcept {
+        if(!std::isfinite(target)||!std::isfinite(actual)||!std::isfinite(openAngle)||openAngle<=0.f||actual<0.f) return 0.f;
+        return std::clamp(target,0.f,openAngle)-actual;
+    }
+    inline float NativePinDelta(float target,float actual) noexcept {
+        if(!std::isfinite(target)||!std::isfinite(actual)) return 0.f;
+        return actual-std::clamp(target,-90.f,90.f);
+    }
     inline bool AnchorTurnHeld(float target,bool moved) noexcept {
         return moved&&std::isfinite(target)&&target>.1f;
     }
