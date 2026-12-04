@@ -529,8 +529,8 @@ namespace Menus
 			if(e.type==TouchInput::Type::kDown) {
 				if(g_inventory.points.empty()) {
 					float sx=x,sy=y;
-					const bool near=std::abs(nx-mgr->modelPosition.x)<0.17f && std::abs(ny-mgr->modelPosition.y)<0.20f;
-					if(!e.primary || !near || !Bridge::ToStage(top.menu,tune.menuW,tune.menuH,sx,sy) ||
+					const bool nearPreview=std::abs(nx-mgr->modelPosition.x)<0.17f && std::abs(ny-mgr->modelPosition.y)<0.20f;
+					if(!e.primary || !nearPreview || !Bridge::ToStage(top.menu,tune.menuW,tune.menuH,sx,sy) ||
 						!Bridge::Send(top.menu,"inventoryPreviewBegin",sx,sy,0,0,0,0,0,0)) {
 						if(e.primary) EndInventoryCapture(top,true);
 						return false;
