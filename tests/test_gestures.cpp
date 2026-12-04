@@ -52,7 +52,7 @@ static void LoadingDragOnly()
 {
     using LockTouchPolicy::Role;
     CHECK(LockTouchPolicy::Classify(340,800,-2,2,.3f,22,false,false)==Role::pin);
-    CHECK(LockTouchPolicy::Classify(340,800,-2,27,.3f,22,false,false)==Role::none);
+    CHECK(LockTouchPolicy::Classify(340,800,-2,27,.3f,22,false,false)==Role::pin);
     CHECK(LockTouchPolicy::Classify(407,800,105.5f,46,.3f,22,false,false)==Role::none);
     CHECK(LockTouchPolicy::Classify(180,800,105.5f,46,.3f,22,false,false)==Role::lock);
     CHECK(LockTouchPolicy::Classify(340,800,0,2,.3f,22,true,false)==Role::none);
@@ -97,6 +97,15 @@ static void LoadingDragOnly()
     CHECK(LockTouchPolicy::Classify(420,800,35.9f,7.4f,.3f,22,false,false)==Role::pin);
     CHECK(LockTouchPolicy::Classify(349,800,35.3f,8.f,.3f,22,false,false)==Role::pin);
     CHECK(LockTouchPolicy::Classify(440,800,38.2f,5.2f,.3f,22,false,false)==Role::pin);
+    CHECK(LockTouchPolicy::Classify(320,800,-.4f,24.3f,.3f,22,false,false)==Role::pin);
+    CHECK(LockTouchPolicy::Classify(355,800,19.3f,12.9f,.3f,22,false,false)==Role::pin);
+    CHECK(LockTouchPolicy::Classify(375,800,-66.1f,72.5f,.3f,22,false,false)==Role::none);
+    using PM=PreviewMotion::InspectPairMode;
+    CHECK(PreviewMotion::InspectPair({-10,0},{10,0},{100,0},20)==PM::pinch);
+    CHECK(PreviewMotion::InspectPair({0,0},{20,0},{100,0},30)==PM::undecided);
+    CHECK(PreviewMotion::InspectPair({0,0},{20,0},{100,0},80)==PM::rotateSecond);
+    CHECK(PreviewMotion::InspectPair({0,20},{0,0},{100,0},80)==PM::rotateFirst);
+    CHECK(PreviewMotion::InspectPair({10,0},{10,0},{100,0},80)==PM::undecided);
     CHECK(LockTouchPolicy::LimitTravel(20,10)==10);
     CHECK(LockTouchPolicy::LimitTravel(10,20)==10);
     CHECK(LockTouchPolicy::LimitTravel(0,90)==0);

@@ -18,8 +18,14 @@ namespace LockTouchPolicy {
         // and the tip of the shaft, without capturing empty quadrants.
         const float reach=std::min(.70f,std::max(radius+.32f,.62f))*height;
         const float tolerance=std::clamp(core*.24f,.045f*height,.070f*height);
-        const bool onPin=fromPin<=hitDegrees && along>=.085f*height &&
-            along<=reach && across<=tolerance;
+        // The rendered pin may lag or differ from the native angle field.
+        // Use a generous finger-pad corridor outside the lock body, while
+        // preserving the narrow distinction where the shaft overlaps the lock.
+        const bool outer=distance>core;
+        const float angleTolerance=outer?std::max(hitDegrees,32.f):hitDegrees;
+        const float pixelTolerance=outer?std::max(tolerance,.22f*height):tolerance;
+        const bool onPin=fromPin<=angleTolerance && along>=.085f*height &&
+            along<=reach && across<=pixelTolerance;
         if(onPin) return pinOwned?Role::none:Role::pin;
         // Require the initial contact to be on the body, outside the
         // polar singularity at its exact center.

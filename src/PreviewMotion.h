@@ -34,6 +34,24 @@ namespace PreviewMotion {
         }
         Delta Take() noexcept {auto d=pending;Clear();return d;}
     };
+    // Pair recognition uses cumulative displacement after joining, not the
+    // interleaving of individual WM_POINTER samples. Mode stays locked until lift.
+    enum class InspectPairMode { undecided, rotateFirst, rotateSecond, pinch };
+    inline InspectPairMode InspectPair(Delta a,Delta b,Delta initialAxis,std::uint32_t elapsed) noexcept {
+        const float da=std::hypot(a.x,a.y),db=std::hypot(b.x,b.y);
+        const float length=std::hypot(initialAxis.x,initialAxis.y);
+        if(!std::isfinite(da)||!std::isfinite(db)||!std::isfinite(length)||length<12.f) return InspectPairMode::undecided;
+        const float ax=initialAxis.x/length,ay=initialAxis.y/length;
+        const float ra=a.x*ax+a.y*ay,rb=b.x*ax+b.y*ay;
+        if(da>=6.f && db>=6.f && ra*rb<0.f && std::abs(ra)>=4.f && std::abs(rb)>=4.f &&
+            std::abs(rb-ra)>=12.f) return InspectPairMode::pinch;
+        // A short grace period allows the second pointer's first move to arrive.
+        if(elapsed>=75u) {
+            if(da>=14.f && db<=7.f) return InspectPairMode::rotateFirst;
+            if(db>=14.f && da<=7.f) return InspectPairMode::rotateSecond;
+        }
+        return InspectPairMode::undecided;
+    }
     struct PinchDelta {float x{},y{},logScale{};};
     class PinchBatch {
         PinchDelta pending{};
