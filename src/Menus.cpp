@@ -758,7 +758,9 @@ namespace Menus
             {std::scoped_lock guard{g_lockPoseMutex};g_lockPose=request;}
             if(UseNativeLockPad() && g_lockPadActive.load()) {
                 const auto torque=LockTouchPolicy::Torque(request.travel,request.turnOwned,Config::Get().lockFollowsFinger,Config::Get().lockOpenAngle);
-                Pad::DriveLock(epoch,torque);
+                const auto aim=Config::Get().nativePinInput&&request.pinOwned&&!request.turnOwned&&!lock->turningLock?
+                    LockTouchPolicy::PinStick(request.pin):LockTouchPolicy::Stick{};
+                Pad::DriveLock(epoch,torque,aim.x,aim.y);
             } else Pad::ClearLock();
         }
 
@@ -828,7 +830,7 @@ namespace Menus
                         dist=std::hypot(sx,sy);angle=std::atan2(sx,-sy)*180.f/std::numbers::pi_v<float>;
                     }
                     const auto role=!ready?Role::none:surface==2?Role::pin:surface==3?Role::lock:surface==1?Role::none:
-                        LockTouchPolicy::Classify(dist,size.h,angle,fromPin,cfg.lockRadius,cfg.pinHitDeg,pinOwned,lockOwned);
+                        LockTouchPolicy::FallbackGrip(dist,size.h,angle,fromPin,cfg.lockRadius,cfg.pinHitDeg,pinOwned,lockOwned);
                     if(role==LockTouchPolicy::Role::pin) {
                         f.role=LockRole::kPin;f.startAngle=angle;f.lastAngle=angle;f.startPick=screenPin;
                         f.grab.Begin(angle,screenPin);f.grab.rebase=dist<.10f*size.h;
@@ -906,7 +908,10 @@ namespace Menus
             const bool pin=valid && request.pinOwned && !request.turnOwned && !lock->turningLock;
             const bool turn=valid && request.turnOwned;
             const float oldPin=lock->pickAngle;
-            if(pin) lock->pickAngle=request.pin;
+            const bool nativePin=UseNativeLockPad()&&Config::Get().nativePinInput;
+            // Native stick input can update both logical angle and visible pose.
+            // Do not overwrite its state immediately before native advancement.
+            if(pin&&!nativePin) lock->pickAngle=request.pin;
             if(turn && !UseNativeLockPad()) lock->turningLock=true;
             // Let native controller input and animation own lock travel.
             // The previous unverified clamp could interfere with native state.
@@ -915,8 +920,8 @@ namespace Menus
             const auto now=TouchInput::NowMs();
             if((pin||turn) && now-last>=150 && count<120 && ValidLockPose(request,lock)) {
                 last=now;++count;
-                REX::INFO("lockpick: direct pose pinBefore={:.2f} pinTarget={:.2f} pinAfter={:.2f} screenAfter={:.2f} lockTarget={:.2f} lockAfter={:.2f} pinOwned={} turnOwned={} nativeTurning={}",
-                    oldPin,pin?request.pin:oldPin,lock->pickAngle,LockTouchPolicy::ScreenPin(lock->pickAngle),
+                REX::INFO("lockpick: pose backend={} pinBefore={:.2f} pinTarget={:.2f} pinAfter={:.2f} screenAfter={:.2f} lockTarget={:.2f} lockAfter={:.2f} pinOwned={} turnOwned={} nativeTurning={}",
+                    nativePin?"native-stick":"direct-field",oldPin,pin?request.pin:oldPin,lock->pickAngle,LockTouchPolicy::ScreenPin(lock->pickAngle),
                     request.travel,lock->lockAngle,pin,turn,lock->turningLock);
             }
 		}
@@ -1027,7 +1032,7 @@ namespace Menus
 				if(!a_top.menu || !a_top.menu->OnStack() || TopTouchMenu().menu!=a_top.menu) break;
 				const auto* kind = kNames[static_cast<int>(a.kind)];
                 if(StartMenu(a_top.name) && ControllerStyle()) {
-                    if(a.kind==Gestures::Kind::Tap) {
+                    if(a.kind==Gestures::Kind::Begin) {
                         // The bottom controller hints can live in the separate
                         // ButtonBarMenu movie, not in the title movie's hit tree.
                         bool hint=false;
@@ -1037,7 +1042,7 @@ namespace Menus
                         }
                         const bool sent=hint || Bridge::FlashClick(a_top.menu,a.x,a.y,size.w,size.h);
                         static unsigned logs=0;
-                        if(logs<100) {++logs;REX::INFO("start menu: {} tap ({:.0f},{:.0f}) hint={} sent={}",a_top.name,a.x,a.y,hint,sent);}
+                        if(logs<100) {++logs;REX::INFO("start menu: {} touch-down ({:.0f},{:.0f}) hint={} sent={}",a_top.name,a.x,a.y,hint,sent);}
                     }
                     continue;
                 }
@@ -1509,8 +1514,8 @@ namespace Menus
                     }
                     switch(e.type) {
                     case TouchInput::Type::kDown:g_gestures.Reset();Dispatch(top,g_gestures.OnDown(e.x,e.y,e.ms));break;
-                    case TouchInput::Type::kMove:Dispatch(top,g_gestures.OnMove(e.x,e.y,e.ms));break;
-                    case TouchInput::Type::kUp:Dispatch(top,g_gestures.OnUp(e.x,e.y,e.ms));break;
+                    case TouchInput::Type::kMove:break;
+                    case TouchInput::Type::kUp:
                     case TouchInput::Type::kCancel:g_gestures.Reset();break;
                     }
                     continue;

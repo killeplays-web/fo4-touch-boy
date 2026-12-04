@@ -83,6 +83,13 @@ static void LoadingDragOnly()
     CHECK(MeshPicking::LockSurface(400,0,40,false,false)==3);
     CHECK(MeshPicking::LockSurface(2500,2500,40,false,false)==1);
     CHECK(MeshPicking::LockSurface(0,400,40,true,false)==1);
+    CHECK(LockTouchPolicy::FallbackGrip(349,800,0,53,.3f,22,false,false)==Role::pin);
+    CHECK(LockTouchPolicy::FallbackGrip(349,800,0,53,.3f,22,true,false)==Role::none);
+    CHECK(LockTouchPolicy::FallbackGrip(350,800,150,150,.3f,22,false,false)==Role::none);
+    CHECK(LockTouchPolicy::FallbackGrip(180,800,100,90,.3f,22,false,false)==Role::lock);
+    CHECK(std::abs(LockTouchPolicy::PinStick(0).y-1)<1e-5f);
+    CHECK(std::abs(LockTouchPolicy::PinStick(-90).x-1)<1e-5f);
+    CHECK(std::abs(LockTouchPolicy::PinStick(90).x+1)<1e-5f);
     CHECK(LockTouchPolicy::ScreenPin(45)==-45);
     CHECK(LockTouchPolicy::NativePin(-45)==45);
     CHECK(LockTouchPolicy::ScreenPin(-80)==80);

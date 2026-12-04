@@ -32,6 +32,21 @@ namespace LockTouchPolicy {
         if(!lockOwned && distance>=.035f*height && distance<=core) return Role::lock;
         return Role::none;
     }
+    // Camera unavailable: allow the upper outer area to regrab the pin.
+    // Keep the core cylinder distinct, and never acquire an owned role.
+    inline Role FallbackGrip(float distance,float height,float angle,float fromPin,float radius,float hitDegrees,bool pinOwned,bool lockOwned) noexcept {
+        if(!std::isfinite(distance)||!std::isfinite(height)||!std::isfinite(angle)||height<=0||distance<0) return Role::none;
+        const float core=std::clamp(radius,.05f,.45f)*height;
+        if(distance>core && distance<=.70f*height && std::abs(angle)<=100.f)
+            return pinOwned?Role::none:Role::pin;
+        return Classify(distance,height,angle,fromPin,radius,hitDegrees,pinOwned,lockOwned);
+    }
+    struct Stick {float x{},y{};};
+    inline Stick PinStick(float nativeAngle) noexcept {
+        if(!std::isfinite(nativeAngle)) return {};
+        const float a=std::clamp(-nativeAngle,-90.f,90.f)*.017453292519943295f;
+        return {std::sin(a),std::cos(a)};
+    }
     inline float RelativePin(float start,float delta) noexcept {
         if(!std::isfinite(start)||!std::isfinite(delta)) return 0.f;
         return std::clamp(start+delta,-90.f,90.f);

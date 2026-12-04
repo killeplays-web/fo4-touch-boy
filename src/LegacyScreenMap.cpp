@@ -445,12 +445,25 @@ namespace LegacyScreenMap
     }
 
     namespace {
-        struct LockTree {RE::NiAVObject* pin{};RE::NiAVObject* body{};unsigned visited{};bool capped{};};
+        struct LockTree {RE::NiAVObject* pin{};RE::NiAVObject* body{};RE::NiAVObject* namedPin{};RE::NiAVObject* namedBody{};unsigned visited{};bool capped{},ambiguous{};};
         void FindLockNodes(RE::NiAVObject* obj,const void* pin,const void* body,LockTree& q,bool log,unsigned depth=0) {
             if(!obj) return;
             if(depth>32||++q.visited>512) {q.capped=true;return;}
             if(static_cast<const void*>(obj)==pin) q.pin=obj;
             if(static_cast<const void*>(obj)==body) q.body=obj;
+            // Exact live hierarchy observed in the RC.12 Deck log.
+            // Avoid a loose substring match (frame/shadow/screwdriver).
+            if(obj->IsGeometry() && obj->parent) {
+                const std::string_view name=obj->GetName().c_str(), parent=obj->parent->GetName().c_str();
+                if(name=="bobbypin:0" && parent=="BobbyPin") {
+                    if(q.namedPin && q.namedPin!=obj) q.ambiguous=true;
+                    q.namedPin=obj;
+                }
+                if(name=="lock:0" && parent=="Lock") {
+                    if(q.namedBody && q.namedBody!=obj) q.ambiguous=true;
+                    q.namedBody=obj;
+                }
+            }
             if(log&&q.visited<=48) REX::INFO("lock mesh node {} '{}' geom={} pinIdentity={} lockIdentity={}",depth,obj->GetName().c_str(),obj->IsGeometry()!=nullptr,obj==q.pin,obj==q.body);
             if(auto* n=obj->IsNode()) for(auto& child:n->children) {
                 FindLockNodes(child.get(),pin,body,q,log,depth+1);if(q.capped) break;
@@ -523,12 +536,26 @@ namespace LegacyScreenMap
         auto* root=menu->lockRoot.get();
         auto* cam=SceneCamera(root);
         if(!cam) {
-            auto* r=RE::Interface3D::Renderer::GetByName(menu->customRendererName);
-            if(r&&r->enabled&&r->screenAttachedElementRoot&&Descendant(root,r->screenAttachedElementRoot.get())) cam=r->nativeAspect.get();
+            // Renderer names are candidates only, not proof of ownership.
+            // Inspect all known attachment roots; don't borrow the world camera.
+            const char* names[]{menu->customRendererName.c_str(),"LockpickingMenu","Lockpicking","Lockpick","LockPicking"};
+            for(const auto* name:names) {
+                if(!name||!*name) continue;
+                auto* r=RE::Interface3D::Renderer::GetByName(RE::BSFixedString{name});
+                const bool owns=r && ((r->screenAttachedElementRoot&&Descendant(root,r->screenAttachedElementRoot.get()))||
+                    (r->worldAttachedElementRoot&&Descendant(root,r->worldAttachedElementRoot.get()))||
+                    (r->offscreenElement&&Descendant(root,r->offscreenElement.get())));
+                if(log) REX::INFO("lock camera candidate '{}' renderer={} enabled={} ownsRoot={} nativeCamera={}",name,r!=nullptr,r&&r->enabled,owns,r&&r->nativeAspect.get());
+                if(owns&&r->enabled&&r->nativeAspect) {cam=r->nativeAspect.get();break;}
+            }
         }
         LockTree q{};FindLockNodes(root,menu->pickModel,menu->lockModel,q,log);
-        if(!cam||q.capped||!q.pin||!q.body||q.pin==q.body||Descendant(q.body,q.pin)) {
-            if(log) REX::INFO("lock mesh fallback: camera={} pinIdentity={} lockIdentity={} visited={} capped={}",cam!=nullptr,q.pin!=nullptr,q.body!=nullptr,q.visited,q.capped);
+        if(!q.ambiguous) {
+            if(!q.pin) q.pin=q.namedPin;
+            if(!q.body) q.body=q.namedBody;
+        }
+        if(!cam||q.capped||q.ambiguous||!q.pin||!q.body||q.pin==q.body||Descendant(q.body,q.pin)) {
+            if(log) REX::INFO("lock mesh fallback: camera={} pinFound={} lockFound={} visited={} capped={} ambiguous={}",cam!=nullptr,q.pin!=nullptr,q.body!=nullptr,q.visited,q.capped,q.ambiguous);
             return 0;
         }
         LockProjection pin{cam,{x,y},w,h},body{cam,{x,y},w,h};
@@ -538,7 +565,7 @@ namespace LegacyScreenMap
             return 0;
         }
         Screen2D pivot{};
-        if(Project(cam,q.body->world.translate,pivot)&&pivot.x>.05f&&pivot.x<.95f&&pivot.y>.05f&&pivot.y<.95f) {cx=pivot.x*w;cy=pivot.y*h;}
+        if(Project(cam,q.body->parent?q.body->parent->world.translate:q.body->world.translate,pivot)&&pivot.x>.05f&&pivot.x<.95f&&pivot.y>.05f&&pivot.y<.95f) {cx=pivot.x*w;cy=pivot.y*h;}
         const int result=MeshPicking::LockSurface(pin.distance2,body.distance2,std::clamp(h*.065f,20.f,90.f),pinOwned,lockOwned);
         if(log) REX::INFO("lock mesh: pin distance={:.1f}px cylinder distance={:.1f}px vertices={} result={} pivot=({:.1f},{:.1f})",std::sqrt(pin.distance2),std::sqrt(body.distance2),pin.vertices+body.vertices,result,cx,cy);
         return result;
