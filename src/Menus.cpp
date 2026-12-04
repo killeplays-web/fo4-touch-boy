@@ -146,226 +146,114 @@ namespace Menus
 		std::size_t g_previewPeak=0;
 		PreviewPoint g_previewOrigin{};
 		bool g_verifiedPreviewRuntime=false;
-		bool g_directExamine=false;
-		bool g_examineInvalidated=false;
-		bool g_examineDragged=false;
-		RE::NiAVObject* g_examineIdentity=nullptr; // identity only; never dereferenced across dispatches
-		PreviewMotion::Batch g_examineMotion;
+        // Inspect is intentionally a UI-only gesture adapter. No native
+        // ExamineMenu field reads, model pointers, or manager writes.
         struct InspectTouchState {
-            RE::ExamineMenu* owner{};
-            RE::NiAVObject* identity{};
-            RE::TESForm* item{};
-            RE::TESObjectREFR* tempRef{};
-            std::size_t count{};
-            std::uint32_t extra{},first{},second{},joined{};
+            std::uint32_t first{},second{},joined{};
             PreviewPoint a{},b{};
             PreviewMotion::InspectPairMode mode{PreviewMotion::InspectPairMode::undecided};
-            bool invalid{},pan{};
+            bool inspect{},invalid{};
         } g_inspectTouch;
-        bool ValidInspect(RE::ExamineMenu* menu) {
-            if(!menu || menu!=g_inspectTouch.owner || g_inspectTouch.invalid ||
-                !menu->OnStack() || !menu->inspectMode || menu->textEntry || menu->queueHide ||
-                g_transition.load()!=g_seenTransition || !menu->GetCurrent3DLoaded() ||
-                menu->GetCurrent3D()!=g_inspectTouch.identity) return false;
-            auto& mgr=menu->inv3DModelManager;
-            return mgr.itemBase==g_inspectTouch.item && mgr.tempRef==g_inspectTouch.tempRef &&
-                mgr.itemExtraIndex==g_inspectTouch.extra && mgr.loadedModels.size()==g_inspectTouch.count &&
-                !mgr.queueShowItem && !mgr.loadTask.get() && mgr.disableInputUserCount==0;
+        void StopExamineRotation(RE::ExamineMenu*) {
+            Pad::ClearPrompt();g_previewRotating=false;
         }
-        bool PanInspect(RE::ExamineMenu* menu,float dx,float dy) {
-            if(!g_verifiedPreviewRuntime || !ValidInspect(menu)) return false;
-            auto& mgr=menu->inv3DModelManager;
-            auto pos=mgr.modelPosition;
-            if(!mgr.modelPositionInScreenCoords || !std::isfinite(pos.x) || !std::isfinite(pos.y) ||
-                pos.x<0 || pos.x>1 || pos.y<0 || pos.y>1) return false;
-            const auto size=TouchInput::GetClientSize();
-            if(size.w<=0 || size.h<=0) return false;
-            pos.x=std::clamp(pos.x+dx/size.w,std::min(pos.x,.08f),std::max(pos.x,.92f));
-            pos.y=std::clamp(pos.y+dy/size.h,std::min(pos.y,.08f),std::max(pos.y,.92f));
-            mgr.SetModelScreenPosition(pos,true);
-            return ValidInspect(menu);
+        void ClearExamine(RE::ExamineMenu* menu) {
+            StopExamineRotation(menu);
+            g_previewPoints.clear();g_previewZoom=0;g_previewPeak=0;g_inspectTouch={};
         }
-        void MoveInspect(RE::ExamineMenu* menu,const Top& top,const TouchInput::Event& e) {
-            auto it=g_previewPoints.find(e.id);
-            if(it==g_previewPoints.end()) return;
-            const auto old=it->second;
-            it->second={e.x,e.y};
-            if(!ValidInspect(menu)) {g_inspectTouch.invalid=true;Pad::ClearPrompt();return;}
-            const float dx=e.x-old.x,dy=e.y-old.y;
-            if(!std::isfinite(dx)||!std::isfinite(dy)) return;
-            if(g_previewPoints.size()==1 && g_previewPeak==1) {
-                if(!g_inspectTouch.pan && std::hypot(e.x-g_previewOrigin.x,e.y-g_previewOrigin.y)<6.f) return;
-                const bool first=!g_inspectTouch.pan;
-                g_inspectTouch.pan=true;
-                const bool ok=PanInspect(menu,first?e.x-g_previewOrigin.x:dx,first?e.y-g_previewOrigin.y:dy);
-                if(first) REX::INFO("inspect: pan native screen-position accepted={}",ok);
-                return;
+        void ExamineRotate(float dx,float dy) {
+            const float len=std::hypot(dx,dy);
+            if(!std::isfinite(len)||len<.5f) return;
+            const float strength=std::clamp(len/2.f,.8f,1.f);
+            Pad::DrivePrompt(true,dx/len*strength,-dy/len*strength,100);
+        }
+        void ExamineZoom(const Top& top,float change) {
+            if(!std::isfinite(change)) return;
+            g_previewZoom=std::clamp(g_previewZoom+change,-.24f,.24f);
+            if(std::abs(g_previewZoom)<.065f) return;
+            const bool accepted=Bridge::Send(top.menu,g_previewZoom>0?"previewZoomIn":"previewZoomOut",0,0,0,0,0,0,0,0);
+            if(accepted) g_previewZoom-=std::copysign(.065f,g_previewZoom);
+            else g_previewZoom=0;
+        }
+        bool ExamineTouch(const Top& top,const TouchInput::Event& e) {
+            if(e.type==TouchInput::Type::kCancel) {
+                const bool captured=!g_previewPoints.empty();ClearExamine(nullptr);return captured;
             }
-            if(g_previewPoints.size()!=2 || g_previewPeak!=2) return;
-            auto a=g_previewPoints.find(g_inspectTouch.first),b=g_previewPoints.find(g_inspectTouch.second);
-            if(a==g_previewPoints.end() || b==g_previewPoints.end()) return;
-            using Mode=PreviewMotion::InspectPairMode;
-            auto& mode=g_inspectTouch.mode;
-            if(mode==Mode::undecided) {
-                mode=PreviewMotion::InspectPair({a->second.x-g_inspectTouch.a.x,a->second.y-g_inspectTouch.a.y},
-                    {b->second.x-g_inspectTouch.b.x,b->second.y-g_inspectTouch.b.y},
-                    {g_inspectTouch.b.x-g_inspectTouch.a.x,g_inspectTouch.b.y-g_inspectTouch.a.y},e.ms-g_inspectTouch.joined);
-                if(mode==Mode::undecided) return;
-                REX::INFO("inspect: pair mode {}",mode==Mode::pinch?"pinch":"anchored rotate");
-            }
-            if(mode==Mode::pinch) {
-                auto other=e.id==g_inspectTouch.first?b:a;
-                const float before=std::hypot(old.x-other->second.x,old.y-other->second.y);
-                const float after=std::hypot(e.x-other->second.x,e.y-other->second.y);
-                if(before>5.f && after>5.f) g_previewZoom+=std::log(after/before);
-                if(std::abs(g_previewZoom)>=.065f) {
-                    if(Bridge::Send(top.menu,g_previewZoom>0?"previewZoomIn":"previewZoomOut",0,0,0,0,0,0,0,0))
-                        g_previewZoom-=std::copysign(.065f,g_previewZoom);
-                    else g_previewZoom=0;
-                    g_previewZoom=std::clamp(g_previewZoom,-.13f,.13f);
+            if(e.type==TouchInput::Type::kDown) {
+                if(g_previewPoints.empty()) {
+                    if(!e.primary) return false;
+                    const auto size=TouchInput::GetClientSize();
+                    float x=e.x,y=e.y;
+                    if(!Bridge::ToStage(top.menu,size.w,size.h,x,y)) return false;
+                    const bool inspect=Bridge::Send(top.menu,"previewInspectHit",x,y,0,0,0,0,0,0);
+                    const bool hit=inspect||Bridge::Send(top.menu,"previewHit",x,y,0,0,0,0,0,0);
+                    static unsigned traces=0;
+                    if(traces<32) {++traces;REX::INFO("examine: UI-only contact hit={} inspect={} at ({:.0f},{:.0f})",hit,inspect,e.x,e.y);}
+                    if(!hit||!top.menu->OnStack()||TopTouchMenu().menu!=top.menu) return false;
+                    ClearExamine(nullptr);g_previewOrigin={e.x,e.y};
+                    g_inspectTouch.inspect=inspect;g_inspectTouch.first=e.id;
                 }
-            } else if((mode==Mode::rotateFirst && e.id==g_inspectTouch.first) ||
-                      (mode==Mode::rotateSecond && e.id==g_inspectTouch.second)) {
-                const float len=std::hypot(dx,dy);
-                if(len>=.5f) {
-                    const float strength=std::clamp(len/3.f,.65f,1.f);
-                    Pad::DrivePrompt(true,dx/len*strength,-dy/len*strength,60);
-                }
-            }
-        }
-		bool FlushExamineMotion(RE::ExamineMenu* menu)
-		{
-			const auto d=g_examineMotion.Take();
-			if(!g_directExamine || g_examineInvalidated) return false;
-			if(!menu || !menu->OnStack() || !menu->inspectMode || menu->textEntry ||
-				g_transition.load()!=g_seenTransition || !menu->GetCurrent3DLoaded()) {g_examineInvalidated=true;return false;}
-			auto* current=menu->GetCurrent3D();
-			if(!current || current!=g_examineIdentity) {g_examineInvalidated=true;return false;}
-			if(d.x==0 && d.y==0) return true;
-			RE::NiPointer<RE::NiAVObject> node(current);
-			RE::NiMatrix3 delta;
-			const float gain=Config::Get().examineRotationGain;
-			delta.FromEulerAnglesXYZ(d.y*gain,0.0f,d.x*gain);
-			node->SetLocalRotate(node->GetLocalRotate()*delta);
-			RE::NiUpdateData data{};node->Update(data);
-			return true;
-		}
-		void StopExamineRotation(RE::ExamineMenu*)
-		{
-			// Controller-style rotation owns only a short right-stick pulse.
-			// Never enter native mouse capture, which can survive a missed release.
-			Pad::ClearPrompt();
-			g_previewRotating=false;
-		}
-		void ClearExamine(RE::ExamineMenu* menu)
-		{
-			StopExamineRotation(menu);
-			g_previewPoints.clear();g_previewRotating=false;g_previewZoom=0;g_previewPeak=0;
-			g_directExamine=false;g_examineInvalidated=false;g_examineDragged=false;g_examineIdentity=nullptr;g_examineMotion.Clear();g_inspectTouch={};
-		}
-		bool ExamineTouch(const Top& top,const TouchInput::Event& e)
-		{
-			auto* menu=static_cast<RE::ExamineMenu*>(top.menu);
-			if(e.type==TouchInput::Type::kCancel) {
-				const bool captured=!g_previewPoints.empty();
-				ClearExamine(menu);return captured;
-			}
-			if(e.type==TouchInput::Type::kDown) {
-				if(g_previewPoints.empty()) {
-					if(!e.primary || menu->textEntry) return false;
-					auto size=TouchInput::GetClientSize();
-					float x=e.x,y=e.y;
-					if(!Bridge::ToStage(top.menu,size.w,size.h,x,y) ||
-						!Bridge::Send(top.menu,"previewHit",x,y,0,0,0,0,0,0)) return false;
-				}
-				if(g_previewPoints.empty()) {
-					g_previewPeak=0;g_previewOrigin={e.x,e.y};g_examineMotion.Clear();g_examineInvalidated=false;g_examineDragged=false;
-                    g_inspectTouch={};
-                    if(menu->inspectMode) {
-                        auto& mgr=menu->inv3DModelManager;
-                        g_inspectTouch.owner=menu;g_inspectTouch.identity=menu->GetCurrent3D();
-                        g_inspectTouch.item=mgr.itemBase;g_inspectTouch.tempRef=mgr.tempRef;
-                        g_inspectTouch.count=mgr.loadedModels.size();g_inspectTouch.extra=mgr.itemExtraIndex;
-                        g_inspectTouch.first=e.id;
-                        g_inspectTouch.invalid=!g_inspectTouch.identity || !g_inspectTouch.item || !g_inspectTouch.count;
-                    }
-					// Native Inspect owns the pivot and camera-relative axes. Do not rotate the model root.
-					g_directExamine=false;
-					g_examineIdentity=g_directExamine?menu->GetCurrent3D():nullptr;
-					g_directExamine=g_examineIdentity!=nullptr;
-					if(Config::Get().logInput) REX::INFO("examine: rotation backend={} directRequested={} gain={}",g_directExamine?"direct":"controller",Config::Get().directExamineRotation,Config::Get().examineRotationGain);
-				} else if(g_directExamine) FlushExamineMotion(menu);
-				if(!g_previewPoints.put(e.id,{e.x,e.y})) {ClearExamine(menu);return true;}
-				g_previewPeak=std::max(g_previewPeak,g_previewPoints.size());
-                if(g_inspectTouch.owner && g_previewPoints.size()==2 && g_previewPeak==2) {
+                if(!g_previewPoints.put(e.id,{e.x,e.y})) {ClearExamine(nullptr);return true;}
+                if(g_previewPeak>=2) g_inspectTouch.invalid=true;
+                g_previewPeak=std::max(g_previewPeak,g_previewPoints.size());
+                if(g_previewPoints.size()==2&&g_previewPeak==2&&!g_inspectTouch.invalid) {
                     auto a=g_previewPoints.find(g_inspectTouch.first);
-                    if(a!=g_previewPoints.end() && e.id!=g_inspectTouch.first) {
+                    if(a!=g_previewPoints.end()&&e.id!=g_inspectTouch.first) {
                         g_inspectTouch.second=e.id;g_inspectTouch.a=a->second;g_inspectTouch.b={e.x,e.y};
                         g_inspectTouch.joined=e.ms;
                     } else g_inspectTouch.invalid=true;
                 }
-                if(g_previewPeak>2) g_inspectTouch.invalid=true;
-				if(Config::Get().logInput) REX::INFO("examine: captured contact {}",e.id);
-				StopExamineRotation(menu);
-				g_previewZoom=0;
-				return true;
-			}
-			auto it=g_previewPoints.find(e.id);
-			if(it==g_previewPoints.end()) return false;
-            if(g_inspectTouch.owner) {
-                if(e.type==TouchInput::Type::kMove || e.type==TouchInput::Type::kUp) MoveInspect(menu,top,e);
-                if(e.type==TouchInput::Type::kUp) {
-                    g_previewPoints.erase(it);StopExamineRotation(menu);g_previewZoom=0;
-                    if(g_previewPoints.empty()) ClearExamine(menu);
-                }
+                StopExamineRotation(nullptr);g_previewZoom=0;return true;
+            }
+            auto it=g_previewPoints.find(e.id);
+            if(it==g_previewPoints.end()) return false;
+            if(e.type==TouchInput::Type::kUp) {
+                g_previewPoints.erase(it);StopExamineRotation(nullptr);g_previewZoom=0;
+                if(g_previewPoints.empty()) ClearExamine(nullptr);
+                else g_inspectTouch.invalid=true;
                 return true;
             }
-			if(e.type==TouchInput::Type::kUp) {
-				if(g_directExamine) {
-					if(!g_examineInvalidated && g_previewPeak==1 && (g_examineDragged ||
-						std::hypot(e.x-g_previewOrigin.x,e.y-g_previewOrigin.y)>=6.0f))
-						g_examineMotion.Add(e.x-it->second.x,it->second.y-e.y);
-					FlushExamineMotion(menu);
-				}
-				g_previewPoints.erase(it);
-				StopExamineRotation(menu);
-				g_previewZoom=0;if(g_previewPoints.empty()) {g_previewPeak=0;g_directExamine=false;g_examineIdentity=nullptr;g_examineMotion.Clear();}return true;
-			}
-			const auto old=it->second;
-			if(g_previewPoints.size()==1 && g_previewPeak==1) {
-				if(g_directExamine) {
-					if(!g_examineInvalidated && (g_examineDragged || std::hypot(e.x-g_previewOrigin.x,e.y-g_previewOrigin.y)>=6.0f)) {
-						g_examineDragged=true;g_examineMotion.Add(e.x-old.x,old.y-e.y);
-					}
-					it->second={e.x,e.y};return true;
-				}
-				if(!g_previewRotating) {
-					if(std::hypot(e.x-g_previewOrigin.x,e.y-g_previewOrigin.y)<6.0f) {it->second={e.x,e.y};return true;}
-					// Use the game's ordinary right-stick rotation. The native
-					// StartRotate3DItem/SetMouseRotation path is mouse-only.
-					g_previewRotating=true;
-					if(Config::Get().logInput) REX::INFO("examine: controller rotate start (no mouse capture)");
-				}
-				const float dx=e.x-old.x,dy=old.y-e.y;
-				const float len=std::hypot(dx,dy);
-				if(len>=0.5f) {
-					const float strength=std::clamp(len/2.0f,0.80f,1.0f);
-					Pad::DrivePrompt(true,dx/len*strength,dy/len*strength,150);
-				}
-			} else if(g_previewPoints.size()==2 && g_previewPeak==2 && !g_examineInvalidated) {
-				auto other=g_previewPoints.begin();if(other==it) ++other;
-				const float before=std::hypot(old.x-other->second.x,old.y-other->second.y);
-				const float after=std::hypot(e.x-other->second.x,e.y-other->second.y);
-				if(before>5 && after>5) g_previewZoom+=std::log(after/before);
-				if(std::abs(g_previewZoom)>=0.08f) {
-					if(Bridge::Send(top.menu,g_previewZoom>0?"previewZoomIn":"previewZoomOut",0,0,0,0,0,0,0,0))
-						g_previewZoom-=std::copysign(0.08f,g_previewZoom);
-					else g_previewZoom=0;
-					g_previewZoom=std::clamp(g_previewZoom,-0.16f,0.16f);
-				}
-			}
-			it->second={e.x,e.y};return true;
-		}
+            if(e.type!=TouchInput::Type::kMove || g_inspectTouch.invalid) return true;
+            const auto old=it->second;it->second={e.x,e.y};
+            if(!std::isfinite(e.x)||!std::isfinite(e.y)) {g_inspectTouch.invalid=true;StopExamineRotation(nullptr);return true;}
+            if(g_inspectTouch.inspect && !Bridge::Send(top.menu,"previewInspectActive",0,0,0,0,0,0,0,0)) {
+                g_inspectTouch.invalid=true;StopExamineRotation(nullptr);return true;
+            }
+            if(g_previewPoints.size()==1&&g_previewPeak==1) {
+                // Safety fallback: native rotation, not unverified translation.
+                if(!g_previewRotating) {
+                    if(std::hypot(e.x-g_previewOrigin.x,e.y-g_previewOrigin.y)<6.f) return true;
+                    g_previewRotating=true;
+                    ExamineRotate(e.x-g_previewOrigin.x,e.y-g_previewOrigin.y);
+                } else ExamineRotate(e.x-old.x,e.y-old.y);
+                return true;
+            }
+            if(g_previewPoints.size()!=2||g_previewPeak!=2) return true;
+            auto a=g_previewPoints.find(g_inspectTouch.first),z=g_previewPoints.find(g_inspectTouch.second);
+            if(a==g_previewPoints.end()||z==g_previewPoints.end()) return true;
+            using Mode=PreviewMotion::InspectPairMode;
+            auto& mode=g_inspectTouch.mode;
+            const float initial=std::hypot(g_inspectTouch.a.x-g_inspectTouch.b.x,g_inspectTouch.a.y-g_inspectTouch.b.y);
+            const float after=std::hypot(a->second.x-z->second.x,a->second.y-z->second.y);
+            if(mode==Mode::undecided) {
+                mode=g_inspectTouch.inspect?PreviewMotion::InspectPair({a->second.x-g_inspectTouch.a.x,a->second.y-g_inspectTouch.a.y},
+                    {z->second.x-g_inspectTouch.b.x,z->second.y-g_inspectTouch.b.y},
+                    {g_inspectTouch.b.x-g_inspectTouch.a.x,g_inspectTouch.b.y-g_inspectTouch.a.y},e.ms-g_inspectTouch.joined):Mode::pinch;
+                if(mode==Mode::undecided) return true;
+                REX::INFO("inspect: UI-only pair mode={}",mode==Mode::pinch?"pinch":"anchored rotate");
+                if(mode==Mode::pinch && initial>5&&after>5) ExamineZoom(top,std::log(after/initial));
+                else if(mode==Mode::rotateFirst) ExamineRotate(a->second.x-g_inspectTouch.a.x,a->second.y-g_inspectTouch.a.y);
+                else if(mode==Mode::rotateSecond) ExamineRotate(z->second.x-g_inspectTouch.b.x,z->second.y-g_inspectTouch.b.y);
+                return true;
+            }
+            if(mode==Mode::pinch) {
+                const auto other=e.id==g_inspectTouch.first?z:a;
+                const float before=std::hypot(old.x-other->second.x,old.y-other->second.y);
+                if(before>5&&after>5) ExamineZoom(top,std::log(after/before));
+            } else if((mode==Mode::rotateFirst&&e.id==g_inspectTouch.first)||(mode==Mode::rotateSecond&&e.id==g_inspectTouch.second))
+                ExamineRotate(e.x-old.x,e.y-old.y);
+            return true;
+        }
 		// Experimental inventory preview path: native setters, live model identity checks.
 		struct InventoryPreview {
 			RE::TESForm* item=nullptr;
@@ -424,7 +312,7 @@ namespace Menus
 		void FlushSlideModel(const Top& top,std::uint32_t now)
 		{
 			const auto r=g_slideRequest;
-			if(!Config::Get().enabled || !Config::Get().slideEnabled || !Config::Get().slideSyncPreview || !g_verifiedPreviewRuntime ||
+			if(!Config::Get().experimentalNativePreview || !Config::Get().enabled || !Config::Get().slideEnabled || !Config::Get().slideSyncPreview || !g_verifiedPreviewRuntime ||
 				top.name!="PipboyMenu" || !top.menu || top.menu->uiMovie.get()!=r.movie ||
 				r.transition!=g_transition.load() || !PreviewMotion::Fresh(now,r.time) || (r.fraction==0 && r.recede==0) ||
 				!g_inventory.points.empty()) {
@@ -1419,7 +1307,7 @@ namespace Menus
 			const bool changed=transition!=g_seenTransition;
 			g_seenTransition=transition;
 			if(changed) {
-                if(g_slideModel.manager) RestoreSlideModel();
+                g_slideModel={};g_inventory={};
                 // A queued lease must not survive a modal/menu epoch transition.
                 g_slideRequest={};
             }
@@ -1482,7 +1370,7 @@ namespace Menus
 				g_gestures.Reset();g_turning=false;g_lockFingers.clear();ClearLockPose();
 				ResetNavigation();ResetCloseSwipe();ResetInspectBack();
 				g_mapCapture=false;g_mapContacts.clear();g_mapCanceled=false;g_screenGestureValid=false;g_swipeCaptured=false;
-				ResetInventory(true);ClearExamine(nullptr);Pad::ClearPrompt();
+				g_inventory={};ClearExamine(nullptr);Pad::ClearPrompt();
 			}
 			if(g_exitTracePending && now-g_exitTraceAt>=1000) {
 				g_exitTracePending=false;TraceExitContext("settled",top);
@@ -1578,7 +1466,7 @@ namespace Menus
 					}
 				}
 				if(NavigationContact(top,e)) continue;
-				if(top.menu && top.name=="PipboyMenu" && ControllerStyle() && Config::Get().inventoryModelTouch && InventoryTouch(top,e)) {
+				if(top.menu && top.name=="PipboyMenu" && ControllerStyle() && Config::Get().experimentalNativePreview && Config::Get().inventoryModelTouch && InventoryTouch(top,e)) {
 					g_gestures.Reset();
 					continue;
 				}
@@ -1633,7 +1521,7 @@ namespace Menus
 				if(e.type==TouchInput::Type::kUp) ScreenMap::EndGesture();
 				const auto current=TopTouchMenu();
 				if(current.menu!=top.menu) {
-                    if(g_slideModel.manager) RestoreSlideModel();
+                    g_slideModel={};g_inventory={};
                     g_slideRequest={};
 					g_gestures.Reset();
 					ScreenMap::EndGesture();ResetNavigation();ResetCloseSwipe();ResetInspectBack();
@@ -1643,7 +1531,6 @@ namespace Menus
 			}
 			if (top.menu && top.menu->OnStack() && TopTouchMenu().menu==top.menu) {
                 if(top.name=="LockpickingMenu" && Config::Get().lockpickTouch) PublishLockPose(static_cast<RE::LockpickingMenu*>(top.menu),transition);
-				if(g_directExamine && top.name=="ExamineMenu") FlushExamineMotion(static_cast<RE::ExamineMenu*>(top.menu));
 				if(top.name=="PipboyMenu" && !g_inventory.points.empty() && !FlushInventoryMotion(InventoryManager())) EndInventoryCapture(top,false);
 				Dispatch(top, g_gestures.OnTick(now));
 			}
@@ -1888,7 +1775,7 @@ namespace Menus
 
 	void SubmitSlidePreview(Scaleform::GFx::Movie* movie,float fraction,float recede)
 	{
-		if(!g_verifiedPreviewRuntime || !Config::Get().enabled || !Config::Get().slideEnabled || !Config::Get().slideSyncPreview || !movie || !std::isfinite(fraction) || !std::isfinite(recede)) return;
+		if(!Config::Get().experimentalNativePreview || !g_verifiedPreviewRuntime || !Config::Get().enabled || !Config::Get().slideEnabled || !Config::Get().slideSyncPreview || !movie || !std::isfinite(fraction) || !std::isfinite(recede)) return;
 		// GFx movie advancement and UI input dispatch are on the game thread.
 		if((fraction==0 && recede==0) || g_slideRequest.movie!=movie) ++g_slideRequest.serial;
 		g_slideRequest.movie=movie;g_slideRequest.fraction=std::clamp(fraction,-1.f,1.f);

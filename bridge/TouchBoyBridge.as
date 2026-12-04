@@ -2226,8 +2226,9 @@ package
 		private function examineHit(p:Point):Boolean
 		{
 			var root:Object=examineRoot(menuRoot() as DisplayObjectContainer);
-			if(!root || !root.AllowRotate()) return false;
+			if(!root || confirmationState()) return false;
 			var inspect:Boolean=isInspect(root);
+			if(!inspect && (!(root.AllowRotate is Function) || !root.AllowRotate())) return false;
 			if("enteringText" in root && root.enteringText) return false;
 			var catcher:DisplayObject=root.ItemCatcher as DisplayObject;
 			if(promptAt(root as DisplayObjectContainer,p) || entryAt(root as DisplayObjectContainer,p,0)) return false;
@@ -2662,7 +2663,12 @@ package
 					if(a_kind=="inspectBackAllowed") return true;
 					return Boolean(inspectRoot.ProcessUserEvent("Cancel",false));
 				}
-				if(a_kind=="previewHit") return examineHit(p);
+				if(a_kind=="previewInspectActive" || a_kind=="previewInspectHit") {
+                    var pr:Object=examineRoot(menuRoot() as DisplayObjectContainer);
+                    if(!isInspect(pr) || confirmationState() || ("enteringText" in pr && pr.enteringText)) return false;
+                    return a_kind=="previewInspectActive" || examineHit(p);
+                }
+                if(a_kind=="previewHit") return examineHit(p);
 				if(a_kind=="inventoryPreviewEnd") {nativePreviewSelection=null;return true;}
 				if(a_kind=="inventoryPreviewBegin") {
 					nativePreviewSelection=null;

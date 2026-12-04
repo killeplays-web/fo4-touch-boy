@@ -61,6 +61,7 @@ namespace Config
 		bool                  showTouchProbe{ false }; // visualize mapped stage coordinate
 		bool                  loadingModelTouch{ true };
 		bool                  examineModelTouch{ true };
+		bool                  experimentalNativePreview{ false };
 		bool                  directExamineRotation{ false };
 		float                 examineRotationGain{ 0.012f };
 		bool                  inventoryModelTouch{ false }; // experimental, explicit opt-in
@@ -72,7 +73,7 @@ namespace Config
 		bool                  pipboyMeshPicking{ true };
 		bool                  pipboyTabsCompatibility{ true };
 		bool                  continuousTabSwipe{ true };
-		bool slideEnabled{true},slideMainPages{true},slideSubtabs{true},slideFollow{true},slideSnapshots{false},slideSyncPreview{true};
+		bool slideEnabled{true},slideMainPages{true},slideSubtabs{true},slideFollow{true},slideSnapshots{false},slideSyncPreview{false};
 		int slideDurationMs{300};
 		bool                  pipboyProjectionOnMiss{ true };
 		bool                  pipboyFlatMapping{ false };

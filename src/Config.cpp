@@ -120,6 +120,7 @@ namespace Config
 		s.showTouchProbe = Int(L"Debug", L"bShowTouchProbe", 0) != 0;
 		s.loadingModelTouch = Int(L"ModelPreview", L"bLoadingScreenTouch", 1) != 0;
 		s.examineModelTouch = Int(L"ModelPreview", L"bExamineTouch", 1) != 0;
+	s.experimentalNativePreview = Int(L"ModelPreview", L"bExperimentalNativePreview", 0) != 0;
 		s.directExamineRotation = Int(L"ModelPreview", L"bDirectExamineRotation", 0) != 0;
 		s.examineRotationGain = std::clamp(Float(L"ModelPreview", L"fExamineRotationGain", 0.012f),0.003f,0.025f);
 		s.inventoryModelTouch = Int(L"ModelPreview", L"bInventoryTouch", 0) != 0;
@@ -136,7 +137,7 @@ namespace Config
 		s.slideSubtabs=Int(L"PipboyAnimation",L"bAnimateSubtabs",1)!=0;
 		s.slideFollow=Int(L"PipboyAnimation",L"bFollowFinger",1)!=0;
 		s.slideSnapshots=Int(L"PipboyAnimation",L"bUseSnapshots",0)!=0;
-		s.slideSyncPreview=Int(L"PipboyAnimation",L"bSyncItemPreview",1)!=0;
+		s.slideSyncPreview=Int(L"PipboyAnimation",L"bSyncItemPreview",0)!=0;
 		s.slideDurationMs=std::clamp(Int(L"PipboyAnimation",L"iDurationMs",300),100,400);
 		s.pipboyProjectionOnMiss = Int(L"Pipboy", L"bProjectionOnMiss", 1) != 0;
 		s.pipboyFlatMapping = Int(L"Pipboy", L"bFlatViewport", 0) != 0;
