@@ -52,6 +52,7 @@ namespace Config
 		std::uint32_t         stuckPauseMs{ 300 };    // a jump after this long without motion = new finger (lost release)
 		bool                  lockMeshPicking{true};
 		bool                  nativePinInput{true};
+		bool                  anchorLockControls{true};
 		bool                  lockpickTouch{ true };  // drag the pin, rotate the lock, each finger on its own
 		float                 lockRadius{ 0.30f };    // lock touch area, fraction of screen height from its centre
 		float                 pinHitDeg{ 22.0f };     // how close (deg around the lock) a touch must be to grab the pin

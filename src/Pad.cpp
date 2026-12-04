@@ -79,6 +79,7 @@ namespace Pad
 		};
 		Axes g_loadingAxes{},g_lastAxes{},g_promptAxes{},g_lockAxes{};
         std::uint32_t g_lockEpoch=0,g_lockTime=0;
+        bool g_lockLease=false,g_lastLockLease=false;
         bool g_lockSampleLogged=false;
         unsigned g_lockSampleCount=0;
 		std::uint32_t g_axesEpoch=0;
@@ -145,21 +146,24 @@ namespace Pad
 				}
 			}
 			auto axes=CurrentAxes();
+            const bool lockLease=Menus::LockPadActive()&&g_lockLease&&
+                LockTouchPolicy::Lease(true,TouchInput::FingerActive(0),TouchInput::NowMs(),g_lockTime,g_lockEpoch,Menus::InputEpoch());
             if(Menus::LockPadActive() && !(axes==Axes{}) && !g_lockSampleLogged && g_lockSampleCount<24) {
                 g_lockSampleLogged=true;++g_lockSampleCount;
                 REX::INFO("lockpick: XInput delivered LX={} LY={} RX={} epoch={}",axes.lx,axes.ly,axes.rx,g_lockEpoch);
             }
 			axes.lt=std::max(axes.lt,pulse.lt);axes.rt=std::max(axes.rt,pulse.rt);
-			if (add != g_lastAdded || !(axes==g_lastAxes)) {
+			if (add != g_lastAdded || !(axes==g_lastAxes) || lockLease!=g_lastLockLease) {
+                g_lastLockLease=lockLease;
 				++g_packetBias;  // the state changed: the game only re-reads it when the packet number moves
 				g_lastAdded = add;
 				g_lastAxes=axes;
 			}
 			auto blend=[](SHORT real,SHORT touch){ return std::abs(int(touch))>std::abs(int(real))?touch:real; };
-			a_state->pad.sThumbLX=blend(a_state->pad.sThumbLX,axes.lx);
-			a_state->pad.sThumbLY=blend(a_state->pad.sThumbLY,axes.ly);
-			a_state->pad.sThumbRX=blend(a_state->pad.sThumbRX,axes.rx);
-			a_state->pad.sThumbRY=blend(a_state->pad.sThumbRY,axes.ry);
+			a_state->pad.sThumbLX=lockLease?axes.lx:blend(a_state->pad.sThumbLX,axes.lx);
+            a_state->pad.sThumbLY=lockLease?axes.ly:blend(a_state->pad.sThumbLY,axes.ly);
+            a_state->pad.sThumbRX=lockLease?axes.rx:blend(a_state->pad.sThumbRX,axes.rx);
+            a_state->pad.sThumbRY=lockLease?axes.ry:blend(a_state->pad.sThumbRY,axes.ry);
 			a_state->pad.bLeftTrigger=std::max(a_state->pad.bLeftTrigger,axes.lt);
 			a_state->pad.bRightTrigger=std::max(a_state->pad.bRightTrigger,axes.rt);
 			a_state->pad.wButtons |= add;
@@ -271,12 +275,12 @@ namespace Pad
         std::scoped_lock l{g_lock};
         if(!Menus::LockPadActive() || epoch!=Menus::InputEpoch()) return;
         g_lockAxes={stick(lx),stick(ly),stick(rx),0,0,0};
-        g_lockEpoch=epoch;g_lockTime=TouchInput::NowMs();
+        g_lockEpoch=epoch;g_lockTime=TouchInput::NowMs();g_lockLease=true;
     }
     void ClearLock()
     {
         std::scoped_lock l{g_lock};
-        g_lockAxes={};g_lockTime=0;g_lockSampleLogged=false;
+        g_lockAxes={};g_lockTime=0;g_lockSampleLogged=false;g_lockLease=false;
     }
 
 	void DrivePrompt(bool right,float x,float y,std::uint32_t duration)
@@ -333,7 +337,7 @@ namespace Pad
 		std::scoped_lock l{g_lock};
 		++g_context;g_pending.reset();
 		g_promptAxes={};g_promptTime=0;
-        g_lockAxes={};g_lockTime=0;g_lockSampleLogged=false;
+        g_lockAxes={};g_lockTime=0;g_lockSampleLogged=false;g_lockLease=false;
 	}
 	void TraceMenuExit()
 	{

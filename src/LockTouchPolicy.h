@@ -79,7 +79,7 @@ namespace LockTouchPolicy {
         void Begin(float finger,float model) noexcept {
             target=raw=model;lastFinger=finger;valid=std::isfinite(finger)&&std::isfinite(model);rebase=false;
         }
-        float Move(float finger,float distance,float height,float lo,float hi) noexcept {
+        float Move(float finger,float distance,float height,float lo,float hi,bool noWindup=false) noexcept {
             if(!valid || !std::isfinite(finger)||!std::isfinite(distance)||height<=0) return target;
             if(distance<.10f*height) {rebase=true;return target;}
             if(rebase) {raw=target;lastFinger=finger;rebase=false;return target;}
@@ -87,11 +87,24 @@ namespace LockTouchPolicy {
             // A near-pivot crossing or discontinuous pointer update must
             // not spin the model by a large angle in one input sample.
             if(std::abs(step)>75.f) {raw=target;lastFinger=finger;return target;}
-            raw=std::clamp(raw+step,lo-180.f,hi+180.f);
+            raw=std::clamp(raw+step,noWindup?lo:lo-180.f,noWindup?hi:hi+180.f);
             lastFinger=finger;target=std::clamp(raw,lo,hi);
             return target;
         }
     };
+    // Native lock movement is rate-based (about 80 degrees/s in the
+    // RC.15 Deck log). Use actual angle feedback, not a permanent full stick.
+    // Do not write the native lock angle or force progress through resistance.
+    inline float AnchorDrive(float target,float actual,float openAngle,float lead=.9f) noexcept {
+        if(!std::isfinite(target)||!std::isfinite(actual)||!std::isfinite(openAngle)||!std::isfinite(lead)||
+            openAngle<=0.f||actual<0.f||target<=.1f) return 0.f;
+        target=std::clamp(target,0.f,openAngle);
+        if(target>=openAngle-.01f) return 1.f; // allow the real unlock threshold
+        return target-actual>std::clamp(lead,0.f,3.f)?1.f:0.f;
+    }
+    inline bool AnchorTurnHeld(float target,bool moved) noexcept {
+        return moved&&std::isfinite(target)&&target>.1f;
+    }
     inline bool TurnHeld(float degrees,bool held,float threshold) noexcept {
         if(!std::isfinite(degrees)||!std::isfinite(threshold)) return false;
         const float enter=std::max(6.f,threshold);

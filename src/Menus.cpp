@@ -699,7 +699,7 @@ namespace Menus
         struct LockPoseRequest {
             RE::LockpickingMenu* owner{};
             std::uint32_t epoch{},issued{};
-            float pin{},travel{};
+            float pin{},travel{},drive{};
             bool pinOwned{},turnOwned{};
         };
         std::mutex g_lockPoseMutex;
@@ -738,12 +738,16 @@ namespace Menus
             }
             request.turnOwned=g_turning && !lock->animating;
             request.travel=g_lockTarget;
+            const auto& cfg=Config::Get();
+            const bool anchored=cfg.anchorLockControls;
+            request.drive=request.turnOwned?(anchored?
+                LockTouchPolicy::AnchorDrive(request.travel,lock->lockAngle,cfg.lockOpenAngle):
+                LockTouchPolicy::Torque(request.travel,true,cfg.lockFollowsFinger,cfg.lockOpenAngle)):0.f;
             {std::scoped_lock guard{g_lockPoseMutex};g_lockPose=request;}
             if(UseNativeLockPad() && g_lockPadActive.load()) {
-                const auto torque=LockTouchPolicy::Torque(request.travel,request.turnOwned,Config::Get().lockFollowsFinger,Config::Get().lockOpenAngle);
-                const auto aim=Config::Get().nativePinInput&&request.pinOwned&&!request.turnOwned&&!lock->turningLock?
+                const auto aim=!anchored&&cfg.nativePinInput&&request.pinOwned&&!request.turnOwned&&!lock->turningLock?
                     LockTouchPolicy::PinStick(request.pin):LockTouchPolicy::Stick{};
-                Pad::DriveLock(epoch,torque,aim.x,aim.y);
+                Pad::DriveLock(epoch,request.drive,aim.x,aim.y);
             } else Pad::ClearLock();
         }
 
@@ -846,17 +850,20 @@ namespace Menus
                                 f.startPick=LockTouchPolicy::ScreenPin(lock->pickAngle);
                                 f.grab.Begin(angle,f.startPick);f.regrabPin=false;
                             }
-                            const auto next=f.grab.Move(angle,dist,f.clientHeight,-90.f,90.f);
+                            const auto next=f.grab.Move(angle,dist,f.clientHeight,-90.f,90.f,cfg.anchorLockControls);
                             f.pinDelta=next-f.startPick;
                             if(std::abs(f.pinDelta)>=.1f) f.pinMoved=true;
                         } else {f.pinMoved=false;f.regrabPin=true;}
 					} else if (f.role == LockRole::kLock) {
                         // Only genuine rotation about the projected pivot.
                         // A radial swipe or a pass over center cannot create torque.
-                        f.turned=f.grab.Move(angle,dist,f.clientHeight,0.f,cfg.lockOpenAngle);
-						f.lastAngle = angle;
-						const bool was = f.turning;
-						f.turning = UseNativeLockPad()?LockTouchPolicy::TurnHeld(f.turned,was,cfg.lockFollowsFinger?6.f:cfg.lockTurnDeg):
+                        const float before=f.grab.target;
+                        f.turned=f.grab.Move(angle,dist,f.clientHeight,0.f,cfg.lockOpenAngle,cfg.anchorLockControls);
+                        if(std::abs(f.turned-before)>.01f) f.pinMoved=true;
+                        f.lastAngle=angle;
+                        const bool was=f.turning;
+                        f.turning=cfg.anchorLockControls?LockTouchPolicy::AnchorTurnHeld(f.turned,f.pinMoved):
+                            UseNativeLockPad()?LockTouchPolicy::TurnHeld(f.turned,was,cfg.lockFollowsFinger?6.f:cfg.lockTurnDeg):
                             (cfg.lockFollowsFinger ? f.turned >= 2.0f : f.turned >= cfg.lockTurnDeg);
 						if (f.turning != was || f.turning) {
 							UpdateTurning(lock, f.turning ? "lock finger rotated" : "lock finger rotated back");
@@ -891,21 +898,23 @@ namespace Menus
             const bool pin=valid && request.pinOwned && !request.turnOwned && !lock->turningLock;
             const bool turn=valid && request.turnOwned;
             const float oldPin=lock->pickAngle;
-            const bool nativePin=UseNativeLockPad()&&Config::Get().nativePinInput;
-            // Native stick input can update both logical angle and visible pose.
-            // Do not overwrite its state immediately before native advancement.
+            const bool anchored=Config::Get().anchorLockControls;
+            const bool nativePin=!anchored&&UseNativeLockPad()&&Config::Get().nativePinInput;
+            // Anchored pin: update its absolute logical pose, never a rate.
             if(pin&&!nativePin) lock->pickAngle=request.pin;
-            if(turn && !UseNativeLockPad()) lock->turningLock=true;
-            // Let native controller input and animation own lock travel.
-            // The previous unverified clamp could interfere with native state.
+            // In the non-XInput fallback the same feedback decision gates
+            // native turning. Controller mode retains the native input path.
+            if(valid&&!UseNativeLockPad()&&(turn||anchored)) lock->turningLock=turn&&request.drive>0.f;
+            // Do not set lockAngle directly: native resistance, breakage and
+            // success must remain authoritative.
             g_lockAdvance(a_menu,a_delta,a_time);
             static std::uint32_t last=0;static unsigned count=0;
             const auto now=TouchInput::NowMs();
             if((pin||turn) && now-last>=150 && count<120 && ValidLockPose(request,lock)) {
                 last=now;++count;
-                REX::INFO("lockpick: pose backend={} pinBefore={:.2f} pinTarget={:.2f} pinAfter={:.2f} screenAfter={:.2f} lockTarget={:.2f} lockAfter={:.2f} pinOwned={} turnOwned={} nativeTurning={}",
-                    nativePin?"native-stick":"direct-field",oldPin,pin?request.pin:oldPin,lock->pickAngle,LockTouchPolicy::ScreenPin(lock->pickAngle),
-                    request.travel,lock->lockAngle,pin,turn,lock->turningLock);
+                REX::INFO("lockpick: pose backend={} pinBefore={:.2f} pinTarget={:.2f} pinAfter={:.2f} screenAfter={:.2f} lockTarget={:.2f} lockAfter={:.2f} drive={:.2f} pinOwned={} turnOwned={} nativeTurning={}",
+                    anchored?"anchor-feedback":nativePin?"native-stick":"direct-field",oldPin,pin?request.pin:oldPin,lock->pickAngle,LockTouchPolicy::ScreenPin(lock->pickAngle),
+                    request.travel,lock->lockAngle,request.drive,pin,turn,lock->turningLock);
             }
 		}
 
