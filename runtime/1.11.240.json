@@ -1,0 +1,605 @@
+{
+  "schema": 1,
+  "sha256": "fdcef37ac1230af6d0b0050eb2142b139ef3a867b37b9211fb6edfcc646072f8",
+  "image_base": "0x140000000",
+  "size_of_image": "0x425a000",
+  "classes": {
+    "LockpickingMenu": [
+      {
+        "subobject_offset": 0,
+        "vtable_rva": "0x25b0a48",
+        "col_rva": "0x2a575f8",
+        "first_five_rvas": [
+          "0x106db30",
+          "0x1b1a910",
+          "0x1b1a900",
+          "0x106b190",
+          "0x106b200"
+        ],
+        "advance_candidate_rva": "0x106b200"
+      },
+      {
+        "subobject_offset": 16,
+        "vtable_rva": "0x25b0af0",
+        "col_rva": "0x2a576c0",
+        "first_five_rvas": [
+          "0x106db18",
+          "0x106b380",
+          "0x373880",
+          "0x373870",
+          "0x106b3d0"
+        ]
+      }
+    ],
+    "ExamineMenu": [
+      {
+        "subobject_offset": 0,
+        "vtable_rva": "0x2536370",
+        "col_rva": "0x29b8368",
+        "first_five_rvas": [
+          "0xa70780",
+          "0xa5e400",
+          "0xa5f540",
+          "0xa60ce0",
+          "0xa5e220"
+        ],
+        "advance_candidate_rva": "0xa5e220"
+      },
+      {
+        "subobject_offset": 16,
+        "vtable_rva": "0x25365a8",
+        "col_rva": "0x29b8390",
+        "first_five_rvas": [
+          "0xa70648",
+          "0xa60ea0",
+          "0x373880",
+          "0x373870",
+          "0xa60f80"
+        ]
+      }
+    ],
+    "PipboyMenu": [
+      {
+        "subobject_offset": 0,
+        "vtable_rva": "0x253cb90",
+        "col_rva": "0x29bd4f8",
+        "first_five_rvas": [
+          "0xae76c0",
+          "0xae4bd0",
+          "0xae4880",
+          "0xae4090",
+          "0xae47d0"
+        ],
+        "advance_candidate_rva": "0xae47d0"
+      },
+      {
+        "subobject_offset": 16,
+        "vtable_rva": "0x253cc38",
+        "col_rva": "0x29bd648",
+        "first_five_rvas": [
+          "0xae7664",
+          "0xae5b70",
+          "0x373880",
+          "0x373870",
+          "0xae5fe0"
+        ]
+      }
+    ],
+    "LoadingMenu": [
+      {
+        "subobject_offset": 0,
+        "vtable_rva": "0x25b0458",
+        "col_rva": "0x2a57508",
+        "first_five_rvas": [
+          "0x106a8b0",
+          "0x10676a0",
+          "0x1067680",
+          "0x1066980",
+          "0x1066b40"
+        ],
+        "advance_candidate_rva": "0x1066b40"
+      },
+      {
+        "subobject_offset": 16,
+        "vtable_rva": "0x25b0500",
+        "col_rva": "0x2a575d0",
+        "first_five_rvas": [
+          "0x106a89c",
+          "0x1067240",
+          "0x373880",
+          "0x373870",
+          "0x10674e0"
+        ]
+      }
+    ],
+    "LevelUpMenu": [
+      {
+        "subobject_offset": 0,
+        "vtable_rva": "0x2537af0",
+        "col_rva": "0x29b94c8",
+        "first_five_rvas": [
+          "0xa79d10",
+          "0xa77430",
+          "0xa77350",
+          "0xa77020",
+          "0xa77280"
+        ],
+        "advance_candidate_rva": "0xa77280"
+      },
+      {
+        "subobject_offset": 16,
+        "vtable_rva": "0x2537b98",
+        "col_rva": "0x29b9610",
+        "first_five_rvas": [
+          "0xa79cbc",
+          "0xa779f0",
+          "0x373880",
+          "0x373870",
+          "0xa77a20"
+        ]
+      }
+    ],
+    "BarterMenu": [
+      {
+        "subobject_offset": 0,
+        "vtable_rva": "0x2534630",
+        "col_rva": "0x29b6be0",
+        "first_five_rvas": [
+          "0xa4f480",
+          "0xa54560",
+          "0xa54c00",
+          "0xa49f80",
+          "0xa54ba0"
+        ],
+        "advance_candidate_rva": "0xa54ba0"
+      },
+      {
+        "subobject_offset": 16,
+        "vtable_rva": "0x2534740",
+        "col_rva": "0x29b6ed8",
+        "first_five_rvas": [
+          "0xa4f454",
+          "0xa54d80",
+          "0x373880",
+          "0x373870",
+          "0xa54e50"
+        ]
+      }
+    ],
+    "ContainerMenu": [
+      {
+        "subobject_offset": 0,
+        "vtable_rva": "0x25ac6c8",
+        "col_rva": "0x2a54780",
+        "first_five_rvas": [
+          "0x1041530",
+          "0xa54560",
+          "0xa54c00",
+          "0x103cb60",
+          "0xa54ba0"
+        ],
+        "advance_candidate_rva": "0xa54ba0"
+      },
+      {
+        "subobject_offset": 16,
+        "vtable_rva": "0x25ac7d8",
+        "col_rva": "0x2a54858",
+        "first_five_rvas": [
+          "0x10414ac",
+          "0xa54d80",
+          "0x373880",
+          "0x373870",
+          "0xa54e50"
+        ]
+      }
+    ],
+    "MainMenu": [
+      {
+        "subobject_offset": 0,
+        "vtable_rva": "0x25b1258",
+        "col_rva": "0x2a576e8",
+        "first_five_rvas": [
+          "0x1073ff0",
+          "0x1070050",
+          "0x106f050",
+          "0x106f1b0",
+          "0x106fa20"
+        ],
+        "advance_candidate_rva": "0x106fa20"
+      },
+      {
+        "subobject_offset": 16,
+        "vtable_rva": "0x25b1330",
+        "col_rva": "0x2a577e8",
+        "first_five_rvas": [
+          "0x1073f3c",
+          "0xb020b0",
+          "0x373880",
+          "0x373870",
+          "0xb02160"
+        ]
+      }
+    ],
+    "PauseMenu": [
+      {
+        "subobject_offset": 0,
+        "vtable_rva": "0x253b0f8",
+        "col_rva": "0x29bc740",
+        "first_five_rvas": [
+          "0xad4d60",
+          "0xad27b0",
+          "0xad26e0",
+          "0xad1c60",
+          "0xad2630"
+        ],
+        "advance_candidate_rva": "0xad2630"
+      },
+      {
+        "subobject_offset": 16,
+        "vtable_rva": "0x253b1d0",
+        "col_rva": "0x29bc8a8",
+        "first_five_rvas": [
+          "0xad4c00",
+          "0xb020b0",
+          "0x373880",
+          "0x373870",
+          "0xb02160"
+        ]
+      }
+    ],
+    "TerminalMenu": [
+      {
+        "subobject_offset": 0,
+        "vtable_rva": "0x2540ab8",
+        "col_rva": "0x29bed78",
+        "first_five_rvas": [
+          "0xb14720",
+          "0xb0b970",
+          "0xb0b850",
+          "0xb0c480",
+          "0xb0bfe0"
+        ],
+        "advance_candidate_rva": "0xb0bfe0"
+      },
+      {
+        "subobject_offset": 16,
+        "vtable_rva": "0x2540b60",
+        "col_rva": "0x29bee40",
+        "first_five_rvas": [
+          "0xb14650",
+          "0xb0ee60",
+          "0x373880",
+          "0x373870",
+          "0x3738a0"
+        ]
+      }
+    ],
+    "ButtonBarMenu": [
+      {
+        "subobject_offset": 0,
+        "vtable_rva": "0x2534a60",
+        "col_rva": "0x29b7300",
+        "first_five_rvas": [
+          "0xa52270",
+          "0x1b1a910",
+          "0x1b1a900",
+          "0xa518d0",
+          "0xa51920"
+        ],
+        "advance_candidate_rva": "0xa51920"
+      },
+      {
+        "subobject_offset": 16,
+        "vtable_rva": "0x2534b08",
+        "col_rva": "0x29b7440",
+        "first_five_rvas": [
+          "0xa52120",
+          "0xa51890",
+          "0x373880",
+          "0x373870",
+          "0x3738a0"
+        ]
+      }
+    ],
+    "Inventory3DManager": [
+      {
+        "subobject_offset": 0,
+        "vtable_rva": "0x25af720",
+        "col_rva": "0x2a57178",
+        "first_five_rvas": [
+          "0x1062cc0",
+          "0x105d800",
+          "0x373880",
+          "0x373870",
+          "0x105d870"
+        ]
+      }
+    ],
+    "PipboyManager": [
+      {
+        "subobject_offset": 8,
+        "vtable_rva": "0x25451e0",
+        "col_rva": "0x29c2058",
+        "first_five_rvas": [
+          "0xb52b88",
+          "0xb50db0",
+          "0x373880",
+          "0x373870",
+          "0xb50df0"
+        ]
+      }
+    ],
+    "NiCamera": [
+      {
+        "subobject_offset": 0,
+        "vtable_rva": "0x2685e80",
+        "col_rva": "0x2a9da00",
+        "first_five_rvas": [
+          "0x16d2b10",
+          "0x16babf0",
+          "0x16d2ba0",
+          "0x239890",
+          "0x239880"
+        ]
+      }
+    ],
+    "MenuCursor": [
+      {
+        "subobject_offset": 16,
+        "vtable_rva": "0x2728b38",
+        "col_rva": "0x2ac0130",
+        "first_five_rvas": [
+          "0x1b1dd14",
+          "0x1b1d9f0",
+          "0x373880",
+          "0x373870",
+          "0x1b1db00"
+        ]
+      }
+    ],
+    "UI": [],
+    "WorkbenchMenuBase": [
+      {
+        "subobject_offset": 0,
+        "vtable_rva": "0x25425d8",
+        "col_rva": "0x29bfc28",
+        "first_five_rvas": [
+          "0xb29ef0",
+          "0xb27480",
+          "0xb27920",
+          "0xb27a10",
+          "0x1b19490"
+        ],
+        "advance_candidate_rva": "0x1b19490"
+      },
+      {
+        "subobject_offset": 16,
+        "vtable_rva": "0x25426c0",
+        "col_rva": "0x29bfc50",
+        "first_five_rvas": [
+          "0xb29edc",
+          "0xb277c0",
+          "0x373880",
+          "0x373870",
+          "0xa70d80"
+        ]
+      }
+    ],
+    "GameMenuBase": [
+      {
+        "subobject_offset": 0,
+        "vtable_rva": "0x2536e88",
+        "col_rva": "0x29b8a50",
+        "first_five_rvas": [
+          "0xa72e30",
+          "0x1b1a910",
+          "0x1b1a900",
+          "0x1b19360",
+          "0x1b19490"
+        ],
+        "advance_candidate_rva": "0x1b19490"
+      },
+      {
+        "subobject_offset": 16,
+        "vtable_rva": "0x2536f30",
+        "col_rva": "0x29b8a78",
+        "first_five_rvas": [
+          "0xa72e18",
+          "0x1b19cc0",
+          "0x373880",
+          "0x373870",
+          "0x3738a0"
+        ]
+      }
+    ],
+    "NiControllerSequence": [
+      {
+        "subobject_offset": 0,
+        "vtable_rva": "0x268bfc0",
+        "col_rva": "0x2aa0d80",
+        "first_five_rvas": [
+          "0x17399b0",
+          "0x16babf0",
+          "0x1739b50",
+          "0x239890",
+          "0x239880"
+        ]
+      }
+    ],
+    "NiControllerManager": [
+      {
+        "subobject_offset": 0,
+        "vtable_rva": "0x268bde0",
+        "col_rva": "0x2aa0bf8",
+        "first_five_rvas": [
+          "0x17310b0",
+          "0x16babf0",
+          "0x1731670",
+          "0x239890",
+          "0x239880"
+        ]
+      }
+    ],
+    "PlayerControls": [],
+    "BSInputEventReceiver": [],
+    "CursorMenu": [
+      {
+        "subobject_offset": 0,
+        "vtable_rva": "0x25acb60",
+        "col_rva": "0x2a54b48",
+        "first_five_rvas": [
+          "0x1042c80",
+          "0x1b1a910",
+          "0x1b1a900",
+          "0x10428f0",
+          "0x1b19490"
+        ],
+        "advance_candidate_rva": "0x1b19490"
+      },
+      {
+        "subobject_offset": 16,
+        "vtable_rva": "0x25acc08",
+        "col_rva": "0x2a54c10",
+        "first_five_rvas": [
+          "0x1042c68",
+          "0x1b19cc0",
+          "0x373880",
+          "0x373870",
+          "0x3738a0"
+        ]
+      }
+    ],
+    "ExamineConfirmMenu": [
+      {
+        "subobject_offset": 0,
+        "vtable_rva": "0x2535da8",
+        "col_rva": "0x29b7f08",
+        "first_five_rvas": [
+          "0xa5d2b0",
+          "0xa5bae0",
+          "0xa5bb30",
+          "0xa5bb70",
+          "0xa5bad0"
+        ],
+        "advance_candidate_rva": "0xa5bad0"
+      },
+      {
+        "subobject_offset": 16,
+        "vtable_rva": "0x2535e50",
+        "col_rva": "0x29b7fd0",
+        "first_five_rvas": [
+          "0xa5d298",
+          "0xa5bd20",
+          "0x373880",
+          "0x373870",
+          "0xa5be20"
+        ]
+      }
+    ],
+    "MessageBoxMenu": [
+      {
+        "subobject_offset": 0,
+        "vtable_rva": "0x25b20c8",
+        "col_rva": "0x2a58ac8",
+        "first_five_rvas": [
+          "0x107ad40",
+          "0x1079900",
+          "0x10798c0",
+          "0x1079960",
+          "0x1b19490"
+        ],
+        "advance_candidate_rva": "0x1b19490"
+      },
+      {
+        "subobject_offset": 16,
+        "vtable_rva": "0x25b2170",
+        "col_rva": "0x2a58bc0",
+        "first_five_rvas": [
+          "0x107abd4",
+          "0x1b19cc0",
+          "0x373880",
+          "0x373870",
+          "0x3738a0"
+        ]
+      }
+    ],
+    "CookingMenu": [
+      {
+        "subobject_offset": 0,
+        "vtable_rva": "0x25357f8",
+        "col_rva": "0x29b7b18",
+        "first_five_rvas": [
+          "0xa5a5d0",
+          "0xa5e400",
+          "0xa5f540",
+          "0xa60ce0",
+          "0xa582b0"
+        ],
+        "advance_candidate_rva": "0xa582b0"
+      },
+      {
+        "subobject_offset": 16,
+        "vtable_rva": "0x2535a30",
+        "col_rva": "0x29b7d28",
+        "first_five_rvas": [
+          "0xa5a5c4",
+          "0xa60ea0",
+          "0x373880",
+          "0x373870",
+          "0xa60f80"
+        ]
+      }
+    ]
+  },
+  "lock_functions": {
+    "advance": {
+      "rva": "0x106b200",
+      "length": 19,
+      "sha256": "7b589d2caac038f8095862ca0ee8f552f29a1ca02c276fd771860b065fcdaa30"
+    },
+    "pin_delta": {
+      "rva": "0x106cdf0",
+      "length": 26,
+      "sha256": "9094152a1fdafb25ccbb7e5a33100d2b22ac102bc64fb54f727635faba00837e"
+    },
+    "turn_input": {
+      "rva": "0x106d740",
+      "length": 22,
+      "sha256": "f6167a519f7aa96686fb6a5e3decc590ae6dc2a4375bcb616cbab74404e87d10"
+    },
+    "cylinder_delta": {
+      "rva": "0x106d480",
+      "length": 26,
+      "sha256": "c6d0383e7074f34ea4541e4b03df2ebb102a10135c02effc8f908f57bbf2e6e0"
+    },
+    "turn_callsite": {
+      "rva": "0x106d801",
+      "length": 30,
+      "sha256": "99f0d49753ee1303485c35fde54f2aa7faef2a530b48b71289dedb222089198d"
+    },
+    "cylinder_clamp": {
+      "rva": "0x106d4b9",
+      "length": 15,
+      "sha256": "badc0558a268d6f56a39451f902ab4def6ed3e6eee88f2aff63f92faea0742dd"
+    },
+    "animation_update": {
+      "rva": "0x106d6b0",
+      "length": 24,
+      "sha256": "acb2c10e6ed93c1b5980a0c5d45c4a75aa8c28f96dc8210ed5a3b080eeb594bc"
+    }
+  },
+  "lock_globals": {
+    "turn_speed": {
+      "rva": "0x2f3ad08",
+      "section": ".data"
+    },
+    "frame_delta": {
+      "rva": "0x339f434",
+      "section": ".data"
+    },
+    "open_angle": {
+      "rva": "0x2f3ad20",
+      "section": ".data"
+    }
+  }
+}

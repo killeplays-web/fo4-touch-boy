@@ -4,7 +4,7 @@ includes("lib/commonlibf4")
 
 set_project("FO4TouchBoy")
 -- REL::Version requires the numeric core; CI verifies it against src/Version.h.
-set_version("1.0.0")
+set_version("1.1.0")
 set_languages("c++23")
 add_rules("mode.debug", "mode.releasedbg")
 set_defaultmode("releasedbg")

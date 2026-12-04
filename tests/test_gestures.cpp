@@ -5,6 +5,7 @@
 #include "PreviewMotion.h"
 #include "LoadingMotion.h"
 #include "LockTouchPolicy.h"
+#include "NativeRuntimePolicy.h"
 #include "MeshPicking.h"
 #include "MobileSwipe.h"
 #include "ScreenProjection.h"
@@ -135,6 +136,13 @@ static void LoadingDragOnly()
     CHECK(LockTouchPolicy::TurnHeld(3,true,6));
     CHECK(!LockTouchPolicy::TurnHeld(1,true,6));
     CHECK(std::abs(LockTouchPolicy::NativeCylinderDelta(20.66f,62.15f,90)+41.49f)<1e-4f);
+    CHECK(NativeRuntimePolicy::Contains(0x1000,0x100,0x1000,1));
+    CHECK(NativeRuntimePolicy::Contains(0x1000,0x100,0x10ff,1));
+    CHECK(!NativeRuntimePolicy::Contains(0x1000,0x100,0x10ff,2));
+    CHECK(!NativeRuntimePolicy::Contains(0x1000,0x100,0x1100,1));
+    CHECK(!NativeRuntimePolicy::Contains(0x1000,0x100,0xfff,1));
+    CHECK(!NativeRuntimePolicy::Contains(0,0x100,0,0));
+    CHECK(!NativeRuntimePolicy::Contains(0x1000,0x100,0x1001,static_cast<std::size_t>(-1)));
     CHECK(LockTouchPolicy::NativeCylinderDelta(20,20,90)==0);
     CHECK(LockTouchPolicy::NativeCylinderDelta(80,30,90)==50);
     CHECK(LockTouchPolicy::NativeCylinderDelta(100,80,90)==10);
