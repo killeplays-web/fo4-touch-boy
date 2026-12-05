@@ -175,11 +175,23 @@ namespace NativeRuntime {
     struct LoadingFunctions {
         LoadingScalarFn rotate{},zoom{};
         LoadingVectorFn pan{};
-        std::uintptr_t vtable{},advance{},stick{},keySlot{},mousePollReturn{};
+        std::uintptr_t vtable{},advance{},stick{};
         explicit operator bool() const noexcept {
-            return rotate&&zoom&&pan&&vtable&&advance&&stick&&keySlot&&mousePollReturn;
+            return rotate&&zoom&&pan&&vtable&&advance&&stick;
         }
     };
+    struct LoadingPoll {
+        std::uintptr_t call{},slot{};
+        explicit operator bool() const noexcept {return call&&slot;}
+    };
+    inline LoadingPoll ResolveLoadingPoll() noexcept {
+        const auto image=Image::Current();
+        constexpr unsigned char poll[]{0xb9,0x01,0x00,0x00,0x00,0xff,0x15,0x04,0x9b,0x3d,0x01,0x66,0x85,0xc0,0x74,0x61};
+        constexpr unsigned char cursor[]{0xff,0x15,0xa1,0x9b,0x3d,0x01,0x8b,0x84,0x24,0xe0,0x00,0x00,0x00};
+        if(!image||!image.Match(0x1066fa1,poll)||!image.Match(0x1066f71,cursor)) return {};
+        return {image.Address(0x1066fa6,6,Access::code),
+                image.Address(0x2440ab0,sizeof(std::uintptr_t),Access::data)};
+    }
     inline LoadingFunctions ResolveLoading() noexcept {
         const auto image=Image::Current();
         constexpr unsigned char advance[]{0x48,0x8b,0xc4,0x53,0x57,0x48,0x81,0xec,0xc8,0x00,0x00,0x00,0x48,0x89,0x68,0x10,0x48,0x8b,0xf9};
@@ -187,21 +199,23 @@ namespace NativeRuntime {
         constexpr unsigned char pan[]{0x40,0x53,0x56,0x41,0x54,0x41,0x56,0x48,0x83,0xec,0x48,0x48,0x89,0x6c,0x24,0x40,0x4c,0x8b,0xf1};
         constexpr unsigned char zoom[]{0x40,0x57,0x48,0x83,0xec,0x60,0xf3,0x0f,0x10,0x99,0xac,0x01,0x00,0x00,0x33,0xc0,0xf3,0x0f,0x10,0x91,0xb4,0x01,0x00,0x00};
         constexpr unsigned char stick[]{0x48,0x89,0x5c,0x24,0x08,0x57,0x48,0x83,0xec,0x20,0x8b,0x42,0x30,0x48,0x8b,0xfa,0x48,0x8b,0xd9};
-        constexpr unsigned char poll[]{0xb9,0x01,0x00,0x00,0x00,0xff,0x15,0x04,0x9b,0x3d,0x01,0x66,0x85,0xc0,0x74,0x61};
-        constexpr unsigned char cursor[]{0xff,0x15,0xa1,0x9b,0x3d,0x01,0x8b,0x84,0x24,0xe0,0x00,0x00,0x00};
-        if(!image||!image.Match(0x1066b40,advance)||!image.Match(0x10687d0,rotate)||
-            !image.Match(0x1068b50,pan)||!image.Match(0x1068d50,zoom)||!image.Match(0x10674e0,stick)||
-            !image.Match(0x1066fa1,poll)||!image.Match(0x1066f71,cursor)) return {};
+        if(!image) {REX::WARN("loading resolver: image rejected");return {};}
+        const bool a=image.Match(0x1066b40,advance),r=image.Match(0x10687d0,rotate),
+            p=image.Match(0x1068b50,pan),z=image.Match(0x1068d50,zoom),s=image.Match(0x10674e0,stick);
+        if(!(a&&r&&p&&z&&s)) {
+            REX::WARN("loading resolver: signature mismatch advance={} rotate={} pan={} zoom={} stick={}",a,r,p,z,s);
+            return {};
+        }
         LoadingFunctions out{
             reinterpret_cast<LoadingScalarFn>(image.CheckedAddress(0x10687d0,sizeof(rotate),Access::code)),
             reinterpret_cast<LoadingScalarFn>(image.CheckedAddress(0x1068d50,sizeof(zoom),Access::code)),
             reinterpret_cast<LoadingVectorFn>(image.CheckedAddress(0x1068b50,sizeof(pan),Access::code)),
             image.CheckedAddress(0x25b0458,5*sizeof(std::uintptr_t),Access::data),
             image.CheckedAddress(0x1066b40,sizeof(advance),Access::code),
-            image.CheckedAddress(0x10674e0,sizeof(stick),Access::code),
-            image.Address(0x2440ab0,sizeof(std::uintptr_t),Access::data),
-            image.Address(0x1066fac,3,Access::code)
+            image.CheckedAddress(0x10674e0,sizeof(stick),Access::code)
         };
+        if(!out) REX::WARN("loading resolver: address rejected rotate={} zoom={} pan={} vtable={} advance={} stick={}",
+            out.rotate!=nullptr,out.zoom!=nullptr,out.pan!=nullptr,out.vtable!=0,out.advance!=0,out.stick!=0);
         return out?out:LoadingFunctions{};
     }
 

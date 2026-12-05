@@ -178,6 +178,8 @@ namespace TouchInput
                     return true;
                 }
                 {std::scoped_lock lock{g_loadingMotionLock};g_loadingMotion.Begin(epoch);}
+                static unsigned traces=0;
+                if(traces<24) {++traces;REX::INFO("loading: contact down id={} count={} native={}",id,g_loadingPoints.size(),Menus::NativeLoadingActive());}
                 RebaseLoading();return true;
 			}
 			auto it=g_loadingPoints.find(id);

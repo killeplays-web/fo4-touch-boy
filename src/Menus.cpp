@@ -82,8 +82,7 @@ namespace Menus
         LoadingButton_t g_loadingButton=nullptr;
         std::atomic<RE::BSInputEventUser*> g_loadingInputOwner{nullptr};
         bool LoadingOwnsInput(RE::BSInputEventUser* self) {
-            return g_loadingPreview.load() && self==g_loadingInputOwner.load() &&
-                (!g_nativeLoading.load()||TouchInput::LoadingCapture(g_loadingEpoch.load()));
+            return g_loadingPreview.load() && self==g_loadingInputOwner.load();
         }
         void LoadingCursor(RE::BSInputEventUser* self,const RE::CursorMoveEvent* event) {
             if(!LoadingOwnsInput(self) && g_loadingCursor) g_loadingCursor(self,event);
@@ -136,17 +135,55 @@ namespace Menus
         LoadingStickFn g_loadingStick=nullptr;
         NativeRuntime::LoadingFunctions g_loadingNativeApi;
         using KeyPollFn=SHORT (WINAPI*)(int);
-        KeyPollFn g_originalLoadingKeyPoll=nullptr;
-        thread_local bool g_suppressLoadingMousePoll=false;
-        // Intercept only the verified VK_LBUTTON call in the original
-        // LoadingMenu frame. All other import callers and keys pass through.
-        __declspec(noinline) SHORT WINAPI ScopedLoadingKeyPoll(int key) {
-            if(g_suppressLoadingMousePoll&&key==VK_LBUTTON&&
-                reinterpret_cast<std::uintptr_t>(_ReturnAddress())==g_loadingNativeApi.mousePollReturn) return 0;
-            return g_originalLoadingKeyPoll(key);
+        // Keep the original IAT untouched, including any other plugin's
+        // import hook. This wrapper is reachable only from LoadingMenu's
+        // verified VK_LBUTTON call, not other input consumers.
+        const std::uintptr_t* g_loadingKeySlot=nullptr;
+        bool g_loadingPollInstalled=false;
+        SHORT WINAPI ScopedLoadingKeyPoll(int key) {
+            if(key==VK_LBUTTON&&g_loadingPreview.load(std::memory_order_acquire)) return 0;
+            const auto original=reinterpret_cast<KeyPollFn>(*g_loadingKeySlot);
+            return original(key);
+        }
+        bool ArmLoadingPoll() {
+            if(g_loadingPollInstalled) return true;
+            const auto poll=NativeRuntime::ResolveLoadingPoll();
+            if(!poll) {REX::WARN("loading: absolute mouse callsite signature/access rejected");return false;}
+            auto* slot=reinterpret_cast<const std::uintptr_t*>(poll.slot);
+            MEMORY_BASIC_INFORMATION page{};
+            if(!*slot||!::VirtualQuery(reinterpret_cast<void*>(*slot),&page,sizeof(page))||
+                page.State!=MEM_COMMIT||(page.Protect&(PAGE_GUARD|PAGE_NOACCESS))||
+                !((page.Protect&0xffu)==PAGE_EXECUTE||(page.Protect&0xffu)==PAGE_EXECUTE_READ||
+                  (page.Protect&0xffu)==PAGE_EXECUTE_READWRITE||(page.Protect&0xffu)==PAGE_EXECUTE_WRITECOPY)) {
+                REX::WARN("loading: original key import target not executable");return false;
+            }
+            auto* trampoline=F4SE::GetTrampolineInterface();
+            if(!trampoline) {REX::WARN("loading: branch pool unavailable");return false;}
+            auto* stub=static_cast<unsigned char*>(trampoline->AllocateFromBranchPool(14));
+            if(!stub) {REX::WARN("loading: branch allocation failed");return false;}
+            const auto diff=reinterpret_cast<std::intptr_t>(stub)-static_cast<std::intptr_t>(poll.call+6);
+            if(diff<std::numeric_limits<std::int32_t>::min()||diff>std::numeric_limits<std::int32_t>::max()) {
+                REX::WARN("loading: branch allocation out of range");return false;
+            }
+            const auto target=reinterpret_cast<std::uintptr_t>(&ScopedLoadingKeyPoll);
+            unsigned char branch[14]{0xff,0x25,0,0,0,0};
+            std::memcpy(branch+6,&target,sizeof(target));
+            REL::WriteSafe(stub,branch,sizeof(branch));
+            ::FlushInstructionCache(::GetCurrentProcess(),stub,sizeof(branch));
+            // Replace FF 15 disp32 with NOP; E8 rel32. Identical six-byte
+            // extent and return address, original stack/ABI unchanged.
+            unsigned char call[6]{0x90,0xe8};
+            const auto rel=static_cast<std::int32_t>(diff);
+            std::memcpy(call+2,&rel,sizeof(rel));
+            g_loadingKeySlot=slot;
+            REL::WriteSafe(reinterpret_cast<void*>(poll.call),call,sizeof(call));
+            ::FlushInstructionCache(::GetCurrentProcess(),reinterpret_cast<void*>(poll.call),sizeof(call));
+            g_loadingPollInstalled=true;
+            REX::INFO("loading: absolute cursor rotation/zoom poll isolated (callsite)");
+            return true;
         }
         void HookedLoadingStick(RE::BSInputEventUser* self,const RE::ThumbstickEvent* e) {
-            if(!g_nativeLoading.load()||!LoadingOwnsInput(self)) g_loadingStick(self,e);
+            if(!g_nativeLoading.load()||!LoadingOwnsInput(self)||!TouchInput::LoadingCapture(g_loadingEpoch.load())) g_loadingStick(self,e);
         }
         void HookedLoadingAdvance(RE::IMenu* menu,float dt,std::uint64_t time) {
             auto* loading=static_cast<RE::LoadingMenu*>(menu);
@@ -161,13 +198,14 @@ namespace Menus
                 // Native auto-rotation re-enables after its normal idle timeout.
                 loading->lastUserInteractTime=time;loading->autoRotate=false;
             }
-            const bool oldScope=g_suppressLoadingMousePoll;
-            g_suppressLoadingMousePoll=capture;
             g_loadingAdvance(menu,dt,time);
-            g_suppressLoadingMousePoll=oldScope;
             if(!owned()) return;
             const auto motion=TouchInput::TakeLoadingMotion(epoch);
             if(!loading->foregroundModel||!loading->loadScreenShown||loading->numFrames<2) return;
+            if(motion.rotate!=0||motion.panX!=0||motion.panY!=0||motion.zoom!=0) {
+                static unsigned traces=0;
+                if(traces<24) {++traces;REX::INFO("loading: native relative motion rotate={:.2f} pan=({:.2f},{:.2f}) zoom={:.3f}",motion.rotate,motion.panX,motion.panY,motion.zoom);}
+            }
             const auto size=TouchInput::GetClientSize();
             if(!std::isfinite(size.h)||size.h<=0.f) return;
             if(motion.rotate!=0&&loading->allowRotation)
@@ -185,22 +223,28 @@ namespace Menus
             }
         }
         bool ArmNativeLoading(RE::IMenu* menu) {
-            if(!Config::Get().nativeLoadingMotion) return false;
-            if(g_loadingAdvance&&g_loadingStick&&g_originalLoadingKeyPoll) return true;
+            // Isolation is independently useful even in legacy relative-pad
+            // mode. Suppress the absolute mouse path for the entire touch
+            // loading session, before window messages can establish capture.
+            if(!ArmLoadingPoll()) {
+                REX::WARN("loading: absolute mouse isolation unavailable; native motion not armed");
+                return false;
+            }
+            if(!Config::Get().nativeLoadingMotion) {
+                REX::INFO("loading: native motion disabled in INI; absolute poll isolated");return false;
+            }
+            if(g_loadingAdvance&&g_loadingStick) return true;
             const auto api=NativeRuntime::ResolveLoading();
-            if(!api||!menu) return false;
+            if(!api||!menu) {REX::WARN("loading: motion resolver/menu rejected");return false;}
             auto* input=static_cast<RE::BSInputEventUser*>(menu);
             const auto* vt=*reinterpret_cast<const std::uintptr_t* const*>(menu);
             const auto* ivt=*reinterpret_cast<const std::uintptr_t* const*>(input);
-            if(reinterpret_cast<std::uintptr_t>(vt)!=api.vtable||vt[4]!=api.advance||ivt[4]!=api.stick) return false;
-            auto* slot=reinterpret_cast<std::uintptr_t*>(api.keySlot);
-            auto* user32=::GetModuleHandleW(L"user32.dll");
-            const auto exported=user32?reinterpret_cast<std::uintptr_t>(::GetProcAddress(user32,"GetAsyncKeyState")):0;
-            if(!exported||*slot!=exported) return false; // never overwrite another import hook
+            if(reinterpret_cast<std::uintptr_t>(vt)!=api.vtable||vt[4]!=api.advance||ivt[4]!=api.stick) {
+                REX::WARN("loading: original slots mismatch primary={:X}/{:X} advance={:X}/{:X} stick={:X}/{:X}",
+                    reinterpret_cast<std::uintptr_t>(vt),api.vtable,vt[4],api.advance,ivt[4],api.stick);
+                return false;
+            }
             g_loadingNativeApi=api;
-            g_originalLoadingKeyPoll=reinterpret_cast<KeyPollFn>(exported);
-            const auto replacement=reinterpret_cast<std::uintptr_t>(&ScopedLoadingKeyPoll);
-            REL::WriteSafe(slot,&replacement,sizeof(replacement));
             g_loadingStick=Hooks::PatchVfunc<LoadingStickFn>(input,4,&HookedLoadingStick,g_loadingStick);
             g_loadingAdvance=Hooks::PatchVfunc<Advance_t>(menu,4,&HookedLoadingAdvance,g_loadingAdvance);
             return g_loadingAdvance&&g_loadingStick;
@@ -2035,7 +2079,7 @@ namespace Menus
 			// prompts to keyboard and mouse); the plugin does the tap itself.
 			const auto top=TopTouchMenu();
             const bool nativeLock=top.name=="LockpickingMenu" && !Config::Get().lockpickTouch;
-            if (a_queue && !nativeLock && ((g_loadingPreview.load()&&(!g_nativeLoading.load()||TouchInput::LoadingCapture(g_loadingEpoch.load()))) || (ControllerStyle() && TouchInput::FingerActive(Config::Get().touchHoldMs) && (AnyTouchMenuOpen() || g_modalBlocked.load())))) {
+            if (a_queue && !nativeLock && (g_loadingPreview.load() || (ControllerStyle() && TouchInput::FingerActive(Config::Get().touchHoldMs) && (AnyTouchMenuOpen() || g_modalBlocked.load())))) {
 				InputBlock::CallWithoutMouse(g_uiInput, a_this, a_queue);
 				return;
 			}
@@ -2094,7 +2138,7 @@ namespace Menus
                                 auto* input=static_cast<RE::BSInputEventUser*>(menu.get());
                                 g_loadingInputOwner=input;
                                 g_nativeLoading=ArmNativeLoading(menu.get());
-                                REX::INFO("loading: native motion capability={}",g_nativeLoading.load());
+                                REX::INFO("loading: native motion capability={} absolute poll isolated={}",g_nativeLoading.load(),g_loadingPollInstalled);
                                 // Verified BSInputEventUser slots. Filter direct dispatch as
                                 // well as ShouldHandleEvent, only for this loading-menu instance.
                                 if(!g_loadingAccept) g_loadingAccept=Hooks::PatchVfunc<LoadingAccept_t>(input,1,&LoadingAccept,g_loadingAccept);
