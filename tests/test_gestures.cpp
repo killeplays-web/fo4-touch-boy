@@ -3,6 +3,7 @@
 #include "Gestures.h"
 #include "ContactStorage.h"
 #include "PreviewMotion.h"
+#include "PreviewIdentity.h"
 #include "LoadingMotion.h"
 #include "ContactLease.h"
 #include "LockTouchPolicy.h"
@@ -162,6 +163,16 @@ static void LoadingDragOnly()
     CHECK(!PreviewMotion::ScreenToWorld({1,0,0},{2,0,0},{.1f,.1f},pan));
     CHECK(PreviewMotion::PanCoordinate(.5f,.2f)>.69f);
     CHECK(PreviewMotion::PanCoordinate(.98f,.1f)==.98f);
+    int owner{},item{},ref{},array{},replacement{};
+    const PreviewIdentity::Key key{&owner,&item,&ref,&array,1,2};
+    CHECK(key.Ready());
+    CHECK(key==key);
+    auto changedKey=key;changedKey.models=&replacement;
+    CHECK(!(key==changedKey));
+    changedKey=key;changedKey.extra++;
+    CHECK(!(key==changedKey));
+    changedKey=key;changedKey.count=0;
+    CHECK(!changedKey.Ready());
     const auto panned=PreviewMotion::InspectPan({40,-40},800);
     CHECK(std::abs(panned.x-.1f)<1e-5f&&std::abs(panned.y-.1f)<1e-5f);
     const auto rotated=PreviewMotion::InspectRotation({100,-100},800);
@@ -429,7 +440,7 @@ static void RuntimeBackendSelection()
 	CHECK(Select(2,baseline,rd)==Decision::disabled);
 	baseline[5]=rd[5]=0;
 	CHECK(Select(2,baseline,rd)==Decision::disabled);
-    CHECK(requestIds.size()==44);
+    CHECK(requestIds.size()==46);
     for(std::size_t i=0;i<requestIds.size();++i)
         for(std::size_t j=i+1;j<requestIds.size();++j) CHECK(requestIds[i]!=requestIds[j]);
     CHECK(NativeChoice(0,100,100,0)==100);

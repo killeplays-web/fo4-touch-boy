@@ -155,6 +155,21 @@ namespace NativeRuntime {
         return out?out:InspectFunctions{};
     }
 
+    struct PipboyPreviewEntry {
+        std::uintptr_t vtable{},advance{},autoRotateCall{};
+        explicit operator bool() const noexcept {return vtable&&advance&&autoRotateCall;}
+    };
+    inline PipboyPreviewEntry ResolvePipboyPreview() noexcept {
+        const auto image=Image::Current();
+        constexpr unsigned char frame[]{0x48,0x89,0x5c,0x24,0x10,0x57,0x48,0x83,0xec,0x30,0xf3,0x0f,0x10,0x05,0x66,0x91,0x44,0x02};
+        constexpr unsigned char call[]{0xe8,0x54,0x97,0x57,0x00};
+        if(!image||!image.Match(0xae47d0,frame)||!image.Match(0xae4817,call)) return {};
+        PipboyPreviewEntry out{image.CheckedAddress(0x253cb90,5*sizeof(std::uintptr_t),Access::data),
+            image.CheckedAddress(0xae47d0,sizeof(frame),Access::code),
+            image.Address(0xae4817,sizeof(call),Access::code)};
+        return out?out:PipboyPreviewEntry{};
+    }
+
     using LoadingScalarFn=void (*)(RE::LoadingMenu*,float);
     using LoadingVectorFn=void (*)(RE::LoadingMenu*,const RE::NiPoint2&);
     struct LoadingFunctions {

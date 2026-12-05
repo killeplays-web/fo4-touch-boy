@@ -66,6 +66,7 @@ namespace Config
 		bool                  examineModelTouch{ true };
 		bool                  inspectPan{true};
 		bool                  nativeInspectMotion{true};
+        bool                  nativeCraftingMotion{false};
 		bool                  experimentalNativePreview{ false };
 		bool                  directExamineRotation{ false };
 		float                 examineRotationGain{ 0.012f };

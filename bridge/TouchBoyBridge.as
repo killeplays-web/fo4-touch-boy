@@ -2761,6 +2761,12 @@ package
                     if(!isInspect(pr) || confirmationState() || ("enteringText" in pr && pr.enteringText)) return false;
                     return a_kind=="previewInspectActive" || examineHit(p);
                 }
+                if(a_kind=="previewCraftActive") {
+                    var craft:Object=examineRoot(menuRoot() as DisplayObjectContainer);
+                    return craft!=null && !isInspect(craft) && !confirmationState() &&
+                        !("enteringText" in craft && craft.enteringText) &&
+                        craft.AllowRotate is Function && craft.AllowRotate();
+                }
                 if(a_kind=="previewHit") return examineHit(p);
 				if(a_kind=="inventoryPreviewEnd") {nativePreviewSelection=null;return true;}
 				if(a_kind=="inventoryPreviewBegin") {

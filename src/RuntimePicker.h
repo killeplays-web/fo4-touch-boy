@@ -16,7 +16,7 @@ namespace RuntimePicker
     // Reverse-mapped against both supplied databases for the exact 1.11.240 image.
     // Instruction callsites and the import slot are intentionally not IDs.
     struct NativeEntry {std::uint32_t rva;std::uint64_t id;};
-    inline constexpr std::array<NativeEntry,23> nativeIds{{
+    inline constexpr std::array<NativeEntry,25> nativeIds{{
         {0x106b200,2249257}, // lockAdvance
         {0x106cdf0,2249276}, // pin
         {0x106d740,2249280}, // turn
@@ -40,6 +40,8 @@ namespace RuntimePicker
         {0x1066b40,2249218}, // loadAdvance
         {0x10674e0,2249221}, // loadStick
         {0x25b0458,172552}, // loadVtable
+        {0xae47d0,2224183}, // pipboyAdvance
+        {0x253cb90,5497}, // pipboyVtable
     }};
     inline constexpr auto requestIds=[] {
         std::array<std::uint64_t,ids.size()+nativeIds.size()> all{};

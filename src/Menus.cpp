@@ -4,6 +4,9 @@
 #include "Gestures.h"
 #include "MobileSwipe.h"
 #include "PreviewMotion.h"
+#include "PreviewIdentity.h"
+#include <F4SE/F4SE.h>
+#include <limits>
 #include "LockTouchPolicy.h"
 #include <RE/N/NiAVObject.h>
 #include <RE/N/NiUpdateData.h>
@@ -237,15 +240,26 @@ namespace Menus
 		bool g_verifiedPreviewRuntime=false;
         // Gesture recognition remains UI-only. Translation is an independent
         // native request, consumed at most once per UI input dispatch.
+        bool PreviewMainThread() {
+            auto* main=RE::Main::GetSingleton();
+            return main&&main->threadID==::GetCurrentThreadId();
+        }
+        PreviewIdentity::Key ObservePreview(RE::Inventory3DManager* mgr) {
+            if(!mgr||mgr->queueShowItem||mgr->loadTask.get()||mgr->disableInputUserCount>0) return {};
+            return {mgr,mgr->itemBase,mgr->tempRef,mgr->loadedModels.data(),mgr->loadedModels.size(),mgr->itemExtraIndex};
+        }
         struct InspectTouchState {
             std::uint32_t first{},second{},joined{};
             PreviewPoint a{},b{};
             PreviewMotion::InspectPairMode mode{PreviewMotion::InspectPairMode::undecided};
-            bool inspect{},invalid{};
+            bool inspect{},invalid{},craft{};
+            PreviewIdentity::Key key{};
         } g_inspectTouch;
         struct InspectMotionRequest {
             RE::IMenu* owner{};std::uint32_t epoch{},issued{};
             PreviewMotion::Batch pan,rotation;
+            PreviewIdentity::Key key{};
+            bool craft{};
             float zoom{};
         } g_inspectPan;
         const NativeRuntime::InspectFunctions& InspectFunctions() {
@@ -264,6 +278,7 @@ namespace Menus
             if(g_inspectPan.owner!=top.menu||g_inspectPan.epoch!=epoch||!PreviewMotion::Fresh(now,g_inspectPan.issued))
                 g_inspectPan={};
             g_inspectPan.owner=top.menu;g_inspectPan.epoch=epoch;g_inspectPan.issued=now;
+            g_inspectPan.key=g_inspectTouch.key;g_inspectPan.craft=g_inspectTouch.craft;
         }
         void QueueInspectPan(const Top& top,float dx,float dy,std::uint32_t) {
             PrepareInspectMotion(top);g_inspectPan.pan.Add(dx,dy);
@@ -283,20 +298,20 @@ namespace Menus
             auto* main=RE::Main::GetSingleton();
             if(!main||main->threadID!=::GetCurrentThreadId()) return;
             const auto pan=g_inspectPan.pan.Take(),rotation=g_inspectPan.rotation.Take();
-            const auto zoom=g_inspectPan.zoom;g_inspectPan={};
+            const auto zoom=g_inspectPan.zoom;const auto key=g_inspectPan.key;const bool craft=g_inspectPan.craft;g_inspectPan={};
             if(pan.x==0&&pan.y==0&&rotation.x==0&&rotation.y==0&&zoom==0) return;
             static unsigned logs=0;
             const auto note=[&](const char* reason) {if(logs<48) {++logs;REX::INFO("inspect native motion: {}",reason);}};
             if(!HasNativeInspect(top.menu)) {note("capability unavailable");return;}
             if(!top.menu->OnStack()||TopTouchMenu().menu!=top.menu||
-                !Bridge::Send(top.menu,"previewInspectActive",0,0,0,0,0,0,0,0)) {note("UI inactive");return;}
+                !Bridge::Send(top.menu,craft?"previewCraftActive":"previewInspectActive",0,0,0,0,0,0,0,0)) {note("UI inactive");return;}
             auto* menu=static_cast<RE::ExamineMenu*>(top.menu);
             auto& mgr=menu->inv3DModelManager;
             const auto ready=[&] {
                 return epoch==g_transition.load()&&menu->OnStack()&&TopTouchMenu().menu==menu&&
-                    menu->inspectMode&&!menu->textEntry&&!menu->queueHide&&!menu->queueChangeCameraPosition&&
+                    (craft?!menu->inspectMode:menu->inspectMode)&&!menu->textEntry&&!menu->queueHide&&!menu->queueChangeCameraPosition&&
                     !mgr.queueShowItem&&!mgr.loadTask.get()&&mgr.disableInputUserCount==0&&
-                    mgr.loadedModels.size()>0&&menu->GetCurrent3DLoaded();
+                    key.Ready()&&ObservePreview(&mgr)==key&&menu->GetCurrent3DLoaded();
             };
             if(!ready()) {note("native menu/model not ready");return;}
             const auto size=TouchInput::GetClientSize();
@@ -314,7 +329,7 @@ namespace Menus
                 api.rotate(&mgr,move);
                 note("native pivot-relative rotation applied");
             }
-            if(zoom!=0&&ready()) {
+            if(!craft&&zoom!=0&&ready()) {
                 const float before=menu->zoomDistance;
                 const float low=*api.minFactor*mgr.maxZoomModifier,high=-*api.maxFactor*mgr.minZoomModifier;
                 float target{};
@@ -335,7 +350,7 @@ namespace Menus
             g_previewPoints.clear();g_previewZoom=0;g_previewPeak=0;g_inspectTouch={};
         }
         void ExamineRotate(const Top& top,float dx,float dy) {
-            if(g_inspectTouch.inspect&&HasNativeInspect(top.menu)) {QueueInspectRotation(top,dx,dy);return;}
+            if((g_inspectTouch.inspect||g_inspectTouch.craft)&&g_inspectTouch.key.Ready()&&HasNativeInspect(top.menu)) {QueueInspectRotation(top,dx,dy);return;}
             const float len=std::hypot(dx,dy);
             if(!std::isfinite(len)||len<.5f) return;
             const float strength=std::clamp(len/2.f,.8f,1.f);
@@ -343,7 +358,7 @@ namespace Menus
         }
         void ExamineZoom(const Top& top,float change) {
             if(!std::isfinite(change)) return;
-            if(g_inspectTouch.inspect&&HasNativeInspect(top.menu)) {QueueInspectZoom(top,change);return;}
+            if(g_inspectTouch.inspect&&g_inspectTouch.key.Ready()&&HasNativeInspect(top.menu)) {QueueInspectZoom(top,change);return;}
             g_previewZoom=std::clamp(g_previewZoom+change,-.24f,.24f);
             if(std::abs(g_previewZoom)<.065f) return;
             const bool accepted=Bridge::Send(top.menu,g_previewZoom>0?"previewZoomIn":"previewZoomOut",0,0,0,0,0,0,0,0);
@@ -367,6 +382,11 @@ namespace Menus
                     if(!hit||!top.menu->OnStack()||TopTouchMenu().menu!=top.menu) return false;
                     ClearExamine(nullptr);g_previewOrigin={e.x,e.y};
                     g_inspectTouch.inspect=inspect;g_inspectTouch.first=e.id;
+                    g_inspectTouch.craft=!inspect&&Config::Get().nativeCraftingMotion;
+                    if((inspect||g_inspectTouch.craft)&&PreviewMainThread()&&HasNativeInspect(top.menu)) {
+                        auto* menu=static_cast<RE::ExamineMenu*>(top.menu);
+                        g_inspectTouch.key=ObservePreview(&menu->inv3DModelManager);
+                    }
                 }
                 if(!g_previewPoints.put(e.id,{e.x,e.y})) {ClearExamine(nullptr);return true;}
                 if(g_previewPoints.size()>1) g_inspectPan={};
@@ -392,7 +412,7 @@ namespace Menus
             if(e.type!=TouchInput::Type::kMove || g_inspectTouch.invalid) return true;
             const auto old=it->second;it->second={e.x,e.y};
             if(!std::isfinite(e.x)||!std::isfinite(e.y)) {g_inspectTouch.invalid=true;StopExamineRotation(nullptr);return true;}
-            if(g_inspectTouch.inspect && !Bridge::Send(top.menu,"previewInspectActive",0,0,0,0,0,0,0,0)) {
+            if((g_inspectTouch.inspect||g_inspectTouch.craft) && !Bridge::Send(top.menu,g_inspectTouch.craft?"previewCraftActive":"previewInspectActive",0,0,0,0,0,0,0,0)) {
                 g_inspectTouch.invalid=true;StopExamineRotation(nullptr);return true;
             }
             if(g_previewPoints.size()==1&&g_previewPeak==1) {
@@ -400,7 +420,7 @@ namespace Menus
                 if(first && std::hypot(e.x-g_previewOrigin.x,e.y-g_previewOrigin.y)<6.f) return true;
                 g_previewRotating=true;
                 const float dx=first?e.x-g_previewOrigin.x:e.x-old.x,dy=first?e.y-g_previewOrigin.y:e.y-old.y;
-                if(g_inspectTouch.inspect&&Config::Get().inspectPan&&HasNativeInspect(top.menu)) QueueInspectPan(top,dx,dy,TouchInput::NowMs());
+                if(g_inspectTouch.inspect&&g_inspectTouch.key.Ready()&&Config::Get().inspectPan&&HasNativeInspect(top.menu)) QueueInspectPan(top,dx,dy,TouchInput::NowMs());
                 else ExamineRotate(top,dx,dy);
                 return true;
             }
@@ -445,12 +465,54 @@ namespace Menus
 			std::size_t peak=0;
 			PreviewPoint origin{};
 			PreviewMotion::PinchBatch motion;
+            PreviewMotion::Batch rotation;
+            PreviewIdentity::Key key{};
 		} g_inventory;
 		RE::Inventory3DManager* InventoryManager()
 		{
 			auto* pm=RE::PipboyManager::GetSingleton();
 			return pm?&pm->inv3DModelManager:nullptr;
 		}
+        // A single verified callsite, not a detour of the shared rotation
+        // function. Only a fresh menu/manager lease suppresses auto-rotation.
+        std::atomic<RE::Inventory3DManager*> g_autoOwner{nullptr};
+        std::atomic<std::uint32_t> g_autoEpoch{0},g_autoTime{0};
+        NativeRuntime::PreviewVectorFn g_autoOriginal=nullptr;
+        void PipboyAutoRotation(RE::Inventory3DManager* mgr,const RE::NiPoint2& delta) {
+            if(g_autoOwner.load(std::memory_order_acquire)==mgr&&
+                g_autoEpoch.load()==g_transition.load()&&PreviewMotion::Fresh(TouchInput::NowMs(),g_autoTime.load())&&
+                PreviewMainThread()&&ObservePreview(mgr).Ready()) return;
+            g_autoOriginal(mgr,delta);
+        }
+        bool ArmPipboyRotation(RE::IMenu* menu) {
+            if(g_autoOriginal) return true;
+            if(!menu||!PreviewMainThread()||!g_verifiedPreviewRuntime) return false;
+            const auto entry=NativeRuntime::ResolvePipboyPreview();
+            const auto& api=InspectFunctions();
+            if(!entry||!api) return false;
+            const auto* vt=*reinterpret_cast<const std::uintptr_t* const*>(menu);
+            if(reinterpret_cast<std::uintptr_t>(vt)!=entry.vtable||vt[4]!=entry.advance) return false;
+            auto* tramp=F4SE::GetTrampolineInterface();
+            if(!tramp) return false;
+            auto* stub=static_cast<unsigned char*>(tramp->AllocateFromBranchPool(14));
+            if(!stub) return false;
+            const auto diff=reinterpret_cast<std::intptr_t>(stub)-static_cast<std::intptr_t>(entry.autoRotateCall+5);
+            if(diff<std::numeric_limits<std::int32_t>::min()||diff>std::numeric_limits<std::int32_t>::max()) return false;
+            const auto target=reinterpret_cast<std::uintptr_t>(&PipboyAutoRotation);
+            unsigned char branch[14]{0xff,0x25,0,0,0,0};
+            std::memcpy(branch+6,&target,sizeof(target));
+            REL::WriteSafe(stub,branch,sizeof(branch));
+            ::FlushInstructionCache(::GetCurrentProcess(),stub,sizeof(branch));
+            const auto rel=static_cast<std::int32_t>(diff);
+            unsigned char call[5]{0xe8};
+            std::memcpy(call+1,&rel,sizeof(rel));
+            g_autoOriginal=api.rotate;
+            REL::WriteSafe(reinterpret_cast<void*>(entry.autoRotateCall),call,sizeof(call));
+            ::FlushInstructionCache(::GetCurrentProcess(),reinterpret_cast<void*>(entry.autoRotateCall),sizeof(call));
+            REX::INFO("preview: verified Pip-Boy auto-rotation callsite installed");
+            return true;
+        }
+        void ReleaseAutoRotation() {g_autoOwner.store(nullptr,std::memory_order_release);}
 		// Flash submits bounded displacement and recession; native writes occur in the existing UI input hook.
 		// No retained scene pointers are dereferenced; every restore revalidates the model.
 		struct SlideRequest {
@@ -465,13 +527,14 @@ namespace Menus
 			const void* task=nullptr;
 			std::size_t count=0;
 			std::uint32_t extra=0,serial=0;
+            PreviewIdentity::Key key{};
 			RE::NiPoint3 base{},last{};
 			float baseScale=1.f,lastScale=1.f;
 			bool blocked=false,changed=false,changedScale=false;
 		} g_slideModel;
 		bool SameSlideModel(RE::Inventory3DManager* m)
 		{
-			return m && m==g_slideModel.manager && g_slideModel.item && !m->queueShowItem &&
+			return m && m==g_slideModel.manager && g_slideModel.item && g_slideModel.key.Ready()&&ObservePreview(m)==g_slideModel.key && !m->queueShowItem &&
 				m->itemBase==g_slideModel.item && m->tempRef==g_slideModel.tempRef &&
 				m->itemExtraIndex==g_slideModel.extra && m->loadedModels.size()==g_slideModel.count &&
 				m->loadTask.get()==g_slideModel.task && !m->loadTask.get() && m->modelPositionInScreenCoords;
@@ -487,6 +550,7 @@ namespace Menus
 		}
 		void FlushSlideModel(const Top& top,std::uint32_t now)
 		{
+            if(!PreviewMainThread()) return;
 			const auto r=g_slideRequest;
 			if(!Config::Get().experimentalNativePreview || !Config::Get().enabled || !Config::Get().slideEnabled || !Config::Get().slideSyncPreview || !g_verifiedPreviewRuntime ||
 				top.name!="PipboyMenu" || !top.menu || top.menu->uiMovie.get()!=r.movie ||
@@ -503,7 +567,9 @@ namespace Menus
 					m->disableInputUserCount>0 || !m->modelPositionInScreenCoords ||
 					!std::isfinite(m->modelPosition.x) || !std::isfinite(m->modelPosition.y) ||
 					m->modelPosition.x<0 || m->modelPosition.x>1 || m->modelPosition.y<0 || m->modelPosition.y>1) return;
-				g_slideModel.manager=m;g_slideModel.item=m->itemBase;g_slideModel.tempRef=m->tempRef;
+				g_slideModel.key=ObservePreview(m);
+                if(!g_slideModel.key.Ready()) return;
+                g_slideModel.manager=m;g_slideModel.item=m->itemBase;g_slideModel.tempRef=m->tempRef;
 				g_slideModel.task=m->loadTask.get();g_slideModel.count=m->loadedModels.size();
 				if(!std::isfinite(m->modelScale) || m->modelScale<=0) {g_slideModel={};return;}
 				g_slideModel.extra=m->itemExtraIndex;g_slideModel.base=g_slideModel.last=m->modelPosition;
@@ -527,7 +593,7 @@ namespace Menus
 		}
 		bool SameInventory(RE::Inventory3DManager* mgr)
 		{
-			return mgr && g_inventory.item && !mgr->queueShowItem && mgr->loadedModels.size()>0 &&
+			return mgr && g_inventory.item && g_inventory.key.Ready()&&ObservePreview(mgr)==g_inventory.key && !mgr->queueShowItem && mgr->loadedModels.size()>0 &&
 				mgr->itemBase==g_inventory.item && mgr->itemExtraIndex==g_inventory.extra &&
 				mgr->tempRef==g_inventory.tempRef && mgr->loadedModels.size()==g_inventory.modelCount &&
 				mgr->loadTask.get()==g_inventory.loadTask;
@@ -545,8 +611,19 @@ namespace Menus
 		}
 		bool FlushInventoryMotion(RE::Inventory3DManager* mgr)
 		{
-			const auto d=g_inventory.motion.Take();
+			if(!PreviewMainThread()) return true; // consume only on main thread
+            const auto d=g_inventory.motion.Take();
+            const auto rotation=g_inventory.rotation.Take();
 			if(!SameInventory(mgr) || g_transition.load()!=g_seenTransition || mgr->disableInputUserCount>0 || !mgr->modelPositionInScreenCoords) return false;
+			if(g_autoOriginal&&!g_inventory.points.empty()) {
+                g_autoEpoch.store(g_transition.load());g_autoTime.store(TouchInput::NowMs());g_autoOwner.store(mgr,std::memory_order_release);
+                if(rotation.x!=0||rotation.y!=0) {
+                    const auto size=TouchInput::GetClientSize();
+                    const auto v=PreviewMotion::InspectRotation(rotation,float(size.h));
+                    const RE::NiPoint2 delta{v.x,v.y};g_autoOriginal(mgr,delta);
+                    if(!SameInventory(mgr)) return false;
+                }
+            }
 			if(d.logScale!=0) {
 				const float scale=std::clamp(mgr->modelScale*std::exp(d.logScale),g_inventory.baseScale*0.5f,g_inventory.baseScale*1.8f);
 				if(!std::isfinite(scale)) return false;
@@ -566,7 +643,8 @@ namespace Menus
 		}
 		void ResetInventory(bool restore)
 		{
-			if(g_inventory.item) {
+            ReleaseAutoRotation();
+			if(g_inventory.item && PreviewMainThread()) {
 				auto* mgr=InventoryManager();
 				if(SameInventory(mgr)) {
 					if(g_inventory.stick) InventoryStick(mgr,0,0);
@@ -585,7 +663,8 @@ namespace Menus
 		}
 		bool InventoryTouch(const Top& top,const TouchInput::Event& e)
 		{
-			auto* mgr=InventoryManager();
+			if(!PreviewMainThread()) return false;
+            auto* mgr=InventoryManager();
 			if(e.type==TouchInput::Type::kCancel) {
 				bool captured=!g_inventory.points.empty();EndInventoryCapture(top,true);return captured;
 			}
@@ -617,7 +696,9 @@ namespace Menus
 						return false;
 					}
 					if(!g_inventory.item) {
-						g_inventory.item=mgr->itemBase;g_inventory.extra=mgr->itemExtraIndex;
+						g_inventory.key=ObservePreview(mgr);
+                        if(!g_inventory.key.Ready()) {EndInventoryCapture(top,false);return false;}
+                        g_inventory.item=mgr->itemBase;g_inventory.extra=mgr->itemExtraIndex;
 						g_inventory.tempRef=mgr->tempRef;g_inventory.modelCount=mgr->loadedModels.size();
 						g_inventory.loadTask=mgr->loadTask.get();
 						g_inventory.baseScale=g_inventory.lastScale=mgr->modelScale;
@@ -625,7 +706,10 @@ namespace Menus
 						REX::INFO("preview: captured item model scale {} pos ({},{},{})",mgr->modelScale,mgr->modelPosition.x,mgr->modelPosition.y,mgr->modelPosition.z);
 					}
 				}
-				if(g_inventory.points.empty()) {g_inventory.origin={e.x,e.y};g_inventory.moved=false;g_inventory.peak=0;}
+				if(g_inventory.points.empty()) {
+                    g_inventory.origin={e.x,e.y};g_inventory.moved=false;g_inventory.peak=0;
+                    ArmPipboyRotation(top.menu);
+                }
 				if(!g_inventory.points.put(e.id,{nx,ny})) {EndInventoryCapture(top,true);return true;}
 				g_inventory.peak=std::max(g_inventory.peak,g_inventory.points.size());return true;
 			}
@@ -645,7 +729,7 @@ namespace Menus
 						if(Config::Get().logInput) REX::INFO("preview: captured model tap requested inspect");
 					}
 				}
-				if(g_inventory.points.empty()) Bridge::Send(top.menu,"inventoryPreviewEnd",0,0,0,0,0,0,0,0);
+				if(g_inventory.points.empty()) {ReleaseAutoRotation();Bridge::Send(top.menu,"inventoryPreviewEnd",0,0,0,0,0,0,0,0);}
 				return true;
 			}
 			if(std::hypot(e.x-g_inventory.origin.x,e.y-g_inventory.origin.y)>12.0f) g_inventory.moved=true;
@@ -653,7 +737,8 @@ namespace Menus
 			const auto old=it->second;
 			if(g_inventory.points.size()==1 && g_inventory.peak==1) {
 				const float dx=nx-old.x,dy=old.y-ny;
-				g_inventory.stick=InventoryStick(mgr,dx*16,dy*16) || g_inventory.stick;
+				if(g_autoOriginal) g_inventory.rotation.Add(dx*size.w,-dy*size.h);
+                else g_inventory.stick=InventoryStick(mgr,dx*16,dy*16) || g_inventory.stick;
 			} else if(g_inventory.points.size()==2) {
 				if(g_inventory.stick) {InventoryStick(mgr,0,0);g_inventory.stick=false;}
 				auto other=g_inventory.points.begin();if(other==it) ++other;
@@ -1604,7 +1689,7 @@ namespace Menus
             ClearExamine(nullptr);Pad::ClearPulses();
             if(notify&&top.menu&&top.name=="PipboyMenu"&&!g_inventory.points.empty())
                 EndInventoryCapture(top,true);
-            else g_inventory={};
+            else {ReleaseAutoRotation();g_inventory={};}
             if(notify&&top.menu&&top.menu->OnStack()&&TopTouchMenu().menu==top.menu)
                 Bridge::Send(top.menu,"cancel",0,0,0,0,0,0,0,0);
             if(!notify) {g_slideRequest={};g_slideModel={};}
@@ -1636,7 +1721,7 @@ namespace Menus
                 return e.touch&&e.primary&&e.type==TouchInput::Type::kDown;
             });
 			if(changed) {
-                g_slideModel={};g_inventory={};
+                ReleaseAutoRotation();g_slideModel={};g_inventory={};
                 // A queued lease must not survive a modal/menu epoch transition.
                 g_slideRequest={};
             }
@@ -1700,7 +1785,7 @@ namespace Menus
 				g_gestures.Reset();g_turning=false;g_lockFingers.clear();ClearLockPose();
 				ResetNavigation();ResetCloseSwipe();ResetInspectBack();
 				g_mapCapture=false;g_mapContacts.clear();g_mapCanceled=false;g_screenGestureValid=false;g_swipeCaptured=false;
-				g_inventory={};ClearExamine(nullptr);Pad::ClearPrompt();
+				ReleaseAutoRotation();g_inventory={};ClearExamine(nullptr);Pad::ClearPrompt();
 			}
 			if(g_exitTracePending && now-g_exitTraceAt>=1000) {
 				g_exitTracePending=false;TraceExitContext("settled",top);
