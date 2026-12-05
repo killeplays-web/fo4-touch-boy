@@ -95,6 +95,9 @@ package
         private var statAtDown:Object;
         private var statRoute:Object;
 		private var quantityDrag:Object;
+        private var quantityPending:Point;
+        private var listTapScope:Object;
+        private var listAtDown:Object;
 		private var mapTarget:Object;
 		private var mapPoints:Object={};
 		private var mapCount:int=0;
@@ -197,7 +200,8 @@ package
 		private function releaseGesture(keepFling:Boolean=false):void
 		{
 			clearPromptCapture();
-			perkGesture=null;menuGesture=null;promptAtDown=null;quantityDrag=null;quantityGesture=null;quantitySliderCaptured=false;
+			perkGesture=null;menuGesture=null;promptAtDown=null;quantityDrag=null;quantityPending=null;quantityGesture=null;quantitySliderCaptured=false;
+            listTapScope=null;listAtDown=null;
 			headerButton=null;headerKind=0;headerAtDown=null;tradeAtDown=null;customPipTabAtDown=null;nativePreviewSelection=null;
 			navStart=null;navPage=null;navAxis=0;navDX=navDY=0;navCommitted=false;
 			bookStart=null;bookOutside=false;newAtDown=null;statAtDown=null;barterSwipe=null;inventoryFocusChanged=false;
@@ -1382,8 +1386,12 @@ package
 
 		private function focusInventory(hit:Object):Boolean
 		{
-			if(!hit || !hit.list || !hit.list.stage || activeQuantity() ||
-				("MessageBoxIsActive" in hit.owner && hit.owner.MessageBoxIsActive)) return false;
+            if(!hit || !hit.list || !hit.list.stage || !shown(hit.owner as DisplayObject) || activeQuantity() ||
+                inventoryCategoryOwner()!==hit.owner || ("MessageBoxIsActive" in hit.owner && hit.owner.MessageBoxIsActive)) return false;
+            var actual:DisplayObject=hit.side===hit.owner.PlayerInventory_mc?
+                childNamed(hit.side,"PlayerList_mc"):hit.side===hit.owner.ContainerInventory_mc?
+                hit.owner.ContainerList_mc as DisplayObject:null;
+            if(actual!==hit.list) return false;
 			if(stage.focus===hit.list && !hit.list.disableInput && !hit.list.disableSelection) return true;
 			var vendor:Boolean=hit.side===hit.owner.ContainerInventory_mc;
 			if(vendor && hit.owner.SwitchToContainerList is Function) hit.owner.SwitchToContainerList(false);
@@ -1402,8 +1410,8 @@ package
 				if(visibleHit(list,p)) return {owner:owner,side:side,list:list};
 				// DEF_UI can dim/disable the inactive list, but its panel still
 				// has a real viewport. Do not use a fixed screen half.
-				if(list && list.stage && list.visible) {
-					var r:Rectangle=list.getBounds(stage);
+                if(list && list.stage && list.visible && shown(list.parent)) {
+                    var r:Rectangle=list.getBounds(stage);
 					if(r.width>0 && r.height>0 && r.contains(p.x,p.y)) return {owner:owner,side:side,list:list};
 				}
 			}
@@ -1717,6 +1725,12 @@ package
             if(host && "MainPanel_mc" in host && "ButtonHintBar_mc" in host && "ProcessUserEvent" in host) return host;
             return null;
 		}
+        private function terminalRoot():Object {
+            var root:Object=menuRoot();
+            if(root is DisplayObjectContainer && getQualifiedClassName(root).indexOf("TerminalMenu")>=0) return root;
+            if(host is DisplayObjectContainer && getQualifiedClassName(host).indexOf("TerminalMenu")>=0) return host;
+            return null;
+        }
 		private function favoritesRoot():Object
 		{
 			var o:Object=menuRoot();
@@ -1854,7 +1868,7 @@ package
 			var page:DisplayObjectContainer=currentPipboyPage();
 			var listDisplay:DisplayObject=o as DisplayObject;
 			var pipList:Boolean=page && (page===listDisplay || page.contains(listDisplay));
-			var fullRows:Boolean=pipList || mainRoot()!=null;
+			var fullRows:Boolean=pipList || mainRoot()!=null || (barterSwipe && barterSwipe.list===o);
 			var region:Rectangle=fullRows?listRegion(o,pipList):null;
 			for(var j:int=0;j<count;++j) {
 				var entry:DisplayObject=nativeClips?o.GetClipByIndex(j) as DisplayObject:holder.getChildAt(j);
@@ -1940,8 +1954,8 @@ package
 			menuGesture={root:root,favorites:favorites,modal:modal,panel:panel,hit:hit,data:data,
 				prompt:prompt,state:favorites?"":mainState(root),focus:stage.focus,dragged:false,ended:false,last:p.clone()};
 			if(!favorites && !modal && !prompt && panel) {
-				pick(p);
-				if(targetObj && targetObj!==panel && !panel.contains(targetObj)) releaseScroll();
+                pick(p,panel);
+                if(targetObj && targetObj!==panel && !panel.contains(targetObj)) releaseScroll();
 			}
 		}
 		private function menuMove(p:Point):void
@@ -1949,9 +1963,11 @@ package
 			var g:Object=menuGesture;
 			if(!g || g.ended) return;
 			g.dragged=true;swallowClick=true;
-			if(!g.favorites && !g.modal && !g.prompt && targetObj && mainState(g.root)==g.state && g.panel && shown(g.panel as DisplayObject) && (targetObj===g.panel || g.panel.contains(targetObj))) {
-				scrollBy((g.last.y-p.y)/scale);
-			}
+            // p and last are already in stage pixels. Do not divide by the
+            // client-to-stage scale again. Flush once on the movie frame.
+            if(!g.favorites && !g.modal && !g.prompt && targetObj && g.panel) {
+                pendingScroll+=g.last.y-p.y;
+            }
 			g.last.x=p.x;g.last.y=p.y;
 		}
 		private function menuTap(root:Object,p:Point):int
@@ -2146,7 +2162,7 @@ package
 			var hit:Object=mode=="grid"?perkHit(root,p):null;
 			perkGesture={root:root,grid:grid,entry:entry,confirming:confirming,
 				mode:mode,action:action,prompt:prompt,hit:hit,start:p.clone(),last:p.clone(),
-				dragged:false,axis:0,ended:false};
+				dragged:false,axis:0,ended:false,panFrom:null,panTo:null};
 		}
 
 		private function perkMove(p:Point):void
@@ -2162,21 +2178,33 @@ package
 				else if(Math.sqrt(dx*dx+dy*dy)>=30) g.axis=2;
 			}
 			if(g.mode!="grid" && !(g.mode=="rank" && g.axis==2)) return;
-			if(g.grid.MoveGrid is Function) {
-				var gridDisplay:DisplayObject=g.grid as DisplayObject;
-				var parentDisplay:DisplayObject=gridDisplay.parent;
-				if(!parentDisplay) return;
-				var a:Point=parentDisplay.globalToLocal(g.last);
-				var b:Point=parentDisplay.globalToLocal(p);
-				if(isFinite(b.x-a.x) && isFinite(b.y-a.y)) g.grid.MoveGrid(b.x-a.x,b.y-a.y,false);
-			}
-			g.last=p.clone();
+            if(g.grid.MoveGrid is Function) {
+                if(!g.panFrom) g.panFrom=g.last.clone();
+                g.panTo=p.clone();
+            }
+            g.last=p.clone();
 		}
+
+        private function flushPerkMotion():void {
+            var g:Object=perkGesture;
+            if(!g || !g.panFrom || !g.panTo) return;
+            var from:Point=g.panFrom,to:Point=g.panTo;
+            g.panFrom=null;g.panTo=null;
+            if(g.ended || g.confirming || !shown(g.grid as DisplayObject) ||
+                g.root!==perkRoot(menuRoot() as DisplayObjectContainer) || g.root.GridView_mc!==g.grid ||
+                perkConfirming(g.root)!=g.confirming || !(g.grid.MoveGrid is Function)) return;
+            var gridDisplay:DisplayObject=g.grid as DisplayObject;
+            var parentDisplay:DisplayObject=gridDisplay.parent;
+            if(!parentDisplay) return;
+            var a:Point=parentDisplay.globalToLocal(from),b:Point=parentDisplay.globalToLocal(to);
+            if(isFinite(b.x-a.x) && isFinite(b.y-a.y)) g.grid.MoveGrid(b.x-a.x,b.y-a.y,false);
+        }
 
 		private function perkEnd(p:Point):void
 		{
 			var g:Object=perkGesture;
 			if(!g) return;
+            if(g.dragged) {perkMove(p);flushPerkMotion();}
 			g.ended=true;g.endMs=getTimer();
 			if(!g.dragged) return; // the recognizer supplies a separate Tap
 			perkGesture=null;swallowClick=true;
@@ -2794,7 +2822,10 @@ package
 					} else if(menuGesture) {
 						if(a_kind=="drag") menuMove(p);
 						else if(a_kind=="dragStart" || a_kind=="longPress") {menuGesture.dragged=true;swallowClick=true;}
-						else if(a_kind=="end") {menuGesture.ended=true;releaseScroll();}
+						else if(a_kind=="end") {
+                            if(menuGesture.dragged) menuMove(p);
+                            flushScroll();menuGesture.ended=true;releaseScroll();
+                        }
 						return true;
 					} else if(perkGesture) {
 						if(a_kind=="drag") perkMove(p);
@@ -2813,7 +2844,7 @@ package
 						swallowClick = wasFlinging;  // a touch that stops momentum is not a click
 						quantityGesture=activeQuantity();
 						noteQuantity(quantityGesture);
-						quantityDrag=null;
+						quantityDrag=null;quantityPending=null;
 						quantitySliderCaptured=false;
 						headerKind=quantityGesture?0:headerHit(p,false,true);
 						navStart=null;navPage=null;navAxis=0;navDX=navDY=0;navStartMs=getTimer();navCommitted=false;
@@ -2857,12 +2888,26 @@ package
 						if(headerKind) return true;
 						headerButton=hitHeader(menuRoot(),p);
 						if(headerButton) return true;
-						barterSwipe=barterInventory(p);
-						if(barterSwipe) {
-							inventoryFocusChanged=stage.focus!==barterSwipe.list;
-							focusInventory(barterSwipe);
-						}
-						pick(p);
+                        barterSwipe=barterInventory(p);
+                        if(barterSwipe) {
+                            inventoryFocusChanged=stage.focus!==barterSwipe.list;
+                            var focused:Boolean=focusInventory(barterSwipe);
+                            listTapScope={kind:"inventory",root:menuRoot(),owner:barterSwipe.owner,
+                                side:barterSwipe.side,list:barterSwipe.list};
+                            if(focused) {
+                                var row:Object=listEntryHit(barterSwipe.list,p);
+                                if(row) listAtDown={list:row.list,index:row.index,data:row.list.entryList[row.index]};
+                                pick(p,barterSwipe.list as DisplayObjectContainer);
+                            } else releaseScroll();
+                        } else {
+                            pick(p);
+                            var terminal:Object=terminalRoot();
+                            if(terminal) {
+                                listTapScope={kind:"terminal",root:terminal};
+                                var terminalRow:Object=entryAt(terminal as DisplayObjectContainer,p,0);
+                                if(terminalRow) listAtDown={list:terminalRow.list,index:terminalRow.index,data:terminalRow.list.entryList[terminalRow.index]};
+                            }
+                        }
 						if(barterSwipe) navStart=p.clone();
 						log("begin at stage (" + int(p.x) + ", " + int(p.y) + "), mouse (" + int(stage.mouseX) + ", "
 							+ int(stage.mouseY) + "), " + candidates + " scrollable(s), target " + describe());
@@ -2872,7 +2917,7 @@ package
 						break;
 					case "drag":
 						if(mapDialogAtDown) break;
-						if(quantityDrag) { quantityAt(quantityDrag,p,true); break; }
+						if(quantityDrag) {quantityPending=p.clone();break;}
 						if(quantityGesture || headerButton || tradeAtDown || newAtDown || customPipTabAtDown || previewInspectAtDown || statAtDown) break;
 						if(promptCapture) {
 							if(promptStick.length && promptCapture.ButtonVisible && helper && "DrivePrompt" in helper) {
@@ -2910,7 +2955,7 @@ package
 						if(mapDialogAtDown) break;
 						if(navCommitted) {pendingScroll=0;velocity=0;resetNavRepeat();barterSwipe=null;break;}
 						if(promptCapture) {clearPromptCapture();break;}
-						if(quantityDrag) { quantityAt(quantityDrag,p,true);quantityDrag=null;break; }
+						if(quantityDrag) {quantityPending=null;quantityAt(quantityDrag,p,true);quantityDrag=null;break;}
 						if(quantityGesture || activeQuantity()) {pendingScroll=0;break;}
 						if(headerButton || tradeAtDown || newAtDown || statAtDown || customPipTabAtDown || previewInspectAtDown) break;
 						if(navStart) {
@@ -3075,10 +3120,14 @@ package
 				if(promptAtDown) return 3;
 				// Resolve inactive vendor rows only after native focus transfer.
 				var inv:Object=barterInventory(p);
-				if(inv) {
-					inventoryFocusChanged=inventoryFocusChanged || stage.focus!==inv.list;
-					if(!focusInventory(inv)) return 3;
-				}
+                if(inv) {
+                    // A release over a different side must not transfer an item.
+                    if(controllerStyle && (!listTapScope || listTapScope.kind!="inventory" ||
+                        listTapScope.root!==root || listTapScope.owner!==inv.owner ||
+                        listTapScope.side!==inv.side || listTapScope.list!==inv.list)) return 3;
+                    inventoryFocusChanged=inventoryFocusChanged || stage.focus!==inv.list;
+                    if(!focusInventory(inv)) return 3;
+                } else if(listTapScope && listTapScope.kind=="inventory") return 3;
 				// every list counts here, also one too short to scroll
 				var hit:Object = null;
 				var page:DisplayObjectContainer = currentPipboyPage();
@@ -3088,6 +3137,16 @@ package
 				if (!page && root is DisplayObjectContainer) {
 					hit = entryAt(DisplayObjectContainer(root), p, 0);
 				}
+                if(inv) hit=listEntryHit(inv.list,p);
+                if(listTapScope && listTapScope.kind=="terminal") {
+                    if(terminalRoot()!==listTapScope.root) return 3;
+                    hit=entryAt(listTapScope.root as DisplayObjectContainer,p,0);
+                }
+                if(listTapScope && (hit || listAtDown || listTapScope.kind=="inventory")) {
+                    if(!hit || !listAtDown || hit.list!==listAtDown.list || hit.index!=listAtDown.index ||
+                        !hit.list.entryList || hit.list.entryList[hit.index]!==listAtDown.data ||
+                        hit.list.disableInput || hit.list.disableSelection) return 3;
+                }
 				if (!hit) {
 					log("tap at stage (" + int(p.x) + ", " + int(p.y) + "): no list entry");
 					return 0;
@@ -3097,6 +3156,17 @@ package
 				var wasSelected:Boolean=!inventoryFocusChanged && int(list.selectedIndex)==hit.index && stage.focus==list;
 				if(list is flash.display.InteractiveObject) stage.focus=list as flash.display.InteractiveObject;
 				list.selectedIndex = hit.index;
+                // A terminal's own visible list entry handler is the native
+                // activation path. Freeform hacking words keep existing hit routing.
+                if(controllerStyle && listTapScope && listTapScope.kind=="terminal" && listAtDown) {
+                    if(int(list.selectedIndex)==hit.index && list.entryList[hit.index]===listAtDown.data &&
+                        !list.disableInput && !list.disableSelection && list.onEntryPress is Function) {
+                        list.onEntryPress(new MouseEvent(MouseEvent.CLICK));
+                        log("terminal: native list activation "+hit.index);
+                        return 3;
+                    }
+                    return 1;
+                }
 				// Radio tuning is a single-tap action, not the generic two-tap inventory flow.
 				// The native radio page listens to ITEM_PRESS to toggle its selected station.
 				if(controllerStyle && page && getQualifiedClassName(page).indexOf("Pipboy_RadioPage")>=0 &&
@@ -3178,7 +3248,7 @@ package
 
 		// ---- picking -------------------------------------------------------------------------------
 
-		private function pick(a_p:Point):void
+		private function pick(a_p:Point,scope:DisplayObjectContainer=null):void
 		{
 			target = null;
 			targetObj = null;
@@ -3188,12 +3258,15 @@ package
 			// The Pip-Boy keeps every page loaded; only the current one counts (otherwise e.g. the radio list
 			// on a hidden page wins). Other menus: the whole movie.
 			var page:DisplayObjectContainer = currentPipboyPage();
-			if (page) {
-				collect(page, 0, found);
-			}
-			if (!page && host is DisplayObjectContainer) {
-				collect(DisplayObjectContainer(host), 0, found);
-			}
+            if(scope) {
+                var kind:int=scrollKind(scope);
+                if(kind==1 && shown(scope)) {
+                    var extent:Rectangle=listRegion(scope);
+                    if(extent && extent.contains(a_p.x,a_p.y))
+                        found.push({obj:scope,kind:kind,bounds:extent,row:rowHeight(scope,kind)});
+                } else collect(scope,0,found,a_p);
+            } else if(page) collect(page,0,found,a_p);
+            else if(host is DisplayObjectContainer) collect(DisplayObjectContainer(host),0,found,a_p);
 			candidates = found.length;
 			var best:Object = null;
 			var bestArea:Number = Number.MAX_VALUE;
@@ -3229,7 +3302,7 @@ package
 			return null;
 		}
 
-		private function collect(a_parent:DisplayObjectContainer, a_depth:int, a_out:Array):void
+		private function collect(a_parent:DisplayObjectContainer, a_depth:int, a_out:Array,at:Point=null):void
 		{
 			if (a_depth > MAX_DEPTH) {
 				return;
@@ -3247,7 +3320,7 @@ package
 					var b:Rectangle = kind==1 && (pipList || mainRoot())?listRegion(child,pipList):child.getBounds(stage);
 					if(!b) continue;
 					var onStage:Rectangle = b.intersection(new Rectangle(0, 0, stage.stageWidth, stage.stageHeight));
-					if (onStage.width > 4 && onStage.height > 4) {
+					if (onStage.width > 4 && onStage.height > 4 && (!at || b.contains(at.x,at.y))) {
 						a_out.push({ obj: child, kind: kind, bounds: b, row: rowHeight(child, kind) });
 					}
 					if (kind == 1) {
@@ -3255,7 +3328,7 @@ package
 					}
 				}
 				if (child is DisplayObjectContainer) {
-					collect(DisplayObjectContainer(child), a_depth + 1, a_out);
+					collect(DisplayObjectContainer(child), a_depth + 1, a_out,at);
 				}
 			}
 		}
@@ -3324,6 +3397,7 @@ package
 				(targetKind==1 && target.disableInput)) {
 				releaseScroll();return false;
 			}
+            if(!isFinite(a_stagePx) || !isFinite(rowPx) || rowPx<=0) {releaseScroll();return false;}
 			accum += a_stagePx;
 			var steps:int = int(accum / rowPx);  // truncates toward zero
 			if (steps == 0) {
@@ -3338,6 +3412,7 @@ package
 					if (next != pos) {
 						target.scrollPosition = next;
 					}
+                    if(next!=pos+steps) accum=0; // no windup at native bounds
 					return next != pos || (steps < 0 ? pos > 0 : pos < max);
 				}
 				if (targetKind == 2) {
@@ -3364,7 +3439,14 @@ package
 		{
 			if(!pendingScroll) return;
 			var delta:Number=pendingScroll;pendingScroll=0;
-			if(!targetObj || !targetObj.stage || activeQuantity()) {releaseScroll();return;}
+            if(!targetObj || !targetObj.stage || activeQuantity()) {releaseScroll();return;}
+            if(menuGesture && (menuGesture.ended || mainRoot()!==menuGesture.root ||
+                mainState(menuGesture.root)!=menuGesture.state || !menuGesture.panel ||
+                !shown(menuGesture.panel as DisplayObject) ||
+                (targetObj!==menuGesture.panel && !menuGesture.panel.contains(targetObj)))) {releaseScroll();return;}
+            if(controllerStyle && confirmationCaptured && !sameConfirmation(confirmationAtDown,confirmationState())) {
+                confirmationInvalidated=true;releaseScroll();return;
+            }
 			for(var n:DisplayObject=targetObj;n;n=n.parent) if(!n.visible || n.alpha<=0) {releaseScroll();return;}
 			if(!scrollBy(delta) && velocity!=0) releaseScroll();
 		}
@@ -3391,9 +3473,17 @@ package
                         !arrival || arrival.reveal>=0);
 				} catch(slideError:Error) {slide.cancel();}
 			}
-			advanceMapCenter();
-			flushMapPinch();
-			flushScroll();
+            advanceMapCenter();
+            flushMapPinch();
+            try {
+                if(quantityPending) {
+                    var sliderPoint:Point=quantityPending;quantityPending=null;
+                    if(quantityDrag && activeQuantity()===quantityDrag) quantityAt(quantityDrag,sliderPoint,true);
+                }
+            } catch(quantityError:Error) {quantityPending=null;quantityDrag=null;log("quantity: frame update rejected");}
+            try {flushPerkMotion();}
+            catch(perkError:Error) {perkGesture=null;log("perk: frame motion rejected");}
+            flushScroll();
 			if (velocity == 0) {
 				return;
 			}

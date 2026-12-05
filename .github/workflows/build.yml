@@ -146,9 +146,26 @@ jobs:
           Get-ChildItem -Path $root.FullName -Recurse -Filter '*.pdb' | ForEach-Object {
             Move-Item $_.FullName (Join-Path $symbols.FullName $_.Name)
           }
-          foreach ($file in @('F4SE/Plugins/FO4TouchBoy.dll','F4SE/Plugins/FO4TouchBoy.ini','Interface/TouchBoyBridge.swf','F4SE/Plugins/FO4TouchBoy/FO4TouchBoyRD.dll')) {
-            if (-not (Test-Path (Join-Path $root.FullName $file))) { throw "Missing package file: $file" }
+          foreach ($file in @('F4SE/Plugins/FO4TouchBoy.dll','F4SE/Plugins/FO4TouchBoy.ini','Interface/TouchBoyBridge.swf','F4SE/Plugins/FO4TouchBoy/FO4TouchBoyRD.dll','F4SE/Plugins/FO4TouchBoy/CommonLibF4RD-LICENSE.txt')) {
+            $item = Get-Item (Join-Path $root.FullName $file) -ErrorAction Stop
+            if ($item.PSIsContainer -or $item.Length -le 0) { throw "Empty or invalid package file: $file" }
           }
+          $files = @(Get-ChildItem -Path $root.FullName -Recurse -File | Sort-Object FullName)
+          foreach ($file in $files) {
+            if ($file.Extension -in @('.exe','.bin','.pdb')) { throw "Unexpected binary in install package: $($file.Name)" }
+          }
+          $manifest = [ordered]@{
+            version = $env:FO4TB_VERSION
+            runtime = '1.11.240.0'
+            files = @($files | ForEach-Object {
+              [ordered]@{
+                path = [IO.Path]::GetRelativePath($root.FullName,$_.FullName).Replace('\','/')
+                bytes = $_.Length
+                sha256 = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+              }
+            })
+          }
+          $manifest | ConvertTo-Json -Depth 4 | Set-Content -Path (Join-Path $root.FullName 'install-manifest.json') -Encoding utf8
 
       # The Actions artifact is already a ZIP. Upload the Data layout directly.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
