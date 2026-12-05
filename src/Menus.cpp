@@ -549,9 +549,8 @@ namespace Menus
 			std::uint32_t extra=0,serial=0,epoch=0;
             Scaleform::GFx::Movie* movie=nullptr;
             PreviewIdentity::Key key{};
-			RE::NiPoint3 base{},last{};
-			float baseScale=1.f,lastScale=1.f;
-			bool blocked=false,changed=false,changedScale=false;
+            float baseScale=1.f,lastScale=1.f;
+            bool blocked=false,changedScale=false;
 		} g_slideModel;
 		bool SameSlideModel(RE::Inventory3DManager* m)
 		{
@@ -566,10 +565,8 @@ namespace Menus
                 TopTouchMenu().menu!=top.menu || g_slideModel.epoch!=g_transition.load() ||
                 top.menu->uiMovie.get()!=g_slideModel.movie) {g_slideModel={};return;}
             auto* m=InventoryManager();
-			if(g_slideModel.changedScale && SameSlideModel(m) && std::abs(m->modelScale-g_slideModel.lastScale)<.001f)
-				m->SetModelScale(g_slideModel.baseScale);
-			if(g_slideModel.changed && SameSlideModel(m) && m->modelPosition==g_slideModel.last)
-				m->SetModelScreenPosition(g_slideModel.base,true);
+			if(g_slideModel.changedScale && SameSlideModel(m) && PreviewMotion::SameScale(m->modelScale,g_slideModel.lastScale,g_slideModel.baseScale))
+                m->SetModelScale(g_slideModel.baseScale);
 			g_slideModel={};
 		}
 		void FlushSlideModel(const Top& top,std::uint32_t now)
@@ -602,24 +599,24 @@ namespace Menus
                 g_slideModel.manager=m;g_slideModel.item=m->itemBase;g_slideModel.tempRef=m->tempRef;
 				g_slideModel.task=m->loadTask.get();g_slideModel.count=m->loadedModels.size();
 				if(!std::isfinite(m->modelScale) || m->modelScale<=0) {g_slideModel={};return;}
-				g_slideModel.extra=m->itemExtraIndex;g_slideModel.base=g_slideModel.last=m->modelPosition;
+                g_slideModel.extra=m->itemExtraIndex;
 				g_slideModel.baseScale=g_slideModel.lastScale=m->modelScale;
 			}
-			if(!SameSlideModel(m) || m->disableInputUserCount>0 || m->modelPosition!=g_slideModel.last || !std::isfinite(m->modelScale) || std::abs(m->modelScale-g_slideModel.lastScale)>=.001f) {
+			if(!SameSlideModel(m) || m->disableInputUserCount>0 || !PreviewMotion::SameScale(m->modelScale,g_slideModel.lastScale,g_slideModel.baseScale)) {
 				RestoreSlideModel(top);g_slideModel.serial=r.serial;g_slideModel.blocked=true;return;
 			}
-			auto position=g_slideModel.base;
-			position.x=PreviewMotion::SlideX(position.x,r.fraction);
-			const float scale=g_slideModel.baseScale*PreviewMotion::SlideScale(r.recede);
-            if(std::abs(scale-m->modelScale)>=.001f) {
+            // Visual only: no model-position, material, alpha or renderer writes.
+            // Scale relative to the selected item's own native baseline.
+            const float scale=g_slideModel.baseScale*PreviewMotion::SlideScale(r.recede);
+            if(!std::isfinite(scale)||scale<=0.f) return;
+            // Relative tolerance also works for already-small vanilla models.
+            if(std::abs(scale-m->modelScale)>=std::max(.000001f,g_slideModel.baseScale*.0005f)) {
                 m->SetModelScale(scale);
-                if(!SameSlideModel(m)) {g_slideModel.blocked=true;return;}
+                if(!SameSlideModel(m)||!std::isfinite(m->modelScale)||m->modelScale<=0.f) {
+                    g_slideModel.blocked=true;return;
+                }
                 g_slideModel.lastScale=m->modelScale;g_slideModel.changedScale=true;
             }
-            if(std::abs(position.x-m->modelPosition.x)<.0005f) return;
-			m->SetModelScreenPosition(position,true);
-			if(SameSlideModel(m)) {g_slideModel.last=m->modelPosition;g_slideModel.changed=true;}
-			else {g_slideModel.blocked=true;g_slideModel.changed=false;}
 		}
 		bool SameInventory(RE::Inventory3DManager* mgr)
 		{

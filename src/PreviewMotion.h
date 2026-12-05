@@ -14,11 +14,17 @@ namespace PreviewMotion {
         // Never snap an engine baseline inward merely because it is near an edge.
         return std::clamp(target,std::min(base,.05f),std::max(base,.95f));
     }
-    // Scale is a visual recession, not opacity. Keep a nonzero native scale.
+    // Scale-only disappearance. Never submit a zero/negative scale.
+    inline constexpr float kMinSlideScale=.05f;
     inline float SlideScale(float recede) noexcept {
         if(!std::isfinite(recede)) return 1.f;
         const float t=std::clamp(recede,0.f,1.f);
-        return 1.f-.15f*t;
+        return std::max(kMinSlideScale,1.f-(1.f-kMinSlideScale)*t);
+    }
+    inline bool SameScale(float actual,float written,float baseline) noexcept {
+        return std::isfinite(actual)&&std::isfinite(written)&&std::isfinite(baseline)&&
+            actual>0.f&&written>0.f&&baseline>0.f&&
+            std::abs(actual-written)<std::max(.000001f,baseline*.0005f);
     }
     struct Delta {float x{},y{};};
     inline Delta InspectPan(Delta pixels,float height) noexcept {

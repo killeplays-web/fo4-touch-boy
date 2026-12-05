@@ -44,7 +44,7 @@ package {
         private function modelOffset(s:Object,fraction:Number,recede:Number=-1):void {
             if(!syncPreview || motion==null) return;
             try {
-                if(recede<0) recede=Math.min(1,Math.abs(fraction)/.24)*.55;
+                if(recede<0) recede=Math.min(1,Math.abs(fraction)/.24);
                 if(s && s.main==1 && isFinite(fraction) && isFinite(recede) &&
                     (Math.abs(fraction)>.0001 || recede>.0001)) {
                     motion(fraction,Math.max(0,Math.min(1,recede)));motionActive=true;
@@ -467,7 +467,9 @@ package {
             j.start=getTimer();
             // A committed drag has already traveled part of the route. Taps retain the full duration.
             j.duration=Math.max(100,duration*(1-Math.min(.45,j.releaseAmount*.75)));
-            j.recede=j.data?1:Math.max(.0,Math.min(.65,Math.abs(j.shift/j.width)/.24*.55));
+            // Grow the incoming model from the positive scale floor
+            // regardless of whether the outgoing page had a bitmap.
+            j.recede=1;
             p.x=j.baseX+j.shift;j.lastX=p.x;
             modelOffset(current,j.shift/j.width,j.recede);
             log((j.main?"main":"subtab")+" confirmed; "+(j.data?"two-sided":"live")+" slide");
