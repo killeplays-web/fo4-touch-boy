@@ -218,7 +218,7 @@ package
             // The raw gesture recognizer sends cancel before a swipe. That is
             // not a new menu session: preserve an in-flight navigation lease.
             statRoute=null;
-            if(clearSlides) {clearNavigationLease();pageTrace=null;finishInventoryArrival();arrivalRoot=null;arrivalMain=-1;arrivalPage=null;}
+            if(clearSlides) {clearNavigationLease();pageTrace=null;finishInventoryArrival();arrivalRoot=null;arrivalMain=-1;arrivalPage=null;arrivalIntent=null;}
 			seenQuantity=new Dictionary(true);quantitySeen=false;
 			if(probe) probe.visible=false;
 		}
@@ -395,6 +395,7 @@ package
                             if(pageAnimated) slide.prepare(root,currentPipboyPage(),pageDir,true,"",int(best.index));
                             else slide.reset();
                         }
+                        if(int(best.index)==1) expectInventory(root);
                         markNavigation(root,true);
                         var pageSent:Boolean=true;
 						if(!pipboyTabsCompatibility) root.TryToSetPage(best.index);
@@ -569,6 +570,31 @@ package
         private var arrivalMain:int=-1;
         private var arrivalPage:DisplayObjectContainer=null;
         private var arrival:Object=null;
+        private var arrivalIntent:Object=null;
+        private function expectInventory(root:Object):void {
+            if(pipboyTabsCompatibility && slide && slide.enabled)
+                arrivalIntent={root:root,at:getTimer()};
+        }
+        private function arrivalListState(root:Object,page:DisplayObjectContainer):Object {
+            var tf:TextField=slotField(root,0),label:String=tf?labelKey(tf.text):"";
+            if(!tf || !tf.stage || !label.length || !page || !page.stage ||
+                !("TabNames" in page) || !Object(page).TabNames) return null;
+            var names:Object=Object(page).TabNames,index:int=int(root.DataObj.CurrentTab);
+            var nativeLabel:String=index>=0 && index<names.length?labelKey(names[index]):"";
+            if(label!="NEW" && (!nativeLabel.length ||
+                (nativeLabel!=label && !(inventoryCategory(nativeLabel).length &&
+                    inventoryCategory(nativeLabel)==inventoryCategory(label))))) return null;
+            var list:Object=childNamed(page,"List_mc");
+            if(!list || !listCapable(list) || !shown(list as DisplayObject) ||
+                list.disableInput || list.disableSelection || !("entryList" in list) ||
+                list.entryList==null) return null;
+            var count:int=int(list.entryList.length),selection:int=int(list.selectedIndex);
+            if(count<0 || count>100000 || (count>0 && (selection<0 || selection>=count ||
+                list.entryList[selection]==null))) return null;
+            // Empty categories are valid. No requirement that NEW contain an item.
+            return {list:list,data:list.entryList,label:label,count:count,selection:selection,
+                item:count>0?list.entryList[selection]:null};
+        }
         private function restoreArrivalClip(q:Object):void {
             if(!q) return;
             var p:DisplayObject=q.clip as DisplayObject;
@@ -597,7 +623,11 @@ package
                 finishInventoryArrival();arrivalRoot=null;arrivalMain=-1;arrivalPage=null;return false;
             }
             var main:int=int(root.DataObj.CurrentPage);
-            if(main!=1) {finishInventoryArrival();arrivalRoot=root;arrivalMain=main;arrivalPage=page;return false;}
+            if(main!=1) {
+                finishInventoryArrival();arrivalRoot=root;arrivalMain=main;arrivalPage=page;
+                if(arrivalIntent && (arrivalIntent.root!==root || getTimer()-arrivalIntent.at>700)) arrivalIntent=null;
+                return false;
+            }
             if(!page) return arrival!=null;
             var entered:Boolean=root!==arrivalRoot || arrivalMain!=1 || page!==arrivalPage;
             arrivalRoot=root;arrivalMain=main;arrivalPage=page;
@@ -606,13 +636,15 @@ package
                 // A replacement page may arrive inside the same initial load.
                 // Carry its original deadline rather than extending it repeatedly.
                 var started:int=arrival?int(arrival.start):now;
+                if(arrivalIntent && arrivalIntent.root===root && now-arrivalIntent.at<=700) started=int(arrivalIntent.at);
+                arrivalIntent=null;
                 finishInventoryArrival();
-                if(statRoute || confirmationState() || now-started>=350) return false;
+                if(statRoute || confirmationState() || now-started>=500) return false;
                 // Preserve an explicitly requested incoming INV slide. Other arrivals
                 // invalidate the animator just as before.
                 if(!slide.pendingMainTo(root,1)) slide.reset();
                 var strip:DisplayObject=childNamed(root.Header_mc,"TabHeader_mc");
-                arrival={body:arrivalClip(page),header:arrivalClip(strip),start:started,stable:now,sig:"",reveal:-1};
+                arrival={body:arrivalClip(page),header:arrivalClip(strip),start:started,stable:now,sig:"",reveal:-1,readyState:null,readySince:now,frames:0};
             }
             if(!arrival) return false;
             if(confirmationState()) {finishInventoryArrival();return false;}
@@ -623,14 +655,26 @@ package
                 var f:TextField=slotField(root,i);
                 sig+="|"+(f?labelKey(f.text):"");
             }
+            var listState:Object=arrivalListState(root,page);
+            var oldState:Object=arrival.readyState;
+            if(!listState || !oldState || listState.list!==oldState.list ||
+                listState.data!==oldState.data || listState.label!=oldState.label ||
+                listState.count!=oldState.count || listState.selection!=oldState.selection ||
+                listState.item!==oldState.item) {
+                arrival.readyState=listState;arrival.readySince=now;arrival.frames=listState?1:0;
+            } else ++arrival.frames;
             if(sig!=arrival.sig) {
                 arrival.sig=sig;arrival.stable=now;
-                if(arrival.reveal>=0 && now-arrival.start<350) {
+                if(arrival.reveal>=0 && now-arrival.start<500) {
                     arrival.reveal=-1;arrivalOpacity(arrival.body,.12);arrivalOpacity(arrival.header,.12);
                 }
             }
-            if(arrival.reveal<0 && ((now-arrival.start>=150 && now-arrival.stable>=90 && tf && labelKey(tf.text).length) || now-arrival.start>=350)) {
-                arrival.reveal=now;log("NEW arrival: settled "+sig);
+            var ready:Boolean=listState!=null && arrival.frames>=2 &&
+                now-arrival.readySince>=65 && now-arrival.stable>=65 &&
+                // Virtual NEW may settle earlier than the vanilla fallback.
+                (listState.label=="NEW" || now-arrival.start>=150);
+            if(arrival.reveal<0 && (ready || now-arrival.start>=500)) {
+                arrival.reveal=now;log("NEW arrival: "+(ready?"list ready ":"bounded fallback ")+sig);
             }
             if(arrival.reveal>=0) {
                 var t:Number=Math.min(1,(now-arrival.reveal)/75);
@@ -730,6 +774,7 @@ package
                 }
                 if(nativeBoundary) log("navigation: INV/DATA native-only boundary");
                 if(main && verbose) beginPageTrace(root,direction);
+                if(main && int(root.DataObj.CurrentPage)+direction==1) expectInventory(root);
                 markNavigation(root,main);
                 // A verified live tab event is preferable to a queued pulse:
                 // no stale index arithmetic or extra press/release at a mod edge.
@@ -3479,6 +3524,12 @@ package
                         !arrival || arrival.reveal>=0);
 				} catch(slideError:Error) {slide.cancel();}
 			}
+            if(slide && !slide.active) {
+                try {slide.warm(menuRoot(),currentPipboyPage(),arrival!=null || navStart!=null ||
+                    pendingNavRoot!=null || mapCount>0 || quantityGesture!=null || confirmationState()!=null ||
+                    releasePending || velocity!=0 || nativePreviewSelection!=null);}
+                catch(warmError:Error) {slide.reset();}
+            }
             advanceMapCenter();
             flushMapPinch();
             try {

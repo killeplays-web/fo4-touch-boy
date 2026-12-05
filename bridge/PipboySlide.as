@@ -23,6 +23,10 @@ package {
         private var tracking:Object=null;
         private var captureFailed:Boolean=false;
         private var previous:Object=null;
+        private var warmSurface:Object=null;
+        private var warmProbe:Object=null;
+        private var warmCheck:int=0;
+        private var warmAttempt:int=0;
         private var motion:Function;
         public var syncPreview:Boolean=false;
         private var motionActive:Boolean=false;
@@ -30,7 +34,10 @@ package {
         public function pendingMainTo(root:Object,index:int):Boolean {
             return job!=null && job.armed && !job.live && job.root===root && job.main && job.destination==index;
         }
-        public function expire():void {if(!active && previous && getTimer()-previous.saved>8000) forgetPrevious();}
+        public function expire():void {
+            if(!active && previous && getTimer()-previous.saved>8000) forgetPrevious();
+            if(!active && warmSurface && getTimer()-warmSurface.saved>8000) forgetWarm();
+        }
         public function PipboySlide(owner:DisplayObjectContainer,logFn:Function,motionFn:Function=null) {
             layer=owner;logger=logFn;motion=motionFn;
         }
@@ -50,7 +57,69 @@ package {
                 try {old.data.dispose();} catch(ignore:Error) {}
             }
         }
-        public function reset():void {cancel();forgetPrevious();}
+        private function forgetWarm():void {
+            var old:Object=warmSurface;warmSurface=null;warmProbe=null;
+            if(old && old.data) {
+                try {old.data.dispose();} catch(ignore:Error) {}
+            }
+        }
+        public function reset():void {cancel();forgetPrevious();forgetWarm();}
+        private function viewStamp(root:Object,page:DisplayObject):String {
+            // A frozen surface is only a visual sample. Validate the live
+            // source selection/scroll before using it as the outgoing page.
+            try {
+                var p:Object=page,d:Object=root.DataObj;
+                if(!p || !d) return "";
+                var list:Object=("List_mc" in p)?p.List_mc:null;
+                var value:String=int(d.CurrentPage)+":"+int(d.CurrentTab)+":"+
+                    (list?int(list.scrollPosition)+":"+int(list.selectedIndex)+":"+
+                        (list.entryList?int(list.entryList.length):-1):"-");
+                if(int(d.CurrentPage)==1) {
+                    var stamp:Object=inventoryStamp(root);
+                    if(!stamp) return "";
+                    value+=":"+stamp.count+":"+stamp.hash+":"+stamp.sort;
+                }
+                // Other main pages are not yet proven stable for an idle
+                // snapshot: map/STAT/radio can change without selection.
+                else return "";
+                return value;
+            } catch(ignore:Error) {return "";}
+            return "";
+        }
+        public function warm(root:Object,page:DisplayObject,blocked:Boolean):void {
+            if(!snapshots || captureFailed || !enabled || active || blocked) {warmProbe=null;return;}
+            var now:int=getTimer();
+            if(now-warmCheck<120) return;
+            warmCheck=now;
+            try {
+                var current:Object=state(root,page);
+                if(!current || current.main!=1 || !visiblePage(page)) {forgetWarm();return;}
+                var r:Rectangle=region(root);
+                var stamp:String=viewStamp(root,page);
+                if(!r || !stamp.length || Math.abs(localWidth(page,r))<10) {forgetWarm();return;}
+                if(warmSurface && warmSurface.root===root && same(warmSurface.state,current) &&
+                    warmSurface.region.equals(r) && warmSurface.stamp==stamp && now-warmSurface.saved<=8000) return;
+                if(warmSurface) forgetWarm();
+                if(!warmProbe || warmProbe.root!==root || !same(warmProbe.state,current) ||
+                    !warmProbe.region.equals(r) || warmProbe.stamp!=stamp) {
+                    warmProbe={root:root,state:current,region:r,stamp:stamp,at:now};return;
+                }
+                if(now-warmProbe.at<150 || now-warmAttempt<500) return;
+                warmAttempt=now;
+                var data:BitmapData=capture(page,r);
+                if(data) warmSurface={root:root,state:current,region:r.clone(),stamp:stamp,data:data,saved:now};
+                warmProbe=null;
+            } catch(ignore:Error) {forgetWarm();}
+        }
+        private function takeWarm(root:Object,current:Object,r:Rectangle):BitmapData {
+            var old:Object=warmSurface;
+            if(!old) return null;
+            if(old.root!==root || !same(old.state,current) || !old.region.equals(r) ||
+                getTimer()-old.saved>8000 || old.stamp!=viewStamp(root,current.page)) {forgetWarm();return null;}
+            var data:BitmapData=old.data;
+            old.data=null;forgetWarm();
+            return data;
+        }
         // Read-only observation; never mutate the inventory filter or selected tab.
         private function inventoryStamp(root:Object):Object {
             try {
@@ -328,8 +397,8 @@ package {
             }
             return null;
         }
-        // Restore the outgoing clip before native navigation. Capture at most
-        // once per accepted request, never on every input or render frame.
+        // Restore the outgoing clip before native navigation. Consume only
+        // a validated idle snapshot; never draw on gesture release.
         public function prepare(root:Object,page:DisplayObject,direction:int,main:Boolean,expectedLabel:String="",expectedIndex:int=-1):void {
             var amount:Number=0;
             if(tracking && tracking.root===root && tracking.live===page && tracking.main==main &&
@@ -348,7 +417,7 @@ package {
                     fromAmount:main?0:amount,releaseAmount:Math.abs(amount),hold:null,expectedLabel:expectedLabel,expectedIndex:expectedIndex,
                     destination:main?(expectedIndex>=0?expectedIndex:old.main+direction):-1};
                 if(snapshots && !captureFailed) {
-                    job.data=capture(page,r);
+                    job.data=takeWarm(root,old,r);
                     if(job.data) {
                         // Main-page transforms must still be restored before
                         // unload; the outgoing bitmap retains the drag offset.
@@ -376,6 +445,16 @@ package {
             if(!ok) {cancel();return;}
             job.armed=true;
         }
+        private function showOutgoing(j:Object):void {
+            if(!j.data || j.bitmap) return;
+            var r:Rectangle=j.region;
+            var clip:Sprite=new Sprite();clip.mouseEnabled=false;clip.mouseChildren=false;
+            clip.x=r.x;clip.y=r.y;clip.scrollRect=new Rectangle(0,0,r.width,r.height);
+            var bitmap:Bitmap=new Bitmap(j.data);bitmap.smoothing=true;
+            bitmap.x=j.fromAmount*r.width;
+            clip.addChild(bitmap);layer.addChild(clip);
+            j.holder=clip;j.bitmap=bitmap;
+        }
         private function begin(j:Object,current:Object):Boolean {
             restore(j.hold);j.hold=null;
             var p:DisplayObject=current.page as DisplayObject,r:Rectangle=j.region;
@@ -384,14 +463,7 @@ package {
             j.shift=w*(j.data?(j.dir+j.fromAmount):j.dir*Math.max(.16,.30-Math.abs(j.fromAmount)*.45));
             j.baseX=p.x;j.lastX=p.x;j.live=p;j.parent=p.parent;j.current=current;j.width=w;
             if(!clipPage(j,p,r)) return false;
-            if(j.data) {
-                var clip:Sprite=new Sprite();clip.mouseEnabled=false;clip.mouseChildren=false;
-                clip.x=r.x;clip.y=r.y;clip.scrollRect=new Rectangle(0,0,r.width,r.height);
-                var bitmap:Bitmap=new Bitmap(j.data);bitmap.smoothing=true;
-                bitmap.x=j.fromAmount*r.width;
-                clip.addChild(bitmap);layer.addChild(clip);
-                j.holder=clip;j.bitmap=bitmap;
-            }
+            showOutgoing(j);
             j.start=getTimer();
             // A committed drag has already traveled part of the route. Taps retain the full duration.
             j.duration=Math.max(100,duration*(1-Math.min(.45,j.releaseAmount*.75)));
@@ -464,7 +536,11 @@ package {
                         }
                         if(now-int(j.observedAt)<25) return;
                     }
-                    if(!ready) return;
+                    if(!ready) {
+                        // The live page is still being populated. Keep a
+                        // real cached outgoing surface, if available.
+                        showOutgoing(j);return;
+                    }
                     if(!begin(j,current)) cancel();
                     return;
                 }
