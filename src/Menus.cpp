@@ -129,6 +129,8 @@ namespace Menus
 		Advance_t g_lockAdvance = nullptr;
         Advance_t g_mainAdvance = nullptr;
         Advance_t g_examineAdvance=nullptr;
+        Advance_t g_pipboyAdvance=nullptr;
+        void HookedPipboyAdvance(RE::IMenu*,float,std::uint64_t);
         Advance_t g_loadingAdvance=nullptr;
         using LoadingStickFn=void (*)(RE::BSInputEventUser*,const RE::ThumbstickEvent*);
         LoadingStickFn g_loadingStick=nullptr;
@@ -484,14 +486,32 @@ namespace Menus
                 PreviewMainThread()&&ObservePreview(mgr).Ready()) return;
             g_autoOriginal(mgr,delta);
         }
+        const NativeRuntime::PipboyPreviewEntry& PipboyPreviewEntries() {
+            static const auto entry=NativeRuntime::ResolvePipboyPreview();
+            return entry;
+        }
+        bool ArmPipboyFrame(RE::IMenu* menu) {
+            if(g_pipboyAdvance) return true;
+            if(!menu||!PreviewMainThread()||!g_verifiedPreviewRuntime) return false;
+            const auto& entry=PipboyPreviewEntries();
+            const auto* vt=*reinterpret_cast<const std::uintptr_t* const*>(menu);
+            if(!entry||reinterpret_cast<std::uintptr_t>(vt)!=entry.vtable||vt[4]!=entry.advance) return false;
+            g_pipboyAdvance=Hooks::PatchVfunc<Advance_t>(menu,4,&HookedPipboyAdvance,g_pipboyAdvance);
+            REX::INFO("preview: verified Pip-Boy post-movie frame hook installed={}",g_pipboyAdvance!=nullptr);
+            return g_pipboyAdvance!=nullptr;
+        }
         bool ArmPipboyRotation(RE::IMenu* menu) {
             if(g_autoOriginal) return true;
             if(!menu||!PreviewMainThread()||!g_verifiedPreviewRuntime) return false;
-            const auto entry=NativeRuntime::ResolvePipboyPreview();
+            const auto& entry=PipboyPreviewEntries();
             const auto& api=InspectFunctions();
             if(!entry||!api) return false;
             const auto* vt=*reinterpret_cast<const std::uintptr_t* const*>(menu);
-            if(reinterpret_cast<std::uintptr_t>(vt)!=entry.vtable||vt[4]!=entry.advance) return false;
+            if(reinterpret_cast<std::uintptr_t>(vt)!=entry.vtable||
+                (vt[4]!=entry.advance&&!(g_pipboyAdvance&&vt[4]==reinterpret_cast<std::uintptr_t>(&HookedPipboyAdvance)))) return false;
+            // The cached frame capability must not authorize a later changed callsite.
+            constexpr unsigned char originalCall[]{0xe8,0x54,0x97,0x57,0x00};
+            if(!NativeRuntime::Image::Current().Match(0xae4817,originalCall)) return false;
             auto* tramp=F4SE::GetTrampolineInterface();
             if(!tramp) return false;
             auto* stub=static_cast<unsigned char*>(tramp->AllocateFromBranchPool(14));
@@ -526,7 +546,8 @@ namespace Menus
 			RE::TESObjectREFR* tempRef=nullptr;
 			const void* task=nullptr;
 			std::size_t count=0;
-			std::uint32_t extra=0,serial=0;
+			std::uint32_t extra=0,serial=0,epoch=0;
+            Scaleform::GFx::Movie* movie=nullptr;
             PreviewIdentity::Key key{};
 			RE::NiPoint3 base{},last{};
 			float baseScale=1.f,lastScale=1.f;
@@ -539,9 +560,12 @@ namespace Menus
 				m->itemExtraIndex==g_slideModel.extra && m->loadedModels.size()==g_slideModel.count &&
 				m->loadTask.get()==g_slideModel.task && !m->loadTask.get() && m->modelPositionInScreenCoords;
 		}
-		void RestoreSlideModel()
-		{
-			auto* m=InventoryManager();
+		void RestoreSlideModel(const Top& top)
+        {
+            if(!PreviewMainThread() || top.name!="PipboyMenu" || !top.menu || !top.menu->OnStack() ||
+                TopTouchMenu().menu!=top.menu || g_slideModel.epoch!=g_transition.load() ||
+                top.menu->uiMovie.get()!=g_slideModel.movie) {g_slideModel={};return;}
+            auto* m=InventoryManager();
 			if(g_slideModel.changedScale && SameSlideModel(m) && std::abs(m->modelScale-g_slideModel.lastScale)<.001f)
 				m->SetModelScale(g_slideModel.baseScale);
 			if(g_slideModel.changed && SameSlideModel(m) && m->modelPosition==g_slideModel.last)
@@ -550,16 +574,21 @@ namespace Menus
 		}
 		void FlushSlideModel(const Top& top,std::uint32_t now)
 		{
-            if(!PreviewMainThread()) return;
+            if(!PreviewMainThread()||!g_pipboyAdvance) return;
 			const auto r=g_slideRequest;
 			if(!Config::Get().experimentalNativePreview || !Config::Get().enabled || !Config::Get().slideEnabled || !Config::Get().slideSyncPreview || !g_verifiedPreviewRuntime ||
 				top.name!="PipboyMenu" || !top.menu || top.menu->uiMovie.get()!=r.movie ||
 				r.transition!=g_transition.load() || !PreviewMotion::Fresh(now,r.time) || (r.fraction==0 && r.recede==0) ||
 				!g_inventory.points.empty()) {
-				if(g_slideModel.manager) RestoreSlideModel();
+				if(g_slideModel.manager) RestoreSlideModel(top);
 				return;
 			}
-			if(g_slideModel.serial!=r.serial) {RestoreSlideModel();g_slideModel.serial=r.serial;}
+            if(!Bridge::Send(top.menu,"inventorySlideActive",0,0,0,0,0,0,0,0)) {
+                if(g_slideModel.manager) RestoreSlideModel(top);
+                return;
+            }
+            if(top.menu!=TopTouchMenu().menu||r.transition!=g_transition.load()) {g_slideModel={};return;}
+			if(g_slideModel.serial!=r.serial) {RestoreSlideModel(top);g_slideModel.serial=r.serial;}
 			if(g_slideModel.blocked) return;
 			auto* m=InventoryManager();
 			if(!g_slideModel.manager) {
@@ -569,6 +598,7 @@ namespace Menus
 					m->modelPosition.x<0 || m->modelPosition.x>1 || m->modelPosition.y<0 || m->modelPosition.y>1) return;
 				g_slideModel.key=ObservePreview(m);
                 if(!g_slideModel.key.Ready()) return;
+                g_slideModel.epoch=r.transition;g_slideModel.movie=r.movie;
                 g_slideModel.manager=m;g_slideModel.item=m->itemBase;g_slideModel.tempRef=m->tempRef;
 				g_slideModel.task=m->loadTask.get();g_slideModel.count=m->loadedModels.size();
 				if(!std::isfinite(m->modelScale) || m->modelScale<=0) {g_slideModel={};return;}
@@ -576,7 +606,7 @@ namespace Menus
 				g_slideModel.baseScale=g_slideModel.lastScale=m->modelScale;
 			}
 			if(!SameSlideModel(m) || m->disableInputUserCount>0 || m->modelPosition!=g_slideModel.last || !std::isfinite(m->modelScale) || std::abs(m->modelScale-g_slideModel.lastScale)>=.001f) {
-				RestoreSlideModel();g_slideModel.serial=r.serial;g_slideModel.blocked=true;return;
+				RestoreSlideModel(top);g_slideModel.serial=r.serial;g_slideModel.blocked=true;return;
 			}
 			auto position=g_slideModel.base;
 			position.x=PreviewMotion::SlideX(position.x,r.fraction);
@@ -1609,6 +1639,19 @@ namespace Menus
 			bool owned=!g_processing.test_and_set(std::memory_order_acquire);
 			~ProcessingScope(){if(owned) g_processing.clear(std::memory_order_release);}
 		};
+        void HookedPipboyAdvance(RE::IMenu* menu,float delta,std::uint64_t time) {
+            // The original advances GFx, including ENTER_FRAME. The latest
+            // slide progress is therefore consumed after it, not one input
+            // dispatch behind the visible 2D page.
+            const auto epoch=g_transition.load();
+            g_pipboyAdvance(menu,delta,time);
+            if(!PreviewMainThread()||epoch!=g_transition.load()||!Config::Get().experimentalNativePreview||
+                !Config::Get().slideSyncPreview) return;
+            ProcessingScope guard;if(!guard.owned) return;
+            const auto top=TopTouchMenu();
+            if(top.menu!=menu||top.name!="PipboyMenu"||!menu->OnStack()) {g_slideModel={};return;}
+            FlushSlideModel(top,TouchInput::NowMs());
+        }
 		void RestoreMapCursor()
 		{
 			if(g_hiddenCursor) {g_hiddenCursor->SetVisible(g_savedCursorVisible);g_hiddenCursor=Scaleform::Ptr<Scaleform::GFx::Movie>{};}
@@ -1725,7 +1768,7 @@ namespace Menus
                 // A queued lease must not survive a modal/menu epoch transition.
                 g_slideRequest={};
             }
-			FlushSlideModel(top,now);
+            // Slide model motion is consumed by the verified post-movie frame hook.
 			if(changed) {
                 // A new-epoch primary press is valid on every menu.
                 // The group gate below rejects orphaned moves/releases.
@@ -1960,6 +2003,8 @@ namespace Menus
                 REX::INFO("main: frame input hook {}",g_mainAdvance?"installed":"unavailable");
             }
             if(a_top.menu&&a_top.name=="ExamineMenu"&&cfg.examineModelTouch) ArmExamineAdvance(a_top.menu);
+            if(a_top.menu&&a_top.name=="PipboyMenu"&&cfg.experimentalNativePreview&&cfg.slideSyncPreview&&cfg.slideEnabled)
+                ArmPipboyFrame(a_top.menu);
 			if (a_top.menu && a_top.name == "LockpickingMenu" && !g_lockAdvance && cfg.lockpickTouch) {
 				g_lockAdvance = Hooks::PatchVfunc<Advance_t>(a_top.menu, 4, &HookedLockAdvance, g_lockAdvance);  // IMenu::AdvanceMovie
 				REX::INFO("lockpick: per-frame hook {}", g_lockAdvance ? "installed" : "NOT installed");
@@ -2195,7 +2240,8 @@ namespace Menus
 	void SubmitSlidePreview(Scaleform::GFx::Movie* movie,float fraction,float recede)
 	{
 		if(!Config::Get().experimentalNativePreview || !g_verifiedPreviewRuntime || !Config::Get().enabled || !Config::Get().slideEnabled || !Config::Get().slideSyncPreview || !movie || !std::isfinite(fraction) || !std::isfinite(recede)) return;
-		// GFx movie advancement and UI input dispatch are on the game thread.
+        // Do not publish a concurrent request from an unverified movie thread.
+        if(!PreviewMainThread()||!g_pipboyAdvance) return;
 		if((fraction==0 && recede==0) || g_slideRequest.movie!=movie) ++g_slideRequest.serial;
 		g_slideRequest.movie=movie;g_slideRequest.fraction=std::clamp(fraction,-1.f,1.f);
 		g_slideRequest.recede=std::clamp(recede,0.f,1.f);

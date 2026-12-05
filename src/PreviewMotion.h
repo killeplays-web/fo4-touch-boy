@@ -18,7 +18,7 @@ namespace PreviewMotion {
     inline float SlideScale(float recede) noexcept {
         if(!std::isfinite(recede)) return 1.f;
         const float t=std::clamp(recede,0.f,1.f);
-        return 1.f-.62f*t;
+        return 1.f-.15f*t;
     }
     struct Delta {float x{},y{};};
     inline Delta InspectPan(Delta pixels,float height) noexcept {

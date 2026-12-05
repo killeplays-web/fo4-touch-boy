@@ -2806,6 +2806,7 @@ package
                     if(!isInspect(pr) || confirmationState() || ("enteringText" in pr && pr.enteringText)) return false;
                     return a_kind=="previewInspectActive" || examineHit(p);
                 }
+                if(a_kind=="inventorySlideActive") return inventoryPage() && !confirmationState();
                 if(a_kind=="previewCraftActive") {
                     var craft:Object=examineRoot(menuRoot() as DisplayObjectContainer);
                     return craft!=null && !isInspect(craft) && !confirmationState() &&
@@ -3524,7 +3525,7 @@ package
                         !arrival || arrival.reveal>=0);
 				} catch(slideError:Error) {slide.cancel();}
 			}
-            if(slide && !slide.active) {
+            if(slide && slide.snapshots && !slide.active) {
                 try {slide.warm(menuRoot(),currentPipboyPage(),arrival!=null || navStart!=null ||
                     pendingNavRoot!=null || mapCount>0 || quantityGesture!=null || confirmationState()!=null ||
                     releasePending || velocity!=0 || nativePreviewSelection!=null);}

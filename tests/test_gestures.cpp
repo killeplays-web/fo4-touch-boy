@@ -657,7 +657,7 @@ int main()
     CHECK(PreviewMotion::SlideX(.01f,-1.f)==.01f);
     CHECK(PreviewMotion::SlideX(.99f,1.f)==.99f);
     CHECK(std::abs(PreviewMotion::SlideX(.5f,1.f)-.74f)<1e-5f);
-    CHECK(std::abs(PreviewMotion::SlideScale(1.f)-.38f)<1e-5f);
+    CHECK(std::abs(PreviewMotion::SlideScale(1.f)-.85f)<1e-5f);
     CHECK(PreviewMotion::SlideScale(-1.f)==1.f);
     CHECK(PreviewMotion::SlideScale(2.f)==PreviewMotion::SlideScale(1.f));
     CHECK(PreviewMotion::SlideScale(.25f)>PreviewMotion::SlideScale(.75f));
