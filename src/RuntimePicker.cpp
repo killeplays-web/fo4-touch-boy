@@ -3,6 +3,8 @@
 #include <F4SE/F4SE.h>
 #include <filesystem>
 #include <optional>
+#include <atomic>
+#include <mutex>
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #define NOGDI
@@ -27,13 +29,14 @@ namespace RuntimePicker
         {
             Addresses addresses{};
             Decision decision{Decision::baseline};
+            std::array<std::uintptr_t,nativeIds.size()> native{};
             Selection()
             {
                 const auto& cfg=Config::Get();
-                Addresses baseline{},rd{};
-                Statuses statuses{};
-                for(std::size_t i=0;i<ids.size();++i)
-                    baseline[i]=REL::Relocation<std::uintptr_t>{REL::ID(ids[i])}.address();
+                std::array<std::uintptr_t,requestIds.size()> baseline{},rd{};
+                std::array<std::uint32_t,requestIds.size()> statuses{};
+                for(std::size_t i=0;i<requestIds.size();++i)
+                    baseline[i]=REL::Relocation<std::uintptr_t>{REL::ID(requestIds[i])}.address();
                 const auto mode=cfg.runtimeDatabaseMode;
                 if(mode!=0) {
                     std::error_code ec;
@@ -49,28 +52,55 @@ namespace RuntimePicker
                                     auto version=reinterpret_cast<VersionFn>(::GetProcAddress(dll,"TouchBoyRD_ABI"));
                                     auto resolve=reinterpret_cast<ResolveFn>(::GetProcAddress(dll,"TouchBoyRD_Resolve"));
                                     if(version && resolve && version()==1) {
-                                        const int result=SafeResolve(resolve,db.c_str(),ids.data(),ids.size(),
+                                        const int result=SafeResolve(resolve,db.c_str(),requestIds.data(),requestIds.size(),
                                             rd.data(),statuses.data(),cfg.runtimeDatabasePatterns?1:0);
                                         REX::INFO("F4RD picker batch result={} patterns={}",result,cfg.runtimeDatabasePatterns);
                                         if(result!=0) rd.fill(0);
-                                        for(std::size_t i=0;i<ids.size();++i)
-                                            REX::INFO("F4RD picker ID {} status={} addressLibrary={:X} runtimeDatabase={:X} match={}",
-                                                ids[i],statuses[i],baseline[i],rd[i],rd[i]!=0 && rd[i]==baseline[i]);
+                                        for(std::size_t i=0;i<requestIds.size();++i)
+                                            REX::INFO("F4RD {} ID {} status={} addressLibrary={:X} runtimeDatabase={:X} match={}",
+                                                i<ids.size()?"picker":"native",requestIds[i],statuses[i],baseline[i],rd[i],rd[i]!=0 && rd[i]==baseline[i]);
                                     } else REX::WARN("F4RD picker: missing or incompatible helper ABI");
                                 } else REX::WARN("F4RD picker: optional helper unavailable (Win32 {})",::GetLastError());
                     } else REX::INFO("F4RD picker: runtime database not installed or inaccessible");
                 }
-                decision=Select(mode,baseline,rd);
-                addresses=decision==Decision::verifiedRD?rd:baseline;
+                Addresses pickerBase{},pickerRD{};
+                for(std::size_t i=0;i<ids.size();++i) {pickerBase[i]=baseline[i];pickerRD[i]=rd[i];}
+                decision=Select(mode,pickerBase,pickerRD);
+                addresses=decision==Decision::verifiedRD?pickerRD:pickerBase;
+                const auto base=reinterpret_cast<std::uintptr_t>(::GetModuleHandleW(nullptr));
+                std::size_t accepted=0,agreed=0;
+                for(std::size_t i=0;i<nativeIds.size();++i) {
+                    const auto q=i+ids.size();
+                    const auto expected=base?base+nativeIds[i].rva:0;
+                    native[i]=NativeChoice(mode,expected,baseline[q],rd[q]);
+                    accepted+=native[i]!=0;agreed+=expected!=0&&baseline[q]==expected&&rd[q]==expected;
+                }
+                REX::INFO("native runtime: {} of {} ID addresses accepted; {} three-way agreements (mode={})",
+                    accepted,nativeIds.size(),agreed,mode);
                 REX::INFO("F4RD picker backend: {} (mode={})",
                     decision==Decision::verifiedRD?"Runtime Database (all 21 addresses agree)":
                     decision==Decision::disabled?"disabled (strict cross-check failed)":"Address Library",mode);
             }
         };
         std::optional<Selection> g_selection;
+        std::once_flag g_once;
+        std::atomic<bool> g_ready{false};
     }
-    void Install(){if(!g_selection) g_selection.emplace();}
-    bool Enabled(){return g_selection && g_selection->decision!=Decision::disabled;}
+    void Install(){
+        std::call_once(g_once,[]{
+            try {g_selection.emplace();g_ready.store(true,std::memory_order_release);}
+            catch(...) {REX::WARN("runtime address initialization failed; native capabilities unavailable");}
+        });
+    }
+    std::uintptr_t NativeAddress(std::uint32_t rva,std::uintptr_t expected) {
+        if(!expected) return 0;
+        Install();
+        if(!g_ready.load(std::memory_order_acquire)) return 0;
+        for(std::size_t i=0;i<nativeIds.size();++i)
+            if(nativeIds[i].rva==rva) return g_selection->native[i]==expected?expected:0;
+        return 0;
+    }
+    bool Enabled(){return g_ready.load(std::memory_order_acquire) && g_selection->decision!=Decision::disabled;}
     std::uintptr_t Address(std::uint64_t id)
     {
         if(!Enabled()) return 0;

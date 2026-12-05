@@ -38,7 +38,7 @@ namespace
             if(!Menus::BootstrapInput("F4SE lifecycle")) break;
             if(a_msg->type!=F4SE::MessagingInterface::kInputLoaded) {
                 static bool pickerInstalled=false;
-                if(!pickerInstalled && (Config::Get().nativePicking || Config::Get().runtimeDatabaseMode==2)) {
+                if(!pickerInstalled) {
                     pickerInstalled=true;RuntimePicker::Install();
                 }
                 InputBlock::Install();

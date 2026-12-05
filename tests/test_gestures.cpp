@@ -429,6 +429,15 @@ static void RuntimeBackendSelection()
 	CHECK(Select(2,baseline,rd)==Decision::disabled);
 	baseline[5]=rd[5]=0;
 	CHECK(Select(2,baseline,rd)==Decision::disabled);
+    CHECK(requestIds.size()==44);
+    for(std::size_t i=0;i<requestIds.size();++i)
+        for(std::size_t j=i+1;j<requestIds.size();++j) CHECK(requestIds[i]!=requestIds[j]);
+    CHECK(NativeChoice(0,100,100,0)==100);
+    CHECK(NativeChoice(1,100,100,101)==100);
+    CHECK(NativeChoice(2,100,100,101)==0);
+    CHECK(NativeChoice(2,100,100,100)==100);
+    CHECK(NativeChoice(1,100,101,100)==0);
+    CHECK(NativeChoice(1,0,0,0)==0);
 }
 
 static void RealMeshPicking()

@@ -2,6 +2,7 @@
 // NativeRuntime: versioned image validation and typed engine capabilities.
 // Research-only addresses belong in runtime/1.11.240.json, not here.
 #include "NativeRuntimePolicy.h"
+#include "RuntimePicker.h"
 #include <Windows.h>
 #include <algorithm>
 #include <cstdint>
@@ -66,6 +67,10 @@ namespace NativeRuntime {
             }
             return 0;
         }
+        std::uintptr_t CheckedAddress(std::uint32_t rva,std::size_t bytes,Access access) const noexcept {
+            const auto expected=Address(rva,bytes,access);
+            try {return RuntimePicker::NativeAddress(rva,expected);} catch(...) {return 0;}
+        }
         template<std::size_t N>
         bool Match(std::uint32_t rva,const unsigned char (&signature)[N]) const noexcept {
             const auto address=Address(rva,N,Access::code);
@@ -76,8 +81,8 @@ namespace NativeRuntime {
     inline bool LockInputEntries(std::uintptr_t stick,std::uintptr_t mouse) noexcept {
         const auto image=Image::Current();
         constexpr unsigned char entry[]{0x48,0x89,0x5c,0x24,0x08,0x57,0x48,0x83,0xec,0x20,0x80,0xb9,0xa2,0x01,0x00,0x00};
-        return image&&stick==image.Address(0x106b3d0,sizeof(entry),Access::code)&&
-            mouse==image.Address(0x106b480,sizeof(entry),Access::code)&&
+        return image&&stick==image.CheckedAddress(0x106b3d0,sizeof(entry),Access::code)&&
+            mouse==image.CheckedAddress(0x106b480,sizeof(entry),Access::code)&&
             image.Match(0x106b3d0,entry)&&image.Match(0x106b480,entry);
     }
     using LockAngleFn=void (*)(RE::LockpickingMenu*,float);
@@ -100,17 +105,17 @@ namespace NativeRuntime {
         constexpr unsigned char cylinder[]={0x40,0x53,0x48,0x81,0xec,0x80,0x00,0x00,0x00,0x48,0x83,0x3d,0x0f,0x5c,0x2a,0x02,0x00,0x48,0x8b,0xd9,0x0f,0x85,0x00,0x02,0x00,0x00};
         constexpr unsigned char turnCall[]={0x0f,0x54,0xf7,0x48,0x8b,0xcb,0xf3,0x0f,0x59,0x35,0xf9,0xd4,0xec,0x01,0xf3,0x0f,0x59,0x35,0x1d,0x1c,0x33,0x02,0x0f,0x28,0xce,0xe8,0x61,0xfc,0xff,0xff};
         constexpr unsigned char limit[]={0xf3,0x0f,0x58,0xc1,0x0f,0x57,0xff,0xf3,0x0f,0x10,0x89,0x90,0x01,0x00,0x00};
-        if(originalAdvance!=image.Address(0x106b200,sizeof(advance),Access::code)||
+        if(originalAdvance!=image.CheckedAddress(0x106b200,sizeof(advance),Access::code)||
             !image.Match(0x106b200,advance)||!image.Match(0x106cdf0,pin)||
             !image.Match(0x106d740,turn)||!image.Match(0x106d480,cylinder)||
             !image.Match(0x106d801,turnCall)||!image.Match(0x106d4b9,limit)) return {};
         LockFunctions out{
-            reinterpret_cast<LockAngleFn>(image.Address(0x106cdf0,sizeof(pin),Access::code)),
-            reinterpret_cast<LockAngleFn>(image.Address(0x106d740,sizeof(turn),Access::code)),
-            reinterpret_cast<LockAngleFn>(image.Address(0x106d480,sizeof(cylinder),Access::code)),
-            reinterpret_cast<const float*>(image.Address(0x2f3ad08,sizeof(float),Access::data)),
-            reinterpret_cast<const float*>(image.Address(0x339f434,sizeof(float),Access::data)),
-            reinterpret_cast<const float*>(image.Address(0x2f3ad20,sizeof(float),Access::data))
+            reinterpret_cast<LockAngleFn>(image.CheckedAddress(0x106cdf0,sizeof(pin),Access::code)),
+            reinterpret_cast<LockAngleFn>(image.CheckedAddress(0x106d740,sizeof(turn),Access::code)),
+            reinterpret_cast<LockAngleFn>(image.CheckedAddress(0x106d480,sizeof(cylinder),Access::code)),
+            reinterpret_cast<const float*>(image.CheckedAddress(0x2f3ad08,sizeof(float),Access::data)),
+            reinterpret_cast<const float*>(image.CheckedAddress(0x339f434,sizeof(float),Access::data)),
+            reinterpret_cast<const float*>(image.CheckedAddress(0x2f3ad20,sizeof(float),Access::data))
         };
         return out?out:LockFunctions{};
     }
@@ -138,14 +143,14 @@ namespace NativeRuntime {
             !image.Match(0x105d250,zoom)||!image.Match(0xa66160,loaded)||
             !image.Match(0xa5e220,advance)||!image.Match(0xa5f180,zoomCall)) return {};
         InspectFunctions out{
-            reinterpret_cast<PreviewVectorFn>(image.Address(0x105d130,sizeof(pan),Access::code)),
-            reinterpret_cast<PreviewVectorFn>(image.Address(0x105df70,sizeof(rotate),Access::code)),
-            reinterpret_cast<PreviewZoomFn>(image.Address(0x105d250,sizeof(zoom),Access::code)),
-            reinterpret_cast<const float*>(image.Address(0x2f2c800,sizeof(float),Access::data)),
-            reinterpret_cast<const float*>(image.Address(0x2f2c7e8,sizeof(float),Access::data)),
-            image.Address(0x2536370,0x35*sizeof(std::uintptr_t),Access::data),
-            image.Address(0xa66160,sizeof(loaded),Access::code),
-            image.Address(0xa5e220,sizeof(advance),Access::code)
+            reinterpret_cast<PreviewVectorFn>(image.CheckedAddress(0x105d130,sizeof(pan),Access::code)),
+            reinterpret_cast<PreviewVectorFn>(image.CheckedAddress(0x105df70,sizeof(rotate),Access::code)),
+            reinterpret_cast<PreviewZoomFn>(image.CheckedAddress(0x105d250,sizeof(zoom),Access::code)),
+            reinterpret_cast<const float*>(image.CheckedAddress(0x2f2c800,sizeof(float),Access::data)),
+            reinterpret_cast<const float*>(image.CheckedAddress(0x2f2c7e8,sizeof(float),Access::data)),
+            image.CheckedAddress(0x2536370,0x35*sizeof(std::uintptr_t),Access::data),
+            image.CheckedAddress(0xa66160,sizeof(loaded),Access::code),
+            image.CheckedAddress(0xa5e220,sizeof(advance),Access::code)
         };
         return out?out:InspectFunctions{};
     }
@@ -173,12 +178,12 @@ namespace NativeRuntime {
             !image.Match(0x1068b50,pan)||!image.Match(0x1068d50,zoom)||!image.Match(0x10674e0,stick)||
             !image.Match(0x1066fa1,poll)||!image.Match(0x1066f71,cursor)) return {};
         LoadingFunctions out{
-            reinterpret_cast<LoadingScalarFn>(image.Address(0x10687d0,sizeof(rotate),Access::code)),
-            reinterpret_cast<LoadingScalarFn>(image.Address(0x1068d50,sizeof(zoom),Access::code)),
-            reinterpret_cast<LoadingVectorFn>(image.Address(0x1068b50,sizeof(pan),Access::code)),
-            image.Address(0x25b0458,5*sizeof(std::uintptr_t),Access::data),
-            image.Address(0x1066b40,sizeof(advance),Access::code),
-            image.Address(0x10674e0,sizeof(stick),Access::code),
+            reinterpret_cast<LoadingScalarFn>(image.CheckedAddress(0x10687d0,sizeof(rotate),Access::code)),
+            reinterpret_cast<LoadingScalarFn>(image.CheckedAddress(0x1068d50,sizeof(zoom),Access::code)),
+            reinterpret_cast<LoadingVectorFn>(image.CheckedAddress(0x1068b50,sizeof(pan),Access::code)),
+            image.CheckedAddress(0x25b0458,5*sizeof(std::uintptr_t),Access::data),
+            image.CheckedAddress(0x1066b40,sizeof(advance),Access::code),
+            image.CheckedAddress(0x10674e0,sizeof(stick),Access::code),
             image.Address(0x2440ab0,sizeof(std::uintptr_t),Access::data),
             image.Address(0x1066fac,3,Access::code)
         };
